@@ -2,7 +2,8 @@
    runs, which the server fetches the first time a phone needs them (services/wizard_bundles.py). The page asks how
    that stands until it can go there; a fetch that failed says so, with a button to try again. A touchscreen that
    sent no version a release has (`none`) has no wizard to wait for, and is to be updated. Opened for the wizard's
-   Soloist key step alone (pages.soloist_key_page), `step_query` is what the wizard's address takes to open there. #}
+   Soloist key or location step alone (pages.soloist_key_page, pages.location_page), `step_query` is what the
+   wizard's address takes to open there. #}
 {% extends "touchscreen_base.html" %}
 {% from "_touchscreen_marks.html" import cross %}
 

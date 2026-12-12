@@ -389,6 +389,66 @@ def test_only_its_owner_opens_a_touchscreens_key_page_and_an_e_paper_screen_has_
     assert fetches == []
 
 
+# --- /device/<id>/location ------------------------------------------------------------------------
+
+
+def _finished(client, device_id):
+    """Have the touchscreen be set up: its key saved, and it says it has finished."""
+    assert _save(client, device_id, KEY).status_code == 204
+    assert client.put("/api/devices/setup", json={"finished": True}, headers=_auth()).status_code == 200
+
+
+def test_a_set_up_touchscreens_location_code_goes_to_the_wizards_location_step(app, client, fetches):
+    device_id = _wizard_paired(app, client)
+    _finished(client, device_id)
+    _unpacked(app)
+
+    response = client.get(f"/device/{device_id}/location")
+
+    assert response.status_code == 303
+    assert response.headers["Location"] == f"/wizard/{TAG}/?device={device_id}&step=location"
+    assert fetches == []
+
+
+def test_with_no_bundle_yet_the_location_page_waits_for_the_location_step(app, client, fetches):
+    device_id = _wizard_paired(app, client)
+    _finished(client, device_id)
+
+    page = client.get(f"/device/{device_id}/location")
+
+    assert page.status_code == 200
+    assert page.headers["Cache-Control"] == "no-store"
+    assert 'data-state="fetching" data-step-query="&amp;step=location"></script>' in page.get_data(as_text=True)
+    assert fetches == [TAG]
+
+
+def test_a_touchscreen_still_being_set_up_goes_to_its_setup_from_the_location_code(app, client, fetches):
+    device_id = _wizard_paired(app, client)
+    _unpacked(app)
+
+    response = client.get(f"/device/{device_id}/location")
+
+    assert response.status_code == 303
+    assert response.headers["Location"] == f"/wizard/{TAG}/?device={device_id}"
+
+
+def test_only_its_owner_opens_a_touchscreens_location_page_and_an_e_paper_screen_has_none(
+    app, client, anonymous_client, register_device, fetches
+):
+    device_id = _wizard_paired(app, client)
+    someone = app.test_client()
+    someone.environ_base["HTTP_REMOTE_SUB"] = f"not-{USER}"
+    epaper, _ = register_device("an-e-paper-screens-secret-0002")
+    with app.app_context():
+        assert pairing.redeem_code(pairing.issue_code(epaper), USER) == epaper
+
+    assert someone.get(f"/device/{device_id}/location").status_code == 404
+    assert anonymous_client.get(f"/device/{device_id}/location").status_code == 401
+    assert client.get(f"/device/{epaper}/location").status_code == 404
+    assert client.get("/device/no-such-device/location").status_code == 404
+    assert fetches == []
+
+
 def test_a_refused_sign_in_does_not_go_on(app, client, anonymous_client):
     _paired(app, client)
     sign_in = client.post(SIGN_INS_URL, json=ASKED, headers=_auth()).get_json()["id"]
