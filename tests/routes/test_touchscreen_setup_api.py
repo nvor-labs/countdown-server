@@ -35,7 +35,8 @@ from broker.models import DeviceConfig, TouchscreenSetup
 from broker.routes import setup_api
 from broker.services import bike_share, geoip
 from tests.routes.test_touchscreen_setup_status import _api, _following, _key_saved, _report, _status
-from tests.routes.test_touchscreens import _auth
+from tests.routes.test_touchscreen_soloist import _save
+from tests.routes.test_touchscreens import _auth, _paired
 
 EXAMPLE = fixtures.load("locate.json")
 WIZARD = fixtures.load("setup_wizard.json")
@@ -54,6 +55,17 @@ PLACE = {
     "latitude": 51.50853,
     "longitude": -0.12574,
 }
+
+
+@pytest.fixture
+def set_up(app, client, anonymous_client):
+    """Return the id of a touchscreen that has finished its setup, the location step skipped, with its owner's phone."""
+    device_id = _following(app, client)
+    _key_saved(client, anonymous_client, device_id)
+    _report(client, {"soloist_signed_in": True})
+    assert _api(client, device_id, "location/skip").status_code == 204
+    assert _report(client, {"phone_paired": True, "finished": True}).step == "done"
+    return device_id
 
 
 @pytest.fixture
@@ -183,6 +195,25 @@ def test_away_from_the_step_nothing_is_looked_up_or_saved(app, client, call):
     assert answer == WIZARD["errors"]["not_at_step"]["body"]
     located = client.get(f"/device/{device_id}/setup/api/location")
     assert (located.status_code, located.get_json()) == (409, answer)
+    assert len(responses.calls) == 0
+
+
+@pytest.mark.parametrize("step", ["spotify", "presence"])
+@responses.activate
+def test_a_setup_under_way_at_another_step_is_refused(app, client, anonymous_client, step):
+    device_id = _following(app, client)
+    if step == "presence":
+        _key_saved(client, anonymous_client, device_id)
+        _report(client, {"soloist_signed_in": True})
+        assert _api(client, device_id, "location/skip").status_code == 204
+    assert _status(client).step == step
+
+    answer = _post(client, device_id, "save", WIZARD["save_request"], status=409)
+
+    assert answer == WIZARD["errors"]["not_at_step"]["body"]
+    assert client.get(f"/device/{device_id}/setup/api/location").status_code == 409
+    with app.app_context():
+        assert not db.session.get_one(DeviceConfig, device_id).postcode
     assert len(responses.calls) == 0
 
 
@@ -717,3 +748,80 @@ def test_a_typed_zip_code_is_called_one_and_a_typed_postcode_a_postcode(app, cli
 
     assert zip_code == WIZARD["errors"]["unknown"]["body"]
     assert postcode == {"error": "unknown", "us": False}
+
+
+# --- after the setup: moving the touchscreen --------------------------------------------------------
+
+
+@responses.activate
+def test_after_the_setup_the_location_step_saves_the_same_and_the_setup_stays_done(app, client, set_up, monkeypatch):
+    _weather_is(monkeypatch)
+    _postcodes_io_finds(*({**postcode, "country": "England"} for postcode in EXAMPLE["near_postcodes"]))
+    _postcodes_io_knows()
+    _tfl_has(LONDON["stations"] + LONDON["bus_stops"])
+
+    assert client.get(f"/device/{set_up}/setup/api/location").get_json() == WIZARD["located"]
+    assert _post(client, set_up, "near", POSITION) == EXAMPLE["near_postcodes"]
+    assert _post(client, set_up, "postcode", {"postcode": POSTCODE["postcode"]})["saved"] is None
+    answer = _post(client, set_up, "save", WIZARD["save_request"])
+
+    assert answer == WIZARD["saved"]
+    with app.app_context():
+        config = db.session.get_one(DeviceConfig, set_up)
+        assert config.postcode == POSTCODE["postcode"]
+        assert (config.weather_place_id, config.weather_location) == (PLACE["id"], "London")
+        assert config.tfl_stop_ids == ["940GZZLUKNG", "490014501K"]
+        assert config.bikes == {"enabled": True, "position": PHONE}
+    assert _status(client).step == "done"
+    saved = client.get("/api/devices/config", headers=_auth()).get_json()
+    assert saved["notice_board"]["postcode"] == POSTCODE["postcode"]
+    assert saved["bikes"] == {"enabled": True, "position": PHONE}
+
+
+@responses.activate
+def test_after_the_setup_a_postcode_with_no_stops_near_is_saved_and_the_setup_stays_done(
+    app, client, set_up, monkeypatch
+):
+    _no_stops_near(monkeypatch)
+
+    answer = _post(client, set_up, "postcode", {"postcode": POSTCODE["postcode"], "phone_position": PHONE})
+
+    assert answer["saved"] == {"postcode": POSTCODE["postcode"], "place": "London", "stop_count": 0}
+    assert _bikes(app, set_up) == {"enabled": True, "position": PHONE}
+    assert _status(client).step == "done"
+
+
+@responses.activate
+def test_a_touchscreen_set_up_before_it_reported_its_setup_can_be_moved(app, client, monkeypatch):
+    device_id = _paired(app, client)
+    assert _save(client, device_id).status_code == 204
+    _no_stops_near(monkeypatch)
+
+    assert _post(client, device_id, "postcode", {"postcode": POSTCODE["postcode"]})["saved"] is not None
+
+
+@pytest.mark.parametrize("call", ["save", "postcode"])
+@responses.activate
+def test_a_typed_postcode_far_from_the_phone_keeps_the_phones_position(app, client, set_up, monkeypatch, call):
+    # None was offered near the phone, so the owner typed one: the touchscreen is where the phone is, all the same.
+    asked = []
+    monkeypatch.setattr(geoip, "place_near", lambda *position: asked.append(position) or geoip.Located("London", 0, 0))
+    monkeypatch.setattr(setup_api.weather, "search_places", lambda _: [PLACE])
+    _postcodes_io_knows()
+    _tfl_finds()
+    body = (
+        {key: value for key, value in WIZARD["save_request"].items() if key != "stops"} | {"phone_position": MIDTOWN}
+        if call == "save"
+        else {"postcode": POSTCODE["postcode"], "phone_position": MIDTOWN}
+    )
+
+    assert _post(client, set_up, call, body)
+
+    assert _bikes(app, set_up) == {"enabled": True, "position": MIDTOWN}
+    assert asked == [(MIDTOWN["latitude"], MIDTOWN["longitude"])]
+    assert _status(client).step == "done"
+
+
+def test_skipping_after_the_setup_changes_nothing(app, client, set_up):
+    assert _api(client, set_up, "location/skip").status_code == 204
+    assert _status(client).step == "done"

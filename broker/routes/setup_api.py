@@ -9,7 +9,9 @@ from this site with the owner's login. It reads where the setup stands from GET 
   the `soloist_key` step and after the setup alike: a set-up touchscreen with no key sends its owner's phone to the
   wizard's key step alone (pages.soloist_key_page). The key is never logged or shown again.
 - `location/...`: where the touchscreen is. The postcodes nearest the phone (`near`), the stations and bus stops near
-  a postcode (`postcode`), the save (`save`) and the skip.
+  a postcode (`postcode`), the save (`save`) and the skip. All but the skip at the `location` step and after the setup
+  alike: a set-up touchscreen's Set location code sends its owner's phone to the wizard's location step alone
+  (pages.location_page), to move it, and saving then leaves the setup done.
 
 What each takes and answers is the store contract's: countdown-api's store.yaml, the paths under
 /device/{device_id}/setup/api, with its examples in the fixture setup_wizard.json. The answers are its models, and the
@@ -136,11 +138,14 @@ def _own_post(view: View) -> View:
 
 
 def _at_location(view: View) -> View:
-    """Let the view run only while the touchscreen's setup is at the location step: a 409 otherwise."""
+    """Let the view run while the touchscreen's setup is at the location step, or done: a 409 at any other step.
+
+    Done is a setup that says so, or a touchscreen set up before it reported on its setup (touchscreen_setup.in_setup).
+    """
 
     @functools.wraps(view)
     def wrapped(*args: object, **kwargs: object) -> ResponseReturnValue:
-        if _step() != "location":
+        if _step() not in {"location", "done"} and touchscreen_setup.in_setup(g.device_id):
             return _error("not_at_step", 409)
         return view(*args, **kwargs)
 
@@ -276,11 +281,11 @@ def postcode() -> ResponseReturnValue:
     json=SaveBody, resp=Schemas(HTTP_200=SetupSaved, HTTP_400=ErrorBody, HTTP_409=SetupError, HTTP_422=SetupError)
 )
 def save() -> ResponseReturnValue:
-    """Save the postcode, the weather's place at its position and the stops ticked, which ends the step.
+    """Save the postcode, the weather's place and the stops ticked, which ends the step (or leaves a setup done).
 
-    The bike share is around the phone's position, else the postcode's. Each stop as its result's `value`
-    (DepartureStop). 422 `not_a_postcode` for a postcode that isn't one, `unavailable` when it can't be checked or
-    saved just now; 400 for a stop whose source isn't its id's.
+    The weather's town and the bike share are at the phone's position, else the postcode's. Each stop as its result's
+    `value` (DepartureStop). 422 `not_a_postcode` for a postcode that isn't one, `unavailable` when it can't be
+    checked or saved just now; 400 for a stop whose source isn't its id's.
     """
     body = parsed_json(SaveBody)
     position = _position(body.latitude, body.longitude)
@@ -305,14 +310,17 @@ def _save(
 ) -> tuple[dict[str, Any], int]:
     """Save where the touchscreen is and end the step, answering what was set (SetupSaved); or why it can't be saved.
 
-    `position` is the postcode's and `phone` the phone's own: the bike share is around the phone's, else the postcode's.
+    `position` is the postcode's and `phone` the phone's own: the weather's town and the bike share are at the phone's,
+    else the postcode's. The phone is where the touchscreen is, even when the postcode was typed because none was
+    offered near it (outside the UK and the US). After the setup it saves the same, and the setup stays done.
     """
     config = db.session.get_one(DeviceConfig, g.device_id)
-    # The weather is the town's at the postcode's position. Not found, or not to be had just now, it stays as it was.
-    place = _weather_place(*position) if position is not None else None
+    where = phone or position
+    # The weather is the town's there. Not found, or not to be had just now, it stays as it was.
+    place = _weather_place(*where) if where is not None else None
     try:
         # Refused, it isn't a postcode after all.
-        refused = setup_location.save(config, postcode, place, ticked, phone or position)
+        refused = setup_location.save(config, postcode, place, ticked, where)
         problem = "not_a_postcode" if refused is not None else None
     except setup_location.NotStopsError as error:
         # Not what the wizard was offered: a malformed body, in the API's usual words.

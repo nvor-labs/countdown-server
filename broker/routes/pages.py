@@ -106,6 +106,8 @@ logger = logging.getLogger(__name__)
 PAIRING_TOKEN_RE = re.compile(r"^[0-9a-f]{64}$")
 # What the phone wizard's address takes, after its ?device=, to open at its Soloist key step alone (soloist_key_page).
 SOLOIST_KEY_STEP = "&step=soloist_key"
+# And to open at its location step alone, to move a set-up touchscreen (location_page).
+LOCATION_STEP = "&step=location"
 
 
 class PairingTokenRequest(BaseModel):
@@ -555,6 +557,32 @@ def soloist_key_page() -> ResponseReturnValue:
         return redirect(wizard_bundles.url_of(tag, device.device_id) + SOLOIST_KEY_STEP, HTTPStatus.SEE_OTHER)
     return _no_store(
         render_template("touchscreen_wizard.html", state=state, device_id=device.device_id, step_query=SOLOIST_KEY_STEP)
+    )
+
+
+@bp.get("/device/<device_id>/location")
+@require_paired_user
+def location_page() -> ResponseReturnValue:
+    """Send the owner's phone to the phone wizard's location step alone, to move a set-up touchscreen.
+
+    The Set location code in a touchscreen's settings opens this. As soloist_key_page: a 303 to the wizard of the
+    version the touchscreen runs, at its location step (/wizard/<tag>/?device=<id>&step=location), which saves where it
+    is through the wizard's API (routes/setup_api.py) and leaves the setup done, or the page that waits for that wizard
+    and goes to the same step. A touchscreen still in its first setup goes to the setup's own wizard instead (no
+    step), as phone_setup sends it, where the location step comes in its turn. An e-paper screen is a 404.
+    """
+    device = db.session.get_one(Device, g.device_id)
+    if device.type != "touchscreen":
+        return jsonify(error="not found"), 404
+    step_query = "" if touchscreen_setup.in_setup(device.device_id) else LOCATION_STEP
+    tag = device.wizard_tag
+    if tag is None:
+        return _no_store(render_template("touchscreen_wizard.html", state="none", device_id=device.device_id))
+    state = wizard_bundles.ensure(tag)
+    if state == "ready":
+        return redirect(wizard_bundles.url_of(tag, device.device_id) + step_query, HTTPStatus.SEE_OTHER)
+    return _no_store(
+        render_template("touchscreen_wizard.html", state=state, device_id=device.device_id, step_query=step_query)
     )
 
 
