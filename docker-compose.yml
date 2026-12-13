@@ -371,10 +371,13 @@ services:
   # container's own environment (caddy.env), so the secret is never in a label, `docker inspect` or Caddy's logs.
   # Logs: single-node VictoriaLogs, served at LOGS_HOST: ingest with the ingest token, the UI to Pocket ID's `admins`.
   victoria-logs:
-    <<: *release-image
-    image: ghcr.io/nvorkinn/countdown-server-victoria-logs:${VICTORIA_LOGS_VERSION:-latest}
+    image: docker.io/victoriametrics/victoria-logs:v1.56.0
     container_name: victoria-logs
     logging: *logging
+    restart: unless-stopped
+    # Upstream's defaults, including the one-week retention, on the container's own address: published on the host's
+    # loopback only, and on the edge network, where Caddy is the one way in.
+    command: ["-httpListenAddr=0.0.0.0:9428", "-storageDataPath=/victoria-logs-data", "-loggerFormat=json"]
     networks: [default, edge]
     # For Fluent Bit, on the host's network; Caddy goes over the edge network.
     ports:

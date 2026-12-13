@@ -79,8 +79,6 @@ jobs:
           - {image: countdown-server-caddy, context: caddy, arch: arm64, runner: ubuntu-24.04-arm}
           - {image: countdown-server-fluent-bit, context: fluent-bit, arch: amd64, runner: ubuntu-24.04}
           - {image: countdown-server-fluent-bit, context: fluent-bit, arch: arm64, runner: ubuntu-24.04-arm}
-          - {image: countdown-server-victoria-logs, context: victoria-logs, arch: amd64, runner: ubuntu-24.04}
-          - {image: countdown-server-victoria-logs, context: victoria-logs, arch: arm64, runner: ubuntu-24.04-arm}
           - {image: countdown-server-victoria-metrics, context: victoria-metrics, arch: amd64, runner: ubuntu-24.04}
           - {image: countdown-server-victoria-metrics, context: victoria-metrics, arch: arm64, runner: ubuntu-24.04-arm}
           - {image: countdown-server-sqlite-web, context: sqlite-web, arch: amd64, runner: ubuntu-24.04}
@@ -191,7 +189,6 @@ jobs:
           - countdown-server
           - countdown-server-caddy
           - countdown-server-fluent-bit
-          - countdown-server-victoria-logs
           - countdown-server-victoria-metrics
           - countdown-server-sqlite-web
     env:

@@ -35,7 +35,7 @@ jobs:
       # and the image job's config check to the same images).
       images: >-
         ${{ github.event_name != 'pull_request'
-        && '["caddy","fluent-bit","victoria-logs","victoria-metrics","sqlite-web","broker"]'
+        && '["caddy","fluent-bit","victoria-metrics","sqlite-web","broker"]'
         || steps.images.outputs.changes }}
     steps:
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
@@ -86,10 +86,6 @@ jobs:
               - '.github/workflows/tests.yml'
               - '.trivyignore'
               - 'fluent-bit/**'
-            victoria-logs:
-              - '.github/workflows/tests.yml'
-              - '.trivyignore'
-              - 'victoria-logs/**'
             victoria-metrics:
               - '.github/workflows/tests.yml'
               - '.trivyignore'
@@ -350,8 +346,6 @@ jobs:
             # The plugin is built in, and the binary runs.
             caddy) check=(docker-proxy --help) ;;
             fluent-bit) check=(--dry-run --config /fluent-bit/etc/fluent-bit.yaml) ;;
-            # The binary runs: it has no -dryRun. A step below starts it with the flags baked into it.
-            victoria-logs) check=(-version) ;;
             # Its flags; a step below starts it as compose does and checks the vmui dashboards baked into it.
             victoria-metrics) check=(-dryRun) ;;
             # Its flags parse and the package is installed (the CMD's database is only there in compose).
@@ -369,24 +363,6 @@ jobs:
       - name: Start its services
         if: matrix.image == 'broker'
         run: python3 scripts/check_image_starts.py countdown-server-broker
-
-      # With the image's own CMD, on the runner's network so this can reach it: this version has every flag baked into
-      # the image (it stops at one it doesn't know), and it starts and answers.
-      - name: Start VictoriaLogs
-        if: matrix.image == 'victoria-logs'
-        run: |
-          docker run --detach --name check-victoria-logs --network host countdown-server-victoria-logs
-          status=1
-          for _ in $(seq 30); do
-            if curl --fail --silent --output /dev/null http://127.0.0.1:9428/health; then
-              status=0
-              break
-            fi
-            sleep 1
-          done
-          if [ "$status" -ne 0 ]; then docker logs check-victoria-logs; fi
-          docker rm --force check-victoria-logs > /dev/null
-          exit $status
 
       # With the image's own CMD (loopback, host networking as in compose): every dashboard is served and every
       # query in it parses.
