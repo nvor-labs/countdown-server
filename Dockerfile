@@ -44,7 +44,9 @@ RUN python /fetch_geodata.py lametro /geodata
 # 1.26.1 and modules that Trivy finds 47 fixed HIGH CVEs in (Go's stdlib, x/crypto, x/net, x/text, gRPC, OpenTelemetry's
 # SDK, go-jose). So, as caddy/Dockerfile does, it is built with the Go image below (Renovate bumps it) and those modules
 # raised to fixed versions, which go.sum and Go's checksum database check. Drop each raise once a go-pmtiles release
-# requires that version or later itself. Cross-compiled for the image's architecture on the build machine's.
+# requires that version or later itself. Cross-compiled for the image's architecture on the build machine's. Go's module
+# and build caches are cleaned in the same step: left in, they make this layer about 1 GB, which every release then
+# downloads from the registry's build cache just to copy the binary out.
 FROM --platform=$BUILDPLATFORM golang:1.27.5-trixie AS pmtiles
 ARG TARGETARCH
 ARG PMTILES_VERSION=1.31.2
@@ -66,7 +68,8 @@ RUN curl -fsSL -o /source.tar.gz "https://github.com/protomaps/go-pmtiles/archiv
     && go mod tidy \
     && GOOS=linux GOARCH="$TARGETARCH" go build -trimpath \
       -ldflags "-s -w -X main.version=${PMTILES_VERSION} -X main.commit=${PMTILES_COMMIT}" \
-      -o /pmtiles/pmtiles .
+      -o /pmtiles/pmtiles . \
+    && go clean -cache -modcache
 
 FROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uv
 

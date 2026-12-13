@@ -15,6 +15,10 @@ workers = 1
 # by the threads, as they would be by a second worker's requests, which is why there is only the one).
 worker_class = "gthread"
 threads = 32
+# On SIGTERM (a deploy stopping the container), give requests this long, then exit: the live feeds above hold their
+# threads for minutes, and the screens reconnect to the new container. Below the service's stop_grace_period in
+# docker-compose.yml, so gunicorn exits by itself before Docker would kill it.
+graceful_timeout = 5
 
 logger_class = "broker.log_format.GunicornLogger"
 logconfig_dict = {
