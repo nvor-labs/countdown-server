@@ -43,8 +43,7 @@ def weather_key(config: DeviceConfig) -> str | None:
     """Return the readable key a screen's weather is known by, e.g. "london-gb-2643743"; None for no picked place.
 
     It is <slug of the name>-<country code>-<Open-Meteo id>: the id makes it unique, the rest makes it readable.
-    The country is always there (NO_COUNTRY if Open-Meteo gave none), as a number after a two-letter country is how
-    the weather provider tells a place's key from the slug of text that ends in a number ("oslo-0150").
+    The country is always there (NO_COUNTRY if Open-Meteo gave none), as the store contract's WeatherKey requires.
 
     It is the key the weather's subscriptions and data are kept under in Redis (members of v1:sub:weather, and
     v1:weather:<key>), and renderers are sent it as the Weather config's `key`.
