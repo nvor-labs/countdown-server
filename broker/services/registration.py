@@ -7,10 +7,10 @@ the same config (GET /api/devices/config), and gets no pairing code.
 
 Secrets arrive already hashed (auth.hash_secret); the hash is what identifies the caller here.
 
-A new screen's weather location starts as the town or city its IP places it in (services/geoip.py), so its dashboard
-has weather before its owner ever opens the settings page; it's left blank when the IP can't be placed. The name is
-looked up as Open-Meteo's place, as one picked on the settings page would be, so the screen's weather key (and with it
-its weather and its backgrounds) is the same as another screen's that picked that place.
+A new screen's weather place starts as Open-Meteo's place for the town or city its IP places it in (services/geoip.py),
+as one picked on the settings page would be, so its dashboard has weather before its owner ever opens the settings
+page, under the same weather key (and with it the same weather and backgrounds) as another screen's that picked that
+place. It's left without one when the IP can't be placed or Open-Meteo finds nothing for it.
 """
 
 import secrets
@@ -158,30 +158,20 @@ def _forget_in_store(device_ids: list[str]) -> None:
         config_store.publish(device_id)
 
 
-@dataclass(frozen=True)
-class _Weather:
-    """A new screen's weather: the name its IP suggests ("" for none), and Open-Meteo's place for it, if found."""
-
-    location: str
-    place: dict[str, Any] | None
+def _suggested_weather(ip: str | None) -> dict[str, Any] | None:
+    """Return Open-Meteo's place for the town or city a new screen's IP suggests; None if there's none."""
+    return weather_place.suggested(geoip.suggest_weather_location(ip))
 
 
-def _suggested_weather(ip: str | None) -> _Weather:
-    location = geoip.suggest_weather_location(ip) or ""
-    return _Weather(location, weather_place.suggested(location))
-
-
-def _new_device(display_secret_hash: str, screen: Screen, weather: _Weather) -> str:
+def _new_device(display_secret_hash: str, screen: Screen, weather: dict[str, Any] | None) -> str:
     device_id = secrets.token_hex(6)
     config = DeviceConfig(
         width=screen.width,
         height=screen.height,
         brightness_control=screen.brightness_control,
-        weather_location=weather.location,
     )
-    # With no place found it has only the name, which the weather provider geocodes by name until a save (or
-    # `flask weather backfill`) picks one. The name is kept as the IP gave it, as the backfill keeps it.
-    weather_place.store(config, weather.place, keep_location=True)
+    # The place Open-Meteo found for the name its IP suggests, or none until one is picked.
+    weather_place.store(config, weather)
     if screen.format is not None:
         # A touchscreen's is left at the column's default: the contract's config has a screen format either way.
         config.format = screen.format

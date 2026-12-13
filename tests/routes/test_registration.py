@@ -343,7 +343,7 @@ def test_a_new_screen_gets_the_weather_place_its_ip_suggests(app, client):
 
 
 @pytest.mark.parametrize("search", [{"return_value": []}, {"side_effect": GeocodingUnavailableError}])
-def test_a_new_screen_keeps_only_the_name_when_open_meteo_has_no_place_for_it(app, client, search):
+def test_a_new_screen_has_no_weather_location_when_open_meteo_has_no_place_for_it(app, client, search):
     with (
         patch("broker.services.geoip.suggest_weather_location", return_value="London"),
         patch("broker.clients.weather.search_places", **search),
@@ -352,7 +352,7 @@ def test_a_new_screen_keeps_only_the_name_when_open_meteo_has_no_place_for_it(ap
     assert response.status_code == 201
     with app.app_context():
         config = db.session.get_one(DeviceConfig, response.get_json()["device_id"])
-        assert (config.weather_location, config.weather_place_id) == ("London", None)
+        assert (config.weather_location, config.weather_place_id) == ("", None)
 
 
 def test_a_new_screen_whose_ip_cant_be_placed_has_no_weather_location(app, client):

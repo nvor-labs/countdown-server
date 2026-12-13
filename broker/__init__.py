@@ -112,7 +112,6 @@ def create_app() -> Flask:
     api_docs.init_app(app)
 
     app.cli.add_command(cli.devices)
-    app.cli.add_command(cli.weather)
     app.cli.add_command(cli.config)
     app.cli.add_command(cli.store)
 

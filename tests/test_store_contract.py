@@ -207,13 +207,13 @@ def test_touchscreens_showing_one_place_share_it_with_their_postcodes_sorted(app
 
 def test_a_place_with_no_country_or_postcode_is_still_the_contracts(app, fake_redis):
     _add_touchscreen(app, "aaaaaaaaaaaa", postcode="", place=("Oslo", "Oslo, Norway", "no", 3143244))
-    _add_touchscreen(app, "bbbbbbbbbbbb", postcode="", place=("Atlantis", None, None, None))
+    _add_touchscreen(app, "bbbbbbbbbbbb", postcode="", place=("Atlantis", None, None, 42))
 
     _write_subscriptions(app)
 
     assert _places(fake_redis) == {
         OSLO: {"name": "Oslo, Norway", "country": "NO", "postcodes": []},
-        "atlantis": {"name": "Atlantis", "country": None, "postcodes": []},
+        "atlantis-xx-42": {"name": "Atlantis", "country": None, "postcodes": []},
     }
     for value in fake_redis.strings.values():
         BackgroundPlace.model_validate_json(value)
