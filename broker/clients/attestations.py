@@ -33,7 +33,7 @@ from broker.clients import snappy
 
 logger = logging.getLogger(__name__)
 
-REPOSITORY = "nvorkinn/the-max-mix"
+REPOSITORY = "nvor-labs/the-max-mix"
 REPOSITORY_URL = f"https://github.com/{REPOSITORY}"
 # The workflow a release runs from. A reusable workflow it calls signs as itself, with this one as the run's.
 RELEASE_WORKFLOW = ".github/workflows/release.yml"

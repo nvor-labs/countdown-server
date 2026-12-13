@@ -22,8 +22,8 @@ from sigstore.errors import TUFError, VerificationError
 from broker.clients import attestations, snappy
 
 DIGEST = "5e8c0aa1b2c3d4e5f60718293a4b5c6d7e8f90125e8c0aa1b2c3d4e5f6071829"
-API_URL = f"https://api.github.com/repos/nvorkinn/the-max-mix/attestations/sha256:{DIGEST}"
-REPO = "https://github.com/nvorkinn/the-max-mix"
+API_URL = f"https://api.github.com/repos/nvor-labs/the-max-mix/attestations/sha256:{DIGEST}"
+REPO = "https://github.com/nvor-labs/the-max-mix"
 RELEASE = f"{REPO}/.github/workflows/release.yml@refs/heads/main"
 ISSUER = "https://token.actions.githubusercontent.com"
 BUNDLE = {"mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json", "which": "the release's"}
