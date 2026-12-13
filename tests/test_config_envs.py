@@ -37,7 +37,6 @@ def test_every_name_the_compose_labels_and_settings_use_is_a_setting_or_secret()
         "COUNTDOWN_SERVER_VERSION",
         "CADDY_VERSION",
         "FLUENT_BIT_VERSION",
-        "VICTORIA_LOGS_VERSION",
         "VICTORIA_METRICS_VERSION",
         "SQLITE_WEB_VERSION",
     }

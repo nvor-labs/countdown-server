@@ -546,7 +546,6 @@ server; Caddy, which only production runs, for arm64 only, and sqlite-web, which
 - `ghcr.io/nvorkinn/countdown-server` (the broker and the providers)
 - `ghcr.io/nvorkinn/countdown-server-caddy` (caddy-docker-proxy, built with xcaddy)
 - `ghcr.io/nvorkinn/countdown-server-fluent-bit` (with `fluent-bit/`)
-- `ghcr.io/nvorkinn/countdown-server-victoria-logs`
 - `ghcr.io/nvorkinn/countdown-server-victoria-metrics` (with the vmui dashboards)
 - `ghcr.io/nvorkinn/countdown-server-sqlite-web` (sqlite-web from PyPI, pinned in `sqlite-web/requirements.txt`)
 
