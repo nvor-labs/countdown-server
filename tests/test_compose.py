@@ -1,5 +1,6 @@
 import json
 import re
+import runpy
 from pathlib import Path
 
 import pytest
@@ -92,6 +93,20 @@ def test_the_database_is_a_named_volume_not_a_path_on_the_runner():
 
 def test_the_broker_has_a_healthcheck_so_a_deploy_waits_for_it():
     assert COMPOSE["services"]["countdown-server"]["healthcheck"]["test"][0] == "CMD"
+
+
+def test_every_healthcheck_probes_each_second_until_the_service_is_up():
+    """So the deploy's `--wait` sees a service is healthy as soon as it is, not at its next interval."""
+    healthchecks = {name: s["healthcheck"] for name, s in COMPOSE["services"].items() if "healthcheck" in s}
+    assert healthchecks
+    assert {name: h.get("start_interval") for name, h in healthchecks.items()} == dict.fromkeys(healthchecks, "1s")
+
+
+def test_the_broker_stops_by_itself_before_docker_would_kill_it():
+    """Gunicorn's graceful_timeout ends a deploy's stop before stop_grace_period runs out and Docker sends SIGKILL."""
+    graceful_timeout = runpy.run_path(str(ROOT / "gunicorn.conf.py"))["graceful_timeout"]
+    stop_grace_period = COMPOSE["services"]["countdown-server"]["stop_grace_period"]
+    assert graceful_timeout < int(stop_grace_period.removesuffix("s"))
 
 
 def test_the_database_viewer_runs_only_in_its_profile_and_cannot_write():

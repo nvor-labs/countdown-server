@@ -58,6 +58,8 @@ services:
     # auth sets, so the edge network is for the reverse proxy and trusted services only.
     networks: [default, edge]
     command: ["gunicorn", "--bind", "0.0.0.0:5000", "wsgi:app"]
+    # Above gunicorn's graceful_timeout (gunicorn.conf.py), so a deploy's stop ends with gunicorn exiting, not SIGKILL.
+    stop_grace_period: 10s
     volumes:
       - broker_data:/app/data
       # The phone wizards' bundles (broker/services/wizard_bundles.py), which the broker unpacks here and Caddy serves.
@@ -75,6 +77,8 @@ services:
       SESSION_COOKIE_SAMESITE: Lax
     # Up means serving with the database migrated and readable (the app migrates it as it starts, before gunicorn takes a
     # request), so the deploy's `--wait` ends only when the broker works. The image has no curl; Python's is enough.
+    # Every healthcheck here probes each second until its first success (start_interval, Docker Engine 25+), then at
+    # its interval, so `--wait` notices a service is up as soon as it is.
     healthcheck:
       test:
         - CMD
@@ -85,6 +89,7 @@ services:
       timeout: 5s
       retries: 3
       start_period: 60s
+      start_interval: 1s
     labels:
       # One broker, three names (config/<environment>.env):
       # - APP_HOST, the settings site. Everything needs a Pocket ID login, as a member of `countdown`, but the sign-up
@@ -347,6 +352,7 @@ services:
       timeout: 5s
       retries: 3
       start_period: 5s
+      start_interval: 1s
 
   # Fluent Bit, with fluent-bit/ baked in: container and OTLP logs to VictoriaLogs, host and OTLP metrics to
   # VictoriaMetrics. On the host's network: it reports the host's metrics, takes the render pool's OTLP on loopback
@@ -442,6 +448,7 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
+      start_interval: 1s
     labels:
       caddy: ${DB_VIEWER_HOST:?}
       caddy.import: countdown_auth
@@ -494,6 +501,7 @@ services:
       timeout: 5s
       retries: 3
       start_period: 30s
+      start_interval: 1s
     depends_on:
       redis:
         condition: service_healthy
@@ -564,6 +572,7 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
+      start_interval: 1s
 
   # Tinyauth: the login in front of the protected routes, with Pocket ID as its only provider (no local users). Upstream's
   # image, pinned here and bumped by hand. Its labels define the `countdown_auth` snippet every protected route imports.
@@ -623,7 +632,8 @@ services:
       interval: 1m30s
       timeout: 5s
       retries: 2
-      start_period: 10s
+      start_period: 30s
+      start_interval: 1s
     labels:
       caddy: ${ID_HOST}
       caddy.reverse_proxy: "{{upstreams 1411}}"
