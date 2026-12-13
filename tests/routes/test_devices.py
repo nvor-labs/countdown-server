@@ -236,16 +236,6 @@ def test_the_config_sends_the_key_the_weather_is_subscribed_under(app, client, r
     assert body["weather"] == {"location": "London", "key": "london-gb-2643743"}
 
 
-def test_the_config_sends_the_slug_as_the_key_of_a_location_with_no_place_picked(app, client, register_device):
-    """A config saved before places were picked, and not backfilled: its typed text, as it is subscribed."""
-    device_id, _secret = register_device()
-    _set_config(app, device_id, weather_location="St. Albans")
-
-    body = _config(app, device_id).get_json()
-
-    assert (body["weather"]["location"], body["weather"]["key"]) == ("St. Albans", "st-albans")
-
-
 def _set_config(app, device_id, **values):
     with app.app_context():
         config = db.session.get_one(DeviceConfig, device_id)

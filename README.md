@@ -32,15 +32,14 @@ Routes and access rules are Docker labels on the service they belong to, not a s
 | `parcel-provider` | Reads each screen's active deliveries from the owner's Parcel account (every 20 minutes by day, not overnight) into `v1:parcels:<device id>`, and whether Parcel took the key into `v1:parcels-status:<device id>`. |
 | `nrk-provider` | Reads each touchscreen's podcasts from its owner's NRK account (favourites, then the shows pinned to it, each with its newest episodes and the owner's listening progress) every 15 minutes into `v1:podcasts:<device id>`. |
 | `bikes-map-provider` | Cuts the Bikes tab's map round each touchscreen's bike-share position (`broker/providers/bikes_map.py`) into the `countdown_bikes_map` volume, which the broker serves `GET /api/devices/bikes/map` from: when a position is new, and again monthly. |
-| `background-provider` | Makes the weather panel's photos for the touchscreens' places, one per part of each day, 45 minutes before it starts (OpenAI's `OPENAI_IMAGE_MODEL`, gpt-image-2.6-sunburst at medium quality, or a curated picture if it fails), into `v1:background:<weather key>` and `v1:background-image:<sha256>`. |
 | `caddy`, `tinyauth`, `pocket-id`, `socket-proxy` | The edge, in the compose profile `edge` (prod only): [caddy-docker-proxy](https://github.com/lucaslorentz/caddy-docker-proxy), the login in front of protected routes, the passkey-only identity provider behind it, and the read-only Docker socket proxy the first two use. |
 | `redis` | The store shared with countdown. A cache only: nothing on disk. On the compose network as `redis`, and on the host's `127.0.0.1:6379` for countdown. |
 | `fluent-bit`, `victoria-logs`, `victoria-metrics` | Logs and metrics from every container, the render pool and the screens. |
 | `db-viewer` | [sqlite-web](https://github.com/coleifer/sqlite-web) on the broker's database, read-only, in the compose profile `db-viewer` (dev/QA only; see [Database](#database)). |
 | `redis-viewer` | [Redis Insight](https://redis.io/insight/) on the store, in the compose profile `redis-viewer` (dev/QA only; see [Redis](#redis)). |
 
-The seven providers run the broker's own image with another command and the broker's secrets. The glow, developer,
-parcel, background and bikes map providers open the database read-only; the music provider writes refreshed Spotify tokens back, and the
+The six providers run the broker's own image with another command and the broker's secrets. The glow, developer,
+parcel and bikes map providers open the database read-only; the music provider writes refreshed Spotify tokens back, and the
 NRK provider renewed NRK tokens. Each wakes at once when
 a config is saved (`v1:sub:changed`).
 
@@ -533,7 +532,6 @@ Run on the host with `docker exec countdown-server flask --app wsgi <command>`:
 | `devices forget <device_id>` | Delete it; the screen registers again as a new device. On any deployment but prod, the screen's settings page has a **Forget this screen** button that does the same. |
 | `devices seed-touchscreen <user id> [--width W] [--height H]` | Add a test touchscreen paired with a user (dev only), and print its secret. |
 | `config publish` | Rewrite the configs and subscriptions in Redis. |
-| `weather backfill` | Give any config with a typed weather location but no picked place the place Open-Meteo finds first. |
 
 Each change to a device's pairing also updates its config in Redis and queues a render.
 

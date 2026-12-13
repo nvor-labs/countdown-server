@@ -1,12 +1,13 @@
 """The places the weather panel's backgrounds are made for: those the paired touchscreens show.
 
-The background provider makes a picture for each (providers/background.py), and the broker publishes them to the store
+countdown's background provider makes a picture for each, and the broker publishes them to the store
 with the subscriptions (routes/pages.py): their weather keys as `v1:sub:background`, and beside each member what its
 key doesn't say, as `v1:background-place:<weather key>` (the store contract's BackgroundPlace). An e-paper screen draws
 no background, so its place isn't one, and nor is that of a touchscreen nobody has paired.
 """
 
 import re
+from dataclasses import dataclass, field
 
 from countdown_api.models import BackgroundPlace
 from sqlalchemy import select
@@ -14,10 +15,19 @@ from sqlalchemy import select
 from broker.db import db
 from broker.models import Device, DeviceConfig
 from broker.services import weather_place
-from broker.services.backgrounds import Place
 
 # A country code as Open-Meteo gives it, in either case; the contract's is in capitals.
 _COUNTRY = re.compile(r"[A-Za-z]{2}")
+
+
+@dataclass(frozen=True)
+class Place:
+    """A weather key the touchscreens show, how to name it, and the postcodes their notice boards have."""
+
+    key: str
+    name: str | None
+    country: str | None = None
+    postcodes: frozenset[str] = field(default_factory=frozenset)
 
 
 def places() -> list[Place]:
@@ -35,7 +45,7 @@ def places() -> list[Place]:
             continue
         place = found.get(key) or Place(
             key=key,
-            name=config.weather_place_label or config.weather_place_name or config.weather_location,
+            name=config.weather_place_label or config.weather_place_name,
             country=config.weather_country_code,
         )
         if config.postcode:
