@@ -68,18 +68,11 @@ def test_weather_key_says_no_country_when_open_meteo_didnt_give_one():
 
 # The keys countdown's weather provider is written for: its tests read the same file. Only a picked place has one here.
 WEATHER_KEYS = fixtures.load("weather_keys.json")["keys"]
-PLACED_KEYS = [example for example in WEATHER_KEYS if example.get("place_id") is not None]
-FREE_TEXT = [example for example in WEATHER_KEYS if example.get("place_id") is None]
 
 
-@pytest.mark.parametrize("example", PLACED_KEYS, ids=[example["key"] for example in PLACED_KEYS])
+@pytest.mark.parametrize("example", WEATHER_KEYS, ids=[example["key"] for example in WEATHER_KEYS])
 def test_weather_key_makes_the_keys_the_weather_provider_reads(example):
     assert weather_key(_config(**example["config"])) == example["key"]
-
-
-@pytest.mark.parametrize("example", FREE_TEXT, ids=[example["key"] for example in FREE_TEXT])
-def test_free_text_with_no_picked_place_has_no_weather_key(example):
-    assert weather_key(_config(**example["config"])) is None
 
 
 @pytest.mark.parametrize("location", ["", "   ", None, "Newcastle upon Tyne", "SW1A 1AA"])
