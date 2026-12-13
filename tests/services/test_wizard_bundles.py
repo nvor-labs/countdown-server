@@ -16,7 +16,7 @@ from broker.clients import attestations
 from broker.services import wizard_bundles
 
 TAG = "v2.54.0-beta"
-ARCHIVE_URL = f"https://github.com/nvorkinn/the-max-mix/releases/download/{TAG}/wizard-{TAG}.tar.gz"
+ARCHIVE_URL = f"https://github.com/nvor-labs/the-max-mix/releases/download/{TAG}/wizard-{TAG}.tar.gz"
 INDEX = b"<!doctype html><script src='assets/index-abc123.js'></script>"
 SCRIPT = b"console.log('wizard')"
 

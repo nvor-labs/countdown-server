@@ -262,7 +262,7 @@ sequenceDiagram
 - **A bundle is verified before it is unpacked** (`broker/clients/attestations.py`). GitHub's attestations API is asked
   for the archive's SHA-256 (public, no token), and one of its attestations has to hold up: a Sigstore bundle that
   verifies against the public-good trust root (the `sigstore` library), whose certificate was issued to GitHub Actions
-  for `nvorkinn/the-max-mix`, to one of that repository's workflows in a run of its `release.yml`, over a SLSA
+  for `nvor-labs/the-max-mix`, to one of that repository's workflows in a run of its `release.yml`, over a SLSA
   provenance that names the digest. A stable release has the bytes of the beta it was promoted from, so the beta's
   attestation verifies it. A download or a check that fails is a failure the phone is shown, with a button to try
   again; a rate limit (60 an hour without a token, by address) is one of those.
