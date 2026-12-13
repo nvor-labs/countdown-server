@@ -325,8 +325,7 @@ class DeviceConfig(Model):
     language: Mapped[Language] = mapped_column(String, default="en", server_default=text("'en'"))
     # How every panel is drawn, one of STYLES.
     style: Mapped[Style] = mapped_column(String, default="airy", server_default=text("'airy'"))
-    # The weather's town or city by name, as the render pool is sent it: the name of the place below, or, with no
-    # place, the text typed (`flask weather backfill` gives it one).
+    # The weather's town or city by name, as the render pool is sent it: the name of the place below ("" for none).
     weather_location: Mapped[str] = mapped_column(String, default="", server_default=text("''"))
     # The place picked for the weather, as Open-Meteo's geocoding gave it: its id (GeoNames'), name, what the page
     # shows for it ("London, England, United Kingdom"), ISO country code ("GB") and coordinates. All None for

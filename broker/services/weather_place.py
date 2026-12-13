@@ -40,27 +40,20 @@ NO_COUNTRY = "xx"
 
 
 def weather_key(config: DeviceConfig) -> str | None:
-    """Return the readable key a screen's weather is known by, e.g. "london-gb-2643743"; None for no location.
+    """Return the readable key a screen's weather is known by, e.g. "london-gb-2643743"; None for no picked place.
 
     It is <slug of the name>-<country code>-<Open-Meteo id>: the id makes it unique, the rest makes it readable.
     The country is always there (NO_COUNTRY if Open-Meteo gave none), as a number after a two-letter country is how
     the weather provider tells a place's key from the slug of text that ends in a number ("oslo-0150").
 
-    A config with no picked place has only its free text, which gives the slug of that text instead
-    ("london", or the text itself, case and spaces folded, if it has nothing to slug), so it still has a key and its
-    screen still has weather (the provider geocodes it by name) until `flask weather backfill` gives it a place.
-
     It is the key the weather's subscriptions and data are kept under in Redis (members of v1:sub:weather, and
     v1:weather:<key>), and renderers are sent it as the Weather config's `key`.
     """
-    if config.weather_place_id is not None:
-        return _key(
-            config.weather_place_name or config.weather_location or "",
-            config.weather_country_code,
-            config.weather_place_id,
-        )
-    normalized = " ".join((config.weather_location or "").casefold().split())
-    return slugify(normalized) or normalized or None
+    if config.weather_place_id is None:
+        return None
+    return _key(
+        config.weather_place_name or config.weather_location, config.weather_country_code, config.weather_place_id
+    )
 
 
 def place_key(place: dict[str, Any]) -> str:
@@ -97,7 +90,7 @@ _PLACED_KEY = re.compile(r"(?:^|-)[a-z]{2}-([0-9]+)$")
 
 
 def place_id_of(key: str) -> int | None:
-    """Return the Open-Meteo id a weather key ends in (a picked place's, place_key()); None for a typed location's."""
+    """Return the Open-Meteo id a weather key ends in (a picked place's, place_key()); None for any other text."""
     match = _PLACED_KEY.search(key)
     return int(match[1]) if match else None
 
@@ -136,9 +129,8 @@ def resolve(place_id: str, text: str, current: DeviceConfig) -> dict[str, Any] |
 def suggested(text: str | None) -> dict[str, Any] | None:
     """Return Open-Meteo's best match for a suggested name (a new screen's, from its IP), or None.
 
-    None when there's no name, nothing matches it, or Open-Meteo couldn't be asked: the screen then keeps the name
-    alone, and `flask weather backfill` can pick its place later. The first match is the one the weather provider
-    geocodes the name to too, so the place changes nothing but the key, which is then the same as a picked place's.
+    None when there's no name, nothing matches it, or Open-Meteo couldn't be asked: the screen then has no weather
+    place until one is picked.
     """
     if not text:
         return None
@@ -165,17 +157,12 @@ def stored_place(config: DeviceConfig) -> dict[str, Any]:
     }
 
 
-def store(config: DeviceConfig, place: dict[str, Any] | None, *, keep_location: bool = False) -> None:
-    """Set a config's weather place, or clear it for None.
-
-    weather_location becomes the place's name, unless keep_location (for the backfill, which leaves what
-    renderers are sent alone).
-    """
+def store(config: DeviceConfig, place: dict[str, Any] | None) -> None:
+    """Set a config's weather place, or clear it for None; weather_location becomes the place's name ("" for none)."""
     config.weather_place_id = place["id"] if place else None
     config.weather_place_name = place["name"] if place else None
     config.weather_place_label = place["label"] if place else None
     config.weather_country_code = place["country_code"] if place else None
     config.weather_lat = place["latitude"] if place else None
     config.weather_lon = place["longitude"] if place else None
-    if not keep_location:
-        config.weather_location = place["name"] if place else ""
+    config.weather_location = place["name"] if place else ""

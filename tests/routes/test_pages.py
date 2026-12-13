@@ -1330,19 +1330,6 @@ def test_screens_that_picked_the_same_place_subscribe_it_once_however_they_typed
     assert _subscriptions(fake_redis)["weather"] == {"london-gb-2643743"}
 
 
-def test_a_location_with_no_place_picked_is_still_subscribed_by_its_slug(
-    app, paired_client, register_device, fake_redis, weather_location_lookup
-):
-    """Saved before places were picked, and not backfilled yet: its screen keeps its weather."""
-    client, _, _ = paired_client
-    weather_location_lookup.side_effect = lambda name, **_: [_place(name, 2643743, country_code="gb")]
-    _give_another_screen_weather(app, register_device, " St. Albans ")
-
-    client.post("/device", data={"interval": "20", "weather_location": "London"})
-
-    assert _subscriptions(fake_redis)["weather"] == {"london-gb-2643743", "st-albans"}
-
-
 def test_saving_the_config_subscribes_a_device_with_the_developer_panel_on(paired_client, fake_redis):
     client, device_id, _ = paired_client
     client.post("/device", data={"developer_enabled": "on"})

@@ -37,7 +37,6 @@ STARTED = {
     "developer-provider": "Starting the developer provider",
     "glow-provider": "Starting the glow provider",
     "parcel-provider": "Starting the parcel provider",
-    "background-provider": "Starting the background provider",
     "nrk-provider": "Starting the nrk provider",
     "bikes-map-provider": "Starting the bikes map provider",
 }

@@ -66,31 +66,24 @@ def test_weather_key_says_no_country_when_open_meteo_didnt_give_one():
     assert weather_key(config) == "atlantis-xx-42"
 
 
-def test_weather_key_falls_back_to_the_free_text_before_a_place_is_picked():
-    assert weather_key(_config(weather_location="  Newcastle   upon TYNE ")) == "newcastle-upon-tyne"
-    assert weather_key(_config(weather_location="Tromsø")) == "tromso"
-
-
-def test_weather_key_of_free_text_is_the_same_however_it_was_typed():
-    keys = {weather_key(_config(weather_location=text)) for text in ("London", "london", " LONDON ", "London.")}
-    assert keys == {"london"}
-
-
-def test_weather_key_of_free_text_with_nothing_to_slug_is_the_text_so_the_screen_keeps_its_weather():
-    assert weather_key(_config(weather_location="  東京  ")) == "東京"
-
-
-# The keys countdown's weather provider is written for: its tests read the same file.
+# The keys countdown's weather provider is written for: its tests read the same file. Only a picked place has one here.
 WEATHER_KEYS = fixtures.load("weather_keys.json")["keys"]
+PLACED_KEYS = [example for example in WEATHER_KEYS if example.get("place_id") is not None]
+FREE_TEXT = [example for example in WEATHER_KEYS if example.get("place_id") is None]
 
 
-@pytest.mark.parametrize("example", WEATHER_KEYS, ids=[example["key"] for example in WEATHER_KEYS])
+@pytest.mark.parametrize("example", PLACED_KEYS, ids=[example["key"] for example in PLACED_KEYS])
 def test_weather_key_makes_the_keys_the_weather_provider_reads(example):
     assert weather_key(_config(**example["config"])) == example["key"]
 
 
-@pytest.mark.parametrize("location", ["", "   ", None])
-def test_weather_key_is_none_without_a_location(location):
+@pytest.mark.parametrize("example", FREE_TEXT, ids=[example["key"] for example in FREE_TEXT])
+def test_free_text_with_no_picked_place_has_no_weather_key(example):
+    assert weather_key(_config(**example["config"])) is None
+
+
+@pytest.mark.parametrize("location", ["", "   ", None, "Newcastle upon Tyne", "SW1A 1AA"])
+def test_weather_key_is_none_without_a_picked_place(location):
     assert weather_key(_config(weather_location=location)) is None
 
 

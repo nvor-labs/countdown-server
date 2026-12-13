@@ -254,25 +254,6 @@ services:
     environment: *redis-url
     stop_grace_period: 30s
 
-  # The background provider (broker/providers/background.py): the weather panel's AI-made photos for the touchscreens'
-  # places, into Redis. broker.env for the image models' keys, settings.env for which OpenAI model; it opens the
-  # database read-only, so the data volume is mounted :ro.
-  background-provider:
-    <<: *release-image
-    image: ghcr.io/nvorkinn/countdown-server:${COUNTDOWN_SERVER_VERSION:-latest}
-    container_name: background-provider
-    logging: *logging
-    command: ["python", "-m", "broker.providers.background"]
-    volumes:
-      - broker_data:/app/data:ro
-    env_file:
-      - broker.env
-      - redis.env
-      - settings.env
-    environment: *redis-url
-    # A picture takes about a minute: let the one being made finish.
-    stop_grace_period: 90s
-
   # The bikes map provider (broker/providers/bikes_map.py): the Bikes tab's map round each touchscreen's bike-share
   # position, cut with the pmtiles CLI from Protomaps' daily planet build when the position is new and again monthly,
   # into the volume the broker serves getBikesMap from. broker.env for the key read_only_app needs; it opens the

@@ -3,7 +3,7 @@
 A touchscreen's getWeather names each of its place's backgrounds by digest (services/panels.py); the screen loads the
 picture here as a plain image (an <img> or a CSS background), which can't send the device's secret, so this takes none.
 The address is the picture's own SHA-256, so it says nothing about the device or its place, and the same address is
-always the same bytes: it's answered as immutable, for a year. The background provider writes the bytes
+always the same bytes: it's answered as immutable, for a year. countdown's background provider writes the bytes
 (`v1:background-image:<digest>`, two days' TTL); one that has expired is a 404.
 """
 
@@ -17,7 +17,6 @@ from redis import RedisError
 from broker.api_docs import ErrorBody, spec
 from broker.api_docs import Response as Responses
 from broker.auth import with_retry_after
-from broker.clients.image_models import media_type
 
 if TYPE_CHECKING:
     from flask.typing import ResponseReturnValue
@@ -28,6 +27,11 @@ bp = Blueprint("backgrounds", __name__)
 DIGEST = re.compile(r"[0-9a-f]{64}")
 # A year: the same digest is always the same picture.
 IMMUTABLE = "public, max-age=31536000, immutable"
+
+
+def media_type(image: bytes) -> str:
+    """Return the picture's media type by its own bytes: WebP, or JPEG for one made before backgrounds were WebP."""
+    return "image/webp" if image[:4] == b"RIFF" and image[8:12] == b"WEBP" else "image/jpeg"
 
 
 @bp.get("/api/backgrounds/<digest>")

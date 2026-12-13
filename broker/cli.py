@@ -1,4 +1,4 @@
-"""Admin commands for the broker's devices, screens' weather places, the configs in the store and Redis itself.
+"""Admin commands for the broker's devices, the configs in the store and Redis itself.
 
 Run them inside the container:
 
@@ -8,7 +8,6 @@ docker exec countdown-server flask --app wsgi devices owner <device_id> <user id
 docker exec countdown-server flask --app wsgi devices unpair <device_id> [--config]
 docker exec countdown-server flask --app wsgi devices forget <device_id>
 docker exec countdown-server flask --app wsgi devices seed-touchscreen <user id> [--width W] [--height H]
-docker exec countdown-server flask --app wsgi weather backfill
 docker exec countdown-server flask --app wsgi config publish
 docker exec countdown-server flask --app wsgi redis subs [source]
 docker exec countdown-server flask --app wsgi redis keys [pattern] [--limit N]
@@ -29,7 +28,6 @@ from redis import RedisError
 from sqlalchemy import select
 
 from .auth import hash_secret
-from .clients import weather as weather_client
 from .db import db
 from .models import Device, DeviceConfig
 from .routes.pages import _write_subscriptions_to_redis
@@ -42,11 +40,9 @@ from .services import (
     pairing_key,
     registration,
     soloist,
-    weather_place,
 )
 
 devices = AppGroup("devices", help="Manual device admin for development.")
-weather = AppGroup("weather", help="The screens' weather places.")
 config = AppGroup("config", help="The screens' configs in the store.")
 store = AppGroup("redis", help="Look at what the broker keeps in Redis.")
 
@@ -209,46 +205,6 @@ def seed_touchscreen(user: str, width: int, height: int) -> None:
     _write_subscriptions_to_redis()
     click.echo(f"{device.device_id}: a {width}x{height} touchscreen, paired with {user}.")
     click.echo(f"Its secret, shown only now: {secret}")
-
-
-@weather.command()
-def backfill() -> None:
-    """Give every config with a weather location but no picked place the place Open-Meteo finds first for it.
-
-    weather_location itself is left as it is. Safe to run again: a config with a place is skipped. One Open-Meteo
-    can't find is reported and left without a place; if Open-Meteo can't be asked, run it again later.
-
-    Then it rewrites the subscriptions and the configs in the store, as a place changes the key a screen's weather is
-    subscribed and read under (weather_place.weather_key).
-    """
-    configs = db.session.scalars(
-        select(DeviceConfig)
-        .where(DeviceConfig.weather_location != "", DeviceConfig.weather_place_id.is_(None))
-        .order_by(DeviceConfig.device_id)
-    ).all()
-    resolved = not_found = unavailable = 0
-    for config in configs:
-        try:
-            results = weather_client.search_places(config.weather_location, count=1)
-        except weather_client.GeocodingUnavailableError:
-            unavailable += 1
-            click.echo(f"{config.device_id}: couldn't ask Open-Meteo about {config.weather_location!r}; skipped.")
-            continue
-        if not results:
-            not_found += 1
-            click.echo(f"{config.device_id}: Open-Meteo finds nothing for {config.weather_location!r}; skipped.")
-            continue
-        weather_place.store(config, results[0], keep_location=True)
-        resolved += 1
-        key = weather_place.weather_key(config)
-        click.echo(f"{config.device_id}: {config.weather_location!r} is {results[0]['label']} ({key}).")
-    db.session.commit()
-    click.echo(f"{resolved} given a place, {not_found} not found, {unavailable} not checked.")
-    publish_store()
-    click.echo("Rewrote the subscriptions and the configs in the store (the log warns if Redis couldn't be reached).")
-    if unavailable:
-        msg = f"Open-Meteo couldn't be asked about {unavailable}; run it again later."
-        raise click.ClickException(msg)
 
 
 @config.command()

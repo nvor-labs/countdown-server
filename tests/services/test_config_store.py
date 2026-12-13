@@ -386,19 +386,6 @@ def test_a_rebuild_removes_the_configs_of_devices_that_are_gone(app, store, nudg
     assert nudges() == []  # not a screen the pool draws
 
 
-def test_the_weather_backfill_rewrites_the_configs_with_the_new_weather_key(app, store, paired_client):
-    _, device_id, _ = paired_client
-    with app.app_context():
-        db.session.get_one(DeviceConfig, device_id).weather_location = "London"
-        db.session.commit()
-    place = {"id": 2643743, "name": "London", "label": "London", "country_code": "GB", "latitude": 51.5, "longitude": 0}
-
-    with patch("broker.clients.weather.search_places", return_value=[place]):
-        assert _cli(app, "weather", "backfill").exit_code == 0
-
-    assert _stored(store, device_id)["weather"]["key"] == "london-gb-2643743"
-
-
 def test_the_broker_writes_the_store_as_it_starts(app, store, paired_client):
     client, device_id, _ = paired_client
     client.post("/device", data={"stops_order": "940GZZLUEUS"})
