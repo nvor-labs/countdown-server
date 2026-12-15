@@ -352,10 +352,6 @@ def test_a_device_switched_off_stops_the_fast_polls(provider, client, device):
     assert provider.interval_s() == IDLE_INTERVAL_S
 
 
-def _published(store, *device_ids):
-    return {key: (store.get(key), store.ttl(key)) for d in device_ids for key in (stored_key(d), pace_key(d))}
-
-
 @pytest.mark.parametrize(
     "error",
     [
@@ -372,14 +368,19 @@ def test_when_the_broker_cant_say_whats_wanted_the_cycle_is_skipped_and_the_stor
     _pool(store, device_id)
     _run(provider)
     _jobs(store)
-    before = _published(store, device_id)
+    # Shortened, so a cycle that wrote them again (back to their full TTLs) shows, whatever second the test runs in.
+    keys = (stored_key(device_id), pace_key(device_id))
+    for key in keys:
+        store.expire(key, 30)
+    before = {key: store.get(key) for key in keys}
     client.error = error
 
     with patch.object(provider, "logger") as logger:
         summary = _run(provider)
 
     summary.assert_not_called()
-    assert _published(store, device_id) == before
+    assert {key: store.get(key) for key in keys} == before
+    assert all(0 < store.ttl(key) <= 30 for key in keys)
     assert store.get(pace_key(device_id)) == str(PACE_S)
     assert provider.interval_s() == BURST_INTERVAL_S
     assert _jobs(store) == []
