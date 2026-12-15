@@ -6,6 +6,7 @@ two at once would have the second renew with cookies NRK has already rotated: re
 """
 
 import threading
+import time
 
 import pytest
 
@@ -16,6 +17,12 @@ from broker.services import nrk_session
 from tests import fake_nrk
 
 OWNER = "owner-1"
+
+
+def _callers(user_id):
+    """Return how many callers hold or wait for the user's session lock."""
+    entry = nrk_session._locks.get(user_id)
+    return 0 if entry is None else entry.users
 
 
 class RotatingNrk:
@@ -38,8 +45,10 @@ class RotatingNrk:
             if not first:
                 self.second_arrived.set()
         if first:
-            # Long enough for a second caller to come in, if nothing stops it.
-            self.second_arrived.wait(timeout=0.5)
+            # Until a second caller has come in, or has read the session and waits for the lock (if there is one).
+            deadline = time.monotonic() + 5
+            while not self.second_arrived.is_set() and _callers(OWNER) < 2 and time.monotonic() < deadline:
+                time.sleep(0.005)
         with self._lock:
             self.inside -= 1
             if cookie != self.current:
