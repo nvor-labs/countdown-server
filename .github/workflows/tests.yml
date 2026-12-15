@@ -121,6 +121,9 @@ jobs:
   test:
     name: test (shard ${{ matrix.shard }})
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # GitHub's OIDC token, for the Codecov upload
     strategy:
       # One shard's failure shouldn't hide the others'.
       fail-fast: false
@@ -176,7 +179,7 @@ jobs:
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7
         with:
-          token: ${{ secrets.CODECOV_TOKEN }}
+          use_oidc: true
           files: coverage.xml
           disable_search: true
 
