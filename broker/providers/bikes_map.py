@@ -2,18 +2,20 @@
 
     python -m broker.providers.bikes_map
 
-It runs on providers/loop.py's loop, in read_only_app(). Every INTERVAL_S, and at once when a config is saved
-(`v1:sub:changed`), it reads the positions the paired touchscreens with bike share on are around from the database
-(bike_share.members(), what the broker writes to v1:sub:bikes) and, in BIKES_MAP_ROOT (the volume the broker serves
-getBikesMap from):
+It runs on providers/loop.py's loop. Every INTERVAL_S, and at once when a config is saved (`v1:sub:changed`), it asks
+the broker's internal API for the positions the paired touchscreens with bike share on are around (POSITIONS_PATH,
+bike_share.members() there: what the broker writes to v1:sub:bikes) and, in BIKES_MAP_ROOT (the volume the broker
+serves getBikesMap from):
 
 - cuts the map of each position that has none yet, so a new position's map follows a few minutes after its save;
 - cuts again each map older than RECUT_S, from Protomaps' newest build (services/bikes_map.py);
 - deletes the maps of positions no touchscreen is around any more, and cuts left half-done.
 
-It reads the database, not v1:sub:bikes: Redis keeps nothing on disk, and an empty set after a restart would delete
-every map. A cut that fails keeps the map there was (if any), and is tried again after RETRY_S rather than on every
-save. A position says where someone lives: the logs only ever count them.
+The broker reads them from its database, not v1:sub:bikes: Redis keeps nothing on disk, and an empty set after a
+restart would delete every map. For the same reason a cycle whose positions can't be had (the broker restarting, a
+wrong token, an answer that isn't a list of them) ends before it deletes anything. A cut that fails keeps the map there
+was (if any), and is tried again after RETRY_S rather than on every save. A position says where someone lives: the logs
+only ever count them.
 """
 
 import math
@@ -22,16 +24,18 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from broker.db import db
 from broker.providers import loop
+from broker.providers.internal_client import InternalApiError
 from broker.providers.loop import ProviderLoop
-from broker.services import bike_share, bikes_map
+from broker.services import bikes_map
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
     import redis
     from flask import Flask
+
+    from broker.providers.internal_client import InternalClient
 
 # Hourly: a cut that failed is tried again within one, and a month's re-cut is due within an hour of its day.
 INTERVAL_S = 60 * 60
@@ -40,6 +44,8 @@ RECUT_S = 30 * 24 * 60 * 60
 # How long a position whose cut failed waits before another try, however many saves nudge the provider.
 RETRY_S = 30 * 60
 DEFAULT_ROOT = "/srv/bikes-map"
+# The internal API's list of the positions (broker/routes/internal/bikes_map.py).
+POSITIONS_PATH = "/internal/providers/bikes-map/positions"
 
 
 class BikesMapProvider(ProviderLoop):
@@ -58,9 +64,10 @@ class BikesMapProvider(ProviderLoop):
         latest_build: Callable[[], str] = bikes_map.latest_build,
         cut: Callable[[Path, str, str], None] = bikes_map.cut,
         cli_version: Callable[[], str] = bikes_map.cli_version,
+        client: InternalClient | None = None,
     ) -> None:
         """`root` is where the maps are kept (BIKES_MAP_ROOT); the rest are parameters for the tests."""
-        super().__init__(app, store, clock=clock)
+        super().__init__(app, store, clock=clock, client=client)
         self.root = root or Path(os.environ.get("BIKES_MAP_ROOT", DEFAULT_ROOT))
         self._interval_s = interval_s
         self._latest_build = latest_build
@@ -90,11 +97,10 @@ class BikesMapProvider(ProviderLoop):
 
     def run_cycle(self) -> int:
         """Cut the maps that are missing or due, delete those no one is around; return how many were cut."""
-        with self.app.app_context():
-            try:
-                wanted = {bikes_map.file_name(member): member for member in bike_share.members()}
-            finally:
-                db.session.remove()
+        members = self._positions()
+        if members is None:
+            return 0
+        wanted = {bikes_map.file_name(member): member for member in members}
         now = self.clock()
         try:
             removed = bikes_map.sweep(self.root, set(wanted), now)
@@ -118,23 +124,47 @@ class BikesMapProvider(ProviderLoop):
             except bikes_map.BuildsUnavailableError as error:
                 self.logger.warning("Bikes map: no build to cut %d maps from: %s", len(due), error)
                 return 0
-            for member in due:
-                if self._stopping.is_set():
-                    break
-                try:
-                    self._cut(self.root, member, build)
-                except bikes_map.CutError as error:
-                    failed += 1
-                    self._failed[member] = self.clock()
-                    self.logger.warning("Bikes map: a map couldn't be cut: %s", error)
-                else:
-                    cut += 1
-                    self._failed.pop(member, None)
+            cut, failed = self._cut_all(due, build)
         if cut or failed or removed:
             self.logger.info(
                 "Bikes map: cut %d, %d failed, removed %d; %d positions", cut, failed, removed, len(wanted)
             )
         return cut
+
+    def _cut_all(self, due: list[str], build: str) -> tuple[int, int]:
+        """Cut each of `due` from `build` until stop(); return how many were cut and how many failed."""
+        cut = failed = 0
+        for member in due:
+            if self._stopping.is_set():
+                break
+            try:
+                self._cut(self.root, member, build)
+            except bikes_map.CutError as error:
+                failed += 1
+                self._failed[member] = self.clock()
+                self.logger.warning("Bikes map: a map couldn't be cut: %s", error)
+            else:
+                cut += 1
+                self._failed.pop(member, None)
+        return cut, failed
+
+    def _positions(self) -> list[str] | None:
+        """Return the positions from the internal API, or None (and say why) if there's no list of them to trust.
+
+        None keeps every map: only a list the broker gave may delete one.
+        """
+        try:
+            body = self.client.get_json(POSITIONS_PATH)
+        except InternalApiError as error:
+            # Its text has only the method and the status.
+            self.logger.warning("Bikes map: no positions (%s); keeping every map", error)
+            return None
+        positions = body.get("positions")
+        if not isinstance(positions, list) or not all(isinstance(member, str) for member in positions):
+            # Not the answer: it may be a position.
+            self.logger.warning("Bikes map: the positions weren't a list of them; keeping every map")
+            return None
+        return positions
 
 
 def main() -> None:
