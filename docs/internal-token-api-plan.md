@@ -1,0 +1,260 @@
+# Claude Code Execution Plan: Internal Token API & SQLite WAL Mode
+
+> **Goal:** Make `countdown-server` the **sole container touching `broker.db`** so SQLite can safely run in **WAL mode**, eliminate multi-container DB locking, keep all master secrets (`CREDENTIAL_ENCRYPTION_KEY`, Spotify `refresh_token`, NRK `Cookie` headers, Apple Music `.p8` key) strictly inside the broker, and set up zero-overlap migration of the 6 broker providers into `countdown`.
+
+---
+
+## 1. Parallel Execution Model (Waves & Claude Code Worker Concurrency)
+
+To run multiple Claude Code workers in tandem **without merge conflicts or broken intermediate states**, follow two strict rules:
+
+1. **One `git worktree` + one feature branch per Claude worker** (e.g., `git worktree add ../cs-glow -b feature/internal-glow`).
+2. **Strict file ownership per wave:** Shared "hub" files (`docker-compose.yml`, `broker/__init__.py`, `broker/config.py`, `broker/db.py`, `broker/providers/loop.py`, `secrets-map.json`, `tests/test_compose.py`, `tests/test_caddyfile.py`) are **only ever edited in single-worker waves** (Waves 0 & 3). Parallel workers (Waves 1 & 2) only touch isolated provider/handler/test files.
+
+```mermaid
+flowchart TB
+    W0["Wave 0 (1 Claude worker — Sequential)<br/>Prod bugfixes + /internal/* skeleton, auth, Caddy 404,<br/>OpenBao secret, shared InternalClient helper"]
+    subgraph W1["Wave 1 (Up to 4 concurrent Claude workers — Zero File Overlap)"]
+        W1A["Worker A: bikes_map"]
+        W1B["Worker B: developer"]
+        W1C["Worker C: parcel"]
+        W1D["Worker D: glow"]
+    end
+    subgraph W2["Wave 2 (2 concurrent Claude workers — Zero File Overlap)"]
+        W2A["Worker A: nrk (token renew + unlink)"]
+        W2B["Worker B: music (Spotify + Apple Music + plays)"]
+    end
+    W3["Wave 3 (1 Claude worker — Sequential Cutover)<br/>Drop all provider DB mounts, strip Flask from loop.py,<br/>enable SQLite WAL + busy_timeout, update dev db-viewer"]
+    DEV["Deploy to Dev -> Verify WAL + all 6 providers -> Promote to Prod"]
+    subgraph W4["Wave 4 (Optional Follow-Up: Move Providers to countdown)"]
+        W4A["1 worker: countdown-api schemas + owner_repo check"]
+        W4B["Up to 3 workers in countdown: port providers onto ProviderRunner"]
+        W4C["1 cutover PR: remove retired twins from countdown-server"]
+        W4A --> W4B --> W4C
+    end
+
+    W0 --> W1
+    W1 --> W2
+    W2 --> W3
+    W3 --> DEV
+    DEV --> W4
+```
+
+### Worker Count & Conflict Summary
+
+| Wave | Concurrent Claude Workers | Scope | Parallel? | Why |
+| --- | :---: | --- | :---: | --- |
+| **Wave 0** | **1** | Foundation + urgent prod fixes | No (blocker) | Touches hub files (`broker/__init__.py`, `config.py`, `docker-compose.yml`, `secrets-map.json`, `test_caddyfile.py`). |
+| **Wave 1** | **Up to 4** (`bikes_map`, `developer`, `parcel`, `glow`) | 4 independent read-only providers | **Yes — 100% disjoint files** | Wave 0 pre-registers the route modules & client helper; each worker owns only its provider + endpoint implementation + unit tests. |
+| **Wave 2** | **2** (`nrk`, `music`) | 2 write-back token providers | **Yes — 100% disjoint files** | `nrk` touches only `nrk_session.py` + `providers/nrk.py`; `music` touches only `spotify.py` + `apple_music.py` + `providers/music.py`. (Can overlap with Wave 1 for up to 6 workers, though 3–4 is optimal for PR review bandwidth.) |
+| **Wave 3** | **1** | Compose cutover + WAL flip | No (single cutover) | Edits `docker-compose.yml`, `broker/db.py`, `loop.py`, `test_db.py`, `test_compose.py`, and `db-viewer`. |
+| **Wave 4** | **1 → 3 → 1** | Move providers to `countdown` | Parallel inside `countdown` | Contract PR first, then 3 parallel provider ports in `countdown`, then 1 cleanup PR in `countdown-server`. |
+
+---
+
+## 2. Phase-by-Phase Technical Specification
+
+### Wave 0 — Foundation & Urgent Hardening (**1 Claude Worker**, 2 small PRs)
+
+#### PR 0A: Urgent Production Fixes (Pre-Requisite)
+Fix high-priority issues before changing DB/provider plumbing:
+
+- **`docker-compose.yml` (lines 529–559):** Add `env_file: [caddy.env]` to the `caddy` service so `{env.LOGS_INGEST_TOKEN}` is populated in prod; add an assertion in `tests/test_caddyfile.py`.
+- **`broker/routes/spotify_oauth.py` (lines 29–31):** Escape `error` with `markupsafe.escape(error)` (or return `Response(..., mimetype="text/plain")`) to close reflected XSS on `APP_HOST`.
+- **`broker/config.py` (lines 12–19):** Read `SESSION_COOKIE_SECURE` (`os.environ.get("SESSION_COOKIE_SECURE", "").lower() == "true"`) and `SESSION_COOKIE_SAMESITE` (`os.environ.get("SESSION_COOKIE_SAMESITE") or "Lax"`).
+- **`broker/models.py` (line 142) + Alembic migration:** Add `ondelete="CASCADE"` to `PendingPairing.device_id` and add `pending_pairings` cascade relationship on `Device` so `_drop_stale_screens()` and `forget()` never crash with `IntegrityError`. Add regression test in `tests/services/test_registration.py`.
+- **`broker/db.py` (lines 64–65):** Add `dbapi_conn.execute("PRAGMA busy_timeout = 5000")` inside `_enable_foreign_keys` (rename to `_configure_sqlite`).
+- **`broker/routes/devices.py` (lines 448–459):** Protect `_locked_config()` / `PUT /api/devices/config*` against 32-thread `gthread` races (per-`device_id` `threading.Lock` or `BEGIN IMMEDIATE` on config save transactions).
+- **`gunicorn.conf.py` (line 17):** Consider bumping `threads = 64` for extra headroom alongside touchscreen SSE feeds and `/internal/*` calls.
+
+#### PR 0B: Internal API Skeleton, Auth, Caddy Guard & Shared Client
+> **Manual prerequisite (outside repo):** Add a random 32-byte hex secret at `countdown/dev/internal#api_token` and `countdown/prod/internal#api_token` in OpenBao, and update `cloud-stack`'s `openbao/roles.json` so `countdown-server-{dev,prod}` (and later `countdown-{dev,prod}`) can read it.
+
+Files this single worker creates/edits:
+1. **`secrets-map.json`:** Add `internal.env` mapping `INTERNAL_API_TOKEN` for both `dev` and `prod` (mount `internal.env` on `countdown-server` and on all 6 provider services in `docker-compose.yml`, plus set `BROKER_INTERNAL_URL: http://countdown-server:5000` on the 6 providers).
+2. **`broker/config.py`:** Load `app.config["INTERNAL_API_TOKEN"] = os.environ.get("INTERNAL_API_TOKEN", "")`.
+3. **`broker/internal_auth.py` (new):**
+   - Decorator `@require_internal_auth`:
+     - Reads `current_app.config["INTERNAL_API_TOKEN"]`; if empty/unset, fail closed with `503`.
+     - Extracts `Authorization: Bearer <token>`, verifies with `hmac.compare_digest`. Returns `401` on mismatch.
+     - Sets `Cache-Control: no-store` on all responses via blueprint `after_request`.
+     - Never reads or trusts `Remote-*` / `X-Authentik-*` headers.
+4. **`broker/routes/internal/` (new package — pre-register modular blueprints so Wave 1/2 workers NEVER collide):**
+   - `broker/routes/internal/__init__.py` registers 6 sub-blueprints under `/internal/providers`:
+     - `bikes_map.py`, `developer.py`, `parcel.py`, `glow.py`, `nrk.py`, `music.py` (initially empty stub blueprints).
+   - Register the parent blueprint in `broker/__init__.py` (outside `/api/*` so `tests/test_api_contract.py` stays green, and outside `broker/cors.py` so browsers receive zero CORS headers).
+5. **`docker-compose.yml` + `tests/test_caddyfile.py`:**
+   - Add explicit Caddy block on `APP_HOST` **before** `handle_3`:
+     ```yaml
+     caddy_0.@internal.path: /internal/*
+     caddy_0.handle_internal: "@internal"
+     caddy_0.handle_internal.respond: "404"
+     ```
+     *(Adjust `handle_N` ordering so Caddy evaluates `@internal` before the catch-all `reverse_proxy`.)*
+   - Add tests in `tests/test_caddyfile.py` proving `/internal/providers/developer/targets` returns `404` on `APP_HOST`, `API_HOST`, and `LEGACY_HOST`.
+   - **Keep `broker_data` mounts and `loop.py` working** during Waves 1–2 so every provider migrates incrementally without breaking the others.
+6. **`broker/providers/internal_client.py` (new):**
+   - Thin, typed `requests.Session` wrapper used by all 6 migrated providers:
+     - Reads `BROKER_INTERNAL_URL` (default `http://countdown-server:5000`) and `INTERNAL_API_TOKEN`.
+     - Sends `Authorization: Bearer <token>`, sets explicit `(connect=3, read=10)` timeouts, bounded retries on `502/503/504/ConnectionError` for idempotent GETs only, and privacy-safe error logging (never logs URLs with IDs/tokens or response bodies).
+   - Add optional `client: InternalClient | None = None` support to `ProviderLoop.__init__` (auto-constructed from env when unset).
+   - Add unit tests in `tests/providers/test_internal_client.py`.
+
+---
+
+### Wave 1 — Migrate the 4 Read-Only Providers (**Up to 4 Concurrent Claude Workers**)
+
+Launch up to 4 worktrees off `main` (after PR 0B merges).
+
+> **Strict rule for Waves 1 & 2:** Do **NOT** edit `docker-compose.yml`, `broker/__init__.py`, `broker/config.py`, `broker/db.py`, `broker/providers/loop.py`, `secrets-map.json`, or `tests/test_compose.py`.
+
+#### Worker 1A: `bikes_map`
+- **Owned files:** `broker/routes/internal/bikes_map.py`, `broker/providers/bikes_map.py`, `tests/routes/test_internal_bikes_map.py`, `tests/providers/test_bikes_map.py`
+- **Endpoint:** `GET /internal/providers/bikes-map/positions` → `{"positions": sorted(bike_share.members())}`
+- **Provider change:** Replace `with self.app.app_context(): bike_share.members()` with `self.client.get_json("/internal/providers/bikes-map/positions")["positions"]`. Remove `broker.db` and `broker.services.bike_share` imports from `bikes_map.py`. Keep `self.root` (`/srv/bikes-map`) untouched.
+- **Safety invariant:** If the internal API returns 5xx or times out, **abort the cycle and do NOT call `bikes_map.sweep()`** so a transient broker restart never deletes `.pmtiles` maps.
+
+#### Worker 1B: `developer`
+- **Owned files:** `broker/routes/internal/developer.py`, `broker/providers/developer.py`, `tests/routes/test_internal_developer.py`, `tests/providers/test_developer.py`
+- **Endpoint:** `GET /internal/providers/developer/targets` → `{"targets": [{"device_id": ..., "github_token": ... | null}]}` (reusing the query in `developer.py:75-87`, logging and skipping/nulling on `InvalidToken`).
+- **Provider change:** Replace `wanted_devices()` DB query with `InternalClient.get_json(...)`. Remove `broker.db` and `broker.models` imports.
+
+#### Worker 1C: `parcel`
+- **Owned files:** `broker/routes/internal/parcel.py`, `broker/providers/parcel.py`, `tests/routes/test_internal_parcel.py`, `tests/providers/test_parcel.py`
+- **Endpoint:** `GET /internal/providers/parcel/targets` → `{"targets": [{"device_id": ..., "api_key": ..., "timezone": ..., "kept_hours": ..., "days_ahead": ...}]}` (for paired devices with `parcels_enabled` and a valid decrypted `ParcelKey`, preserving `InvalidToken` handling).
+- **Provider change:** Replace `DeviceConfig` + `get_parcel_api_key` SQLite reads with the internal API response. Remove `broker.db`, `broker.models`, and `broker.services.parcel_key` imports.
+
+#### Worker 1D: `glow`
+- **Owned files:** `broker/routes/internal/glow.py`, `broker/providers/glow.py`, `tests/routes/test_internal_glow.py`, `tests/providers/test_glow.py`
+- **Endpoint:** `GET /internal/providers/glow/targets` → `{"targets": [{"device_id": ..., "username": ..., "password": ..., "timezone": ...}]}`.
+- **Provider change:** Replace `accounts()` SQLite query with `InternalClient.get_json(...)`. Remove `broker.db` and `broker.models` imports.
+
+---
+
+### Wave 2 — Migrate the 2 Stateful Write-Back Providers (**2 Concurrent Claude Workers**)
+
+#### Worker 2A: `nrk`
+- **Owned files:** `broker/routes/internal/nrk.py`, `broker/providers/nrk.py`, `broker/services/nrk_session.py` (add per-`user_id` refresh lock if needed), `tests/routes/test_internal_nrk.py`, `tests/providers/test_nrk.py`
+- **Endpoints (delegating to `broker/services/nrk_session.py`):**
+  1. `GET /internal/providers/nrk/targets` → `{"targets": [{"device_id": ..., "owner_id": ..., "pinned": [...]}]}`
+  2. `POST /internal/providers/nrk/owners/<owner_id>/token` (JSON `{"renew": false}`) → calls `nrk_session.access(owner_id, renew=renew)` inside broker:
+     - `200 {"access_token": ..., "nrk_user_id": ...}`
+     - `404 {"error": "not_linked"}` on `NotLinkedError` (broker unlinks dead session & clears Redis keys)
+     - `502` on transient `nrk.NrkError`
+- **Provider change:** Fetch targets & short-lived access token per `owner_id` via `InternalClient`; on `SessionRefusedError` (401), call `/token` once with `{"renew": true}` and retry. **NRK `Cookie` header never leaves `countdown-server`.** Remove `create_app`, `broker.db`, `broker.models`, and `broker.services.nrk_session` from `broker/providers/nrk.py`.
+
+#### Worker 2B: `music` (Spotify + Apple Music)
+- **Owned files:** `broker/routes/internal/music.py`, `broker/providers/music.py`, `broker/clients/spotify.py`, `broker/clients/apple_music.py`, `tests/routes/test_internal_music.py`, `tests/providers/test_music.py`
+- **Endpoints:**
+  1. `GET /internal/providers/music/targets` → `{"targets": [{"device_id": ..., "services": ["spotify", "apple_music"]}]}`
+  2. `POST /internal/providers/music/devices/<device_id>/spotify-token` (`{"force_refresh": false}`) → broker refreshes `SpotifyToken` under a per-`owner_id` `threading.Lock` (preventing concurrent refresh races with touchscreen `GET /api/devices/spotify/token`) and returns `200 {"access_token": ...}` or `404`.
+  3. `POST /internal/providers/music/devices/<device_id>/apple-music-token` → returns `200 {"developer_token": ..., "user_token": ...}` or `404`; `DELETE` on the same path clears an invalid user token on 401/403.
+  4. `POST /internal/providers/music/devices/<device_id>/apple-music-plays` → persists newly observed plays to `apple_music_plays` (`seen_ids` cursor) inside SQLite and returns `200 {"top": {...}}`.
+- **Provider change:** Extract pure HTTP functions taking `access_token: str` in `broker/clients/spotify.py` so `music.py` never reads `SpotifyToken` rows. **Spotify `refresh_token` and Apple Music `.p8` key never leave `countdown-server`.** Remove `create_app`, `broker.db`, and `broker.models` from `broker/providers/music.py`.
+
+---
+
+### Wave 3 — Cutover: Drop DB Mounts, Strip Flask from Providers & Enable SQLite WAL (**1 Claude Worker**)
+
+Start Wave 3 only after **all** Wave 1 + Wave 2 PRs are merged to `main`.
+
+1. **Simplify `broker/providers/loop.py`:**
+   - Delete `read_only_app()` and remove all `Flask` / `broker.db` imports.
+   - `ProviderLoop` takes `(store: redis.Redis, client: InternalClient, clock=...)` — zero SQLAlchemy, zero Flask app context, zero migrations, zero `CREDENTIAL_ENCRYPTION_KEY` in any provider container.
+2. **Update `docker-compose.yml`:**
+   - Remove `broker_data` volumes, `broker.env`, and `settings.env` from **all 6 provider containers** (`spotify-provider`, `nrk-provider`, `developer-provider`, `parcel-provider`, `bikes-map-provider`, `glow-provider`).
+   - Give all 6 provider containers only `redis.env` + `internal.env` + `BROKER_INTERNAL_URL=http://countdown-server:5000` + `depends_on: countdown-server: condition: service_healthy`.
+   - Add a named `countdown_internal` Docker network (attached to `countdown-server` and `redis`) ready for Wave 4.
+   - **Dev `db-viewer` (`sqlite-web`) WAL fix:** Because `sqlite-web` runs as UID `10001` (`sqlite-web/Dockerfile`) and WAL readers must write to `broker.db-shm`, choose one of:
+     - *(Option A — keeps `:ro` mount)* Have `db-viewer` read a fresh backup snapshot of `broker.db` (or run a tiny backup copy on startup/interval in dev).
+     - *(Option B)* Run `countdown-server` as non-root sharing a GID with `sqlite-web`, mount `broker_data:/app/data` (rw for `-shm`), and keep `sqlite_web --read-only` enforcing read-only queries at the app layer.
+     - Update `tests/test_compose.py:112-119` to match.
+3. **Flip SQLite to WAL mode in `broker/db.py`:**
+   - Delete `init_read_only_app()`.
+   - In `_configure_sqlite` (`connect` event):
+     ```python
+     dbapi_conn.execute("PRAGMA foreign_keys = ON")
+     dbapi_conn.execute("PRAGMA busy_timeout = 5000")
+     dbapi_conn.execute("PRAGMA journal_mode = WAL")
+     dbapi_conn.execute("PRAGMA synchronous = NORMAL")
+     ```
+   - Update `tests/test_db.py:351-358` to assert `journal_mode == "wal"`, `busy_timeout == 5000`, and `foreign_keys == 1`.
+   - Update `tests/test_compose.py`: replace `_broker_apps()` / `_read_only_apps()` DB mount tests with a **strict negative invariant** asserting **zero** provider containers mount `broker_data` or `broker.env`.
+4. **Update `docs/architecture.md` & `docs/database.md`** to document WAL mode and single-owner SQLite.
+
+#### Verification Gate (Before Wave 4)
+Deploy Wave 3 to **dev**, then verify:
+- `sqlite3 /opt/countdown-server/data/broker.db "PRAGMA journal_mode;"` outputs `wal` and `-wal` / `-shm` files exist.
+- `docker inspect` confirms **only `countdown-server`** (and dev `db-viewer` if Option B) mounts `broker_data`.
+- All 6 providers log clean cycles in VictoriaLogs with zero `401`/`500`/`database is locked` errors.
+- `curl -i https://app.countdown.build/internal/providers/developer/targets` returns **404**.
+- Promote to **prod**.
+
+---
+
+### Wave 4 (Follow-Up) — Move the 6 Providers into `countdown`
+
+1. **1 Claude worker in `countdown-api`:** Promote `/internal/providers/*` schemas into `store.yaml` + add an `owner_repo` field to every Redis data key so CI enforces single-writer ownership across both repos.
+2. **Up to 3 concurrent Claude workers in `countdown`:**
+   - **Worker A:** Port `developer` + `parcel` onto `ProviderRunner` (joining `external: countdown_internal` network).
+   - **Worker B:** Port `glow` onto `ProviderRunner`.
+   - **Worker C:** Port `nrk` + `music` onto `ProviderRunner`.
+   - *(Optional: leave `bikes_map` in `countdown-server` since it holds no user tokens and writes directly into the `countdown_bikes_map` volume the broker serves.)*
+3. **1 cutover PR in `countdown-server`:** Remove each retired provider from `countdown-server/docker-compose.yml` in the same release window as `countdown` enables it, verified by the new `owner_repo` CI test.
+
+---
+
+## 3. Safeguards Against Race Conditions & Breaking Changes
+
+| Risk | Safeguard |
+| --- | --- |
+| **Parallel Claude workers causing merge conflicts** | Hub files (`docker-compose.yml`, `__init__.py`, `config.py`, `db.py`, `loop.py`, `test_compose.py`) are locked to single-worker waves (0 & 3). Wave 0 pre-wires modular `broker/routes/internal/<provider>.py` files so Waves 1 & 2 have **zero overlapping file paths**. |
+| **Concurrent Spotify / NRK token refresh race** | Per-`owner_id` `threading.Lock` inside the single Gunicorn process guards Spotify and NRK refreshes so touchscreen polls and providers never race to rotate the same token. |
+| **Caddy exposing `/internal/*` on `APP_HOST`** | Explicit `@internal` → `respond 404` above `handle_3`, asserted in `tests/test_caddyfile.py`, PLUS mandatory `Authorization: Bearer <INTERNAL_API_TOKEN>` (fail-closed `503` if unset) and excluded from `broker/cors.py`. |
+| **Transient broker restart wiping `bikes_map` `.pmtiles`** | `bikes_map` aborts its cycle (skips `bikes_map.sweep()`) on any non-200 or network error from `/internal/providers/bikes-map/positions`. |
+| **Rolling deploy / rollback safety** | Waves 1 & 2 are backward-compatible (`depends_on: countdown-server: condition: service_healthy`). If Wave 3 ever needs a rollback to rollback-journal mode, checkpoint WAL cleanly (`sqlite3 broker.db "PRAGMA journal_mode=DELETE;"`). |
+
+---
+
+## 4. Copy-Paste Claude Code Worker Prompts
+
+### Setup worktrees (example for Wave 1)
+```bash
+cd /Users/nikolai/IdeaProjects/countdown-server
+git checkout main && git pull
+git worktree add ../cs-bikes-map -b feature/internal-bikes-map
+git worktree add ../cs-developer -b feature/internal-developer
+git worktree add ../cs-parcel    -b feature/internal-parcel
+git worktree add ../cs-glow      -b feature/internal-glow
+```
+
+### Worker Prompt Template (Wave 1 & Wave 2)
+```markdown
+You are Worker [1B: developer] executing Wave [1] of `docs/internal-token-api-plan.md` in `countdown-server`.
+
+## Scope & Strict File Ownership
+You may ONLY create or modify these files:
+- `broker/routes/internal/developer.py`
+- `broker/providers/developer.py`
+- `tests/routes/test_internal_developer.py`
+- `tests/providers/test_developer.py`
+
+DO NOT edit `docker-compose.yml`, `broker/__init__.py`, `broker/config.py`, `broker/db.py`, `broker/providers/loop.py`, `secrets-map.json`, or `tests/test_compose.py`. Another wave owns those files.
+
+## Requirements
+1. Follow the specification for your worker in `docs/internal-token-api-plan.md`.
+2. Guard every new route with `@require_internal_auth` and ensure `Cache-Control: no-store`.
+3. Reuse existing decryption/error handling (`InvalidToken` logged without leaking secrets, postcodes, coordinates, or raw tokens).
+4. Remove direct SQLite (`broker.db` / `broker.models`) imports from your provider module and fetch via `InternalClient`.
+5. Add unit tests covering: auth required (401/503), happy path, invalid/missing credentials, and provider resilience when the internal API returns 502 or times out.
+6. Run targeted checks only (do not run the full sharded suite):
+   - `uv run pytest tests/routes/test_internal_developer.py tests/providers/test_developer.py`
+   - `uv run ruff check` and `uv run ty check` on your modified files.
+```
+
+### Worker Prompt Template (Wave 0 & Wave 3)
+```markdown
+You are the single sequential worker executing Wave [0 / 3] of `docs/internal-token-api-plan.md` in `countdown-server`.
+
+Follow every item listed under Wave [0 / 3] in `docs/internal-token-api-plan.md`, keeping all existing invariants (`test_caddyfile.py`, `test_compose.py`, `test_db.py`, `test_api_contract.py`) updated and passing. Run targeted pytest modules plus `uv run ruff check` and `uv run ty check` on all changed files before opening the PR.
+```
