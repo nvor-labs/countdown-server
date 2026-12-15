@@ -1,4 +1,4 @@
-# Shared by the images this repo releases (ghcr.io/nvorkinn/countdown-server*),
+# Shared by the images this repo releases (ghcr.io/nvor-labs/countdown-server*),
 # each pinned to a release tag in .env by deploy-context.sh.
 x-release-image: &release-image
   pull_policy: always
@@ -65,7 +65,7 @@ x-victoria-urls: &victoria-urls
 services:
   countdown-server:
     <<: *release-image
-    image: ghcr.io/nvorkinn/countdown-server:${COUNTDOWN_SERVER_VERSION:-latest}
+    image: ghcr.io/nvor-labs/countdown-server:${COUNTDOWN_SERVER_VERSION:-latest}
     container_name: countdown-server
     logging: *logging
     # Gunicorn binds the container's own address on two ports. 5000 serves everything: Caddy reaches it over the edge
@@ -229,7 +229,7 @@ services:
   # the same internal API on the broker's loopback port (Wave 4 of docs/internal-token-api-plan.md).
   bikes-map-provider:
     <<: *release-image
-    image: ghcr.io/nvorkinn/countdown-server:${COUNTDOWN_SERVER_VERSION:-latest}
+    image: ghcr.io/nvor-labs/countdown-server:${COUNTDOWN_SERVER_VERSION:-latest}
     container_name: bikes-map-provider
     logging: *logging
     command: ["python", "-m", "broker.providers.bikes_map"]
@@ -291,7 +291,7 @@ services:
   # (127.0.0.1:4318) and sends to the loopback ports VictoriaLogs and VictoriaMetrics publish.
   fluent-bit:
     <<: *release-image
-    image: ghcr.io/nvorkinn/countdown-server-fluent-bit:${FLUENT_BIT_VERSION:-latest}
+    image: ghcr.io/nvor-labs/countdown-server-fluent-bit:${FLUENT_BIT_VERSION:-latest}
     container_name: fluent-bit
     logging: *logging
     network_mode: host
@@ -333,7 +333,7 @@ services:
   # Metrics: single-node VictoriaMetrics, served at METRICS_HOST, with the same ingest token as logs.
   victoria-metrics:
     <<: *release-image
-    image: ghcr.io/nvorkinn/countdown-server-victoria-metrics:${VICTORIA_METRICS_VERSION:-latest}
+    image: ghcr.io/nvor-labs/countdown-server-victoria-metrics:${VICTORIA_METRICS_VERSION:-latest}
     container_name: victoria-metrics
     logging: *logging
     networks: [default, edge]
@@ -364,7 +364,7 @@ services:
   # but the rest (postcodes, places, pairing tokens) isn't for everyone who can sign in, hence the group.
   db-viewer:
     <<: *release-image
-    image: ghcr.io/nvorkinn/countdown-server-sqlite-web:${SQLITE_WEB_VERSION:-latest}
+    image: ghcr.io/nvor-labs/countdown-server-sqlite-web:${SQLITE_WEB_VERSION:-latest}
     container_name: db-viewer
     profiles: [db-viewer]
     logging: *logging
@@ -484,7 +484,7 @@ services:
   # edge network, kept up to date as they come and go. 80/443 are published directly.
   caddy:
     <<: *release-image
-    image: ghcr.io/nvorkinn/countdown-server-caddy:${CADDY_VERSION:-latest}
+    image: ghcr.io/nvor-labs/countdown-server-caddy:${CADDY_VERSION:-latest}
     container_name: caddy
     profiles: [edge]
     logging: *logging

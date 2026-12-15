@@ -11,6 +11,7 @@ RUN xcaddy build --with github.com/lucaslorentz/caddy-docker-proxy/v2@v2.13.1 \
     --replace github.com/klauspost/compress=github.com/klauspost/compress@v1.20.5
 
 FROM caddy:2.11.9-alpine
+LABEL org.opencontainers.image.source="https://github.com/nvor-labs/countdown-server"
 # Alpine's security fixes the base image hasn't been rebuilt on yet (busybox CVE-2026-140044, openssl CVE-2026-107494
 # and CVE-2026-124709).
 RUN apk upgrade --no-cache

@@ -1,6 +1,6 @@
 """The music provider's internal API (broker/routes/internal/music.py), at /internal/providers/music.
 
-What the provider (countdown's, providers/src/countdown_providers/music in nvorkinn/countdown) reads and writes
+What the provider (countdown's, providers/src/countdown_providers/music in nvor-labs/countdown) reads and writes
 through the broker, so it never opens the database: which screens show music, and a Spotify access token for each
 (refreshed here: the refresh token never leaves the broker).
 """

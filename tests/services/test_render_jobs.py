@@ -5,7 +5,7 @@ contract's render_queue.json pins its SHA1, keys and TTL, and countdown's tests 
 fakeredis runs no Lua, so there the script is its stand-in in Python (tests/fake_store.py); the script itself runs,
 where marked, on a redis-server of the tests' own when one is installed (CI installs it), and the stand-in is held to
 the same answers. Who queues: here a config save, a code issued and a code spent; countdown's providers queue their
-own (nvorkinn/countdown).
+own (nvor-labs/countdown).
 """
 
 import hashlib

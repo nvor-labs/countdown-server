@@ -1,7 +1,7 @@
 """Talks to Spotify on a device's behalf: the OAuth token exchange, and keeping its tokens fresh.
 
 The tokens are its owner's account's (services/accounts.py): one link serves all their screens. They are kept and
-refreshed in the broker alone. The Web API calls are countdown's music provider's (nvorkinn/countdown), which makes
+refreshed in the broker alone. The Web API calls are countdown's music provider's (nvor-labs/countdown), which makes
 them with the access token the broker hands it (broker/routes/internal/music.py).
 """
 
