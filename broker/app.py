@@ -16,7 +16,6 @@ from .clients.tailscale import KEY_TTL_SECONDS
 from .routes import (
     account,
     admin,
-    apple_music_link,
     backgrounds,
     clips,
     devices,
@@ -99,7 +98,6 @@ def create_app() -> Flask:
     app.register_blueprint(clips.bp)
     app.register_blueprint(backgrounds.bp)
     app.register_blueprint(spotify_oauth.bp)
-    app.register_blueprint(apple_music_link.bp)
     app.register_blueprint(pages.bp)
     app.register_blueprint(account.bp)
     app.register_blueprint(admin.bp)

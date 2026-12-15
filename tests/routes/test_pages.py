@@ -9,7 +9,6 @@ import redis
 from broker.clients import weather
 from broker.db import db
 from broker.models import Device, DeviceConfig, GitHubToken, GlowmarktCredentials, ParcelKey, SpotifyToken
-from broker.routes import pages
 from broker.services import household_address, pairing, weather_place
 from broker.services.postcodes import normalize_postcode, postcode_country
 from tests.conftest import account_of
@@ -1336,20 +1335,6 @@ def test_saving_the_config_subscribes_a_device_with_the_developer_panel_on(paire
     client.post("/device", data={"developer_enabled": "on"})
 
     assert _subscriptions(fake_redis) == {"developer": {device_id}}
-
-
-def test_a_screen_with_only_apple_music_on_is_subscribed_to_the_music_provider(app, paired_client, fake_redis):
-    # The music provider reads `v1:sub:spotify` for Spotify and Apple Music alike (the contract's `spotify` source),
-    # so a screen with Apple Music on and Spotify off must be in it too, or nothing fetches its music.
-    _, device_id, _ = paired_client
-    with app.app_context():
-        config = db.session.get_one(DeviceConfig, device_id)
-        config.spotify_enabled = False
-        config.apple_music_enabled = True
-        db.session.commit()
-        pages._write_subscriptions_to_redis()
-
-    assert _subscriptions(fake_redis) == {"spotify": {device_id}}
 
 
 def test_saving_the_config_subscribes_the_notice_boards_postcode_in_canonical_form(paired_client, fake_redis):

@@ -43,7 +43,7 @@ _SHARED = frozenset(
     }
 )
 # An e-paper screen's other integrations' switches: a touchscreen's config has none of them.
-_EPAPER_INTEGRATIONS = frozenset({"spotify_enabled", "apple_music_enabled", "developer_enabled", "energy_enabled"})
+_EPAPER_INTEGRATIONS = frozenset({"spotify_enabled", "developer_enabled", "energy_enabled"})
 # A touchscreen's Podcasts tab, which only its config has.
 _TOUCHSCREEN_PODCASTS = frozenset({"podcasts_enabled", "podcasts_pinned"})
 

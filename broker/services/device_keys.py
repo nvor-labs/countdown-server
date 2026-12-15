@@ -49,7 +49,7 @@ def energy(device_id: str) -> list[str]:
 
 
 def music(device_id: str) -> list[str]:
-    """Return the keys made from the device's Spotify and Apple Music accounts (the music provider's)."""
+    """Return the keys made from the device's Spotify account (the music provider's)."""
     return [store_keys.spotify(device_id), store_keys.spotify_top(device_id)]
 
 

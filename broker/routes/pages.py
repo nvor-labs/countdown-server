@@ -24,7 +24,7 @@ from broker.auth import (
     signed_in_user,
     user_devices,
 )
-from broker.clients import apple_music, weather
+from broker.clients import weather
 from broker.clients.pocket_id import PocketIdClient, PocketIdNotConfiguredError, UserExistsError
 from broker.db import db
 from broker.models import (
@@ -185,8 +185,7 @@ def _subscriptions() -> dict[str, set[str]]:
         if weather_key := weather_place.weather_key(config):
             subs["weather"].add(weather_key)
         for source, on in (
-            # The music provider's source, for Apple Music as much as Spotify (the contract's `spotify` source).
-            ("spotify", config.spotify_enabled or config.apple_music_enabled),
+            ("spotify", config.spotify_enabled),
             ("developer", config.developer_enabled),
             ("parcel", config.parcels_enabled and owners.get(config.device_id) in parcel_owners),
             (
@@ -1079,7 +1078,7 @@ PAGE_SECTIONS: dict[DeviceType, tuple[str | tuple[str, str], ...]] = {
     ),
 }
 # The integrations' switches on a page with them, each its form field and DeviceConfig attribute <name>_enabled.
-INTEGRATIONS = ("spotify", "developer", "apple_music", "parcels", "energy")
+INTEGRATIONS = ("spotify", "developer", "parcels", "energy")
 
 
 def _has_section(device_type: DeviceType, name: str) -> bool:
@@ -1183,8 +1182,6 @@ def _render_device_config(device_id: str, errors: list[str] | None = None) -> st
         stops=stops.resolve(config.tfl_stop_ids),
         MODE_ICONS=stops.MODE_ICONS,
         spotify_linked=db.session.get(SpotifyToken, user_id) is not None,
-        apple_music_available=apple_music.configured(),
-        apple_music_linked=apple_music.linked(device_id),
         glowmarkt_linked=bool(creds and creds.password_encrypted),
         github_linked=db.session.get(GitHubToken, user_id) is not None,
         parcel_linked=parcel_key.has_key(db, user_id),

@@ -1,4 +1,4 @@
-{# Every device's services (the config's Spotify, AppleMusic, Developer, Parcels and Glowmarkt): the ticks, with
+{# Every device's services (the config's Spotify, Developer, Parcels and Glowmarkt): the ticks, with
    the logins on the Account page. #}
 {% from "device/_controls.html" import segmented, service_row %}
 <div class="integrations">
@@ -10,10 +10,6 @@
                 <h2 class="card-title">Music</h2>
             </header>
             {{ service_row('spotify_enabled', 'Spotify', config.spotify_enabled, spotify_linked) }}
-            {% if apple_music_available or config.apple_music_enabled %}
-                {{ service_row('apple_music_enabled', 'Apple Music', config.apple_music_enabled, apple_music_linked) }}
-                <p class="form-hint">Apple Music shows what you played last, since Apple doesn't share what's playing now. With both on, Spotify shows while it's playing, and the two take turns with their top lists.</p>
-            {% endif %}
         </section>
 
         <section class="section integration" data-tour="developer">

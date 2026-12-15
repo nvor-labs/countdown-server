@@ -245,16 +245,6 @@ def test_disconnecting_spotify_deletes_the_music_only(app, store, paired_client)
     assert _left(store, device_id) == EVERYTHING - {"player", "top"}
 
 
-def test_disconnecting_apple_music_deletes_the_music_only(store, paired_client, musickit):
-    client, device_id, _ = paired_client
-    client.post("/account/apple-music/connect", data={"music_user_token": "mut"})
-    _provide(store, device_id)
-
-    assert client.post("/account/apple-music/disconnect").status_code == 302
-
-    assert _left(store, device_id) == EVERYTHING - {"player", "top"}
-
-
 # --- Redis down: the change is saved all the same --------------------------------------------------------------------
 
 

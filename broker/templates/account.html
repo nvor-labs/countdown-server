@@ -27,10 +27,6 @@
 
 <!-- Live outside the settings form because forms can't nest; the buttons point at them. -->
 <form id="spotifyDisconnectForm" method="POST" action="{{ url_for('account.spotify_disconnect') }}"></form>
-<form id="appleMusicDisconnectForm" method="POST" action="{{ url_for('apple_music_link.disconnect') }}"></form>
-<form id="appleMusicConnectForm" method="POST" action="{{ url_for('apple_music_link.connect') }}">
-    <input type="hidden" name="music_user_token" id="music_user_token">
-</form>
 <form id="githubDisconnectForm" method="POST" action="{{ url_for('account.github_disconnect') }}"></form>
 <form id="parcelDisconnectForm" method="POST" action="{{ url_for('account.parcel_disconnect') }}"></form>
 {% if podcasts_allowed %}<form id="nrkDisconnectForm" method="POST" action="{{ url_for('account.nrk_disconnect') }}"></form>{% endif %}
@@ -51,16 +47,6 @@
                     <a href="{{ url_for('spotify_oauth.login') }}" class="btn-action" style="text-decoration:none;">Connect</a>
                 {% endif %}
             {% endcall %}
-            {% if apple_music_available %}
-                {% call service_row('Apple Music', apple_music_linked) %}
-                    {% if apple_music_linked %}
-                        <button type="submit" form="appleMusicDisconnectForm" class="btn-action btn-delete" data-confirm="Disconnect Apple Music from all your screens?">Disconnect</button>
-                    {% else %}
-                        <button type="button" id="appleMusicConnect" class="btn-action" data-token-url="{{ url_for('apple_music_link.developer_token') }}">Connect</button>
-                    {% endif %}
-                {% endcall %}
-                <p id="apple_music_error" class="form-hint" role="alert" hidden></p>
-            {% endif %}
             {% if spotify_relink %}
                 <p class="form-hint">Reconnect Spotify so your touchscreen can play it.</p>
             {% endif %}
@@ -170,35 +156,4 @@
 </form>
 
 <script src="{{ url_for('static', filename='settings_form.js') }}"></script>
-<script>
-    // Apple Music: sign in to Apple with MusicKit JS, then hand the token Apple gives back to the broker.
-    const appleMusicConnect = document.getElementById('appleMusicConnect');
-    if (appleMusicConnect) {
-        appleMusicConnect.addEventListener('click', async () => {
-            const error = document.getElementById('apple_music_error');
-            error.hidden = true;
-            try {
-                const config = await (await fetch(appleMusicConnect.dataset.tokenUrl)).json();
-                if (!window.MusicKit) {
-                    await new Promise((resolve, reject) => {
-                        const script = document.createElement('script');
-                        script.src = 'https://js-cdn.music.apple.com/musickit/v3/musickit.js';
-                        script.onload = resolve;
-                        script.onerror = reject;
-                        document.head.appendChild(script);
-                    });
-                }
-                const music = await MusicKit.configure({
-                    developerToken: config.developer_token,
-                    app: { name: config.app_name, build: '1' },
-                });
-                document.getElementById('music_user_token').value = await music.authorize();
-                document.getElementById('appleMusicConnectForm').submit();
-            } catch (e) {
-                error.textContent = "Apple Music couldn't be connected. Please try again.";
-                error.hidden = false;
-            }
-        });
-    }
-</script>
 {% endblock %}
