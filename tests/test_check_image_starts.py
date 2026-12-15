@@ -10,6 +10,8 @@ from pathlib import Path
 
 import yaml
 
+from broker.internal_auth import INTERNAL_PORT
+
 ROOT = Path(__file__).resolve().parent.parent
 COMPOSE = yaml.safe_load((ROOT / "docker-compose.yml").read_text())
 
@@ -82,3 +84,13 @@ def test_error_and_fatal_log_lines_fail_it_but_warnings_and_plain_text_dont():
     ]
 
     assert check_image_starts.failed_lines("\n".join(lines)) == [lines[1], lines[3]]
+
+
+def test_it_asks_the_brokers_internal_port_for_the_internal_api_and_one_route_that_isnt():
+    """Real gunicorn on compose's command: the internal port answers /internal/* only, whatever the Host header says."""
+    expected = {
+        f"http://127.0.0.1:{INTERNAL_PORT}/internal/providers/developer/targets": 200,
+        f"http://127.0.0.1:{INTERNAL_PORT}/about": 404,
+    }
+    assert {url: status for url, (_, status) in check_image_starts.INTERNAL_LISTENER.items()} == expected
+    assert check_image_starts.INTERNAL_LISTENER[f"http://127.0.0.1:{INTERNAL_PORT}/about"][0]["Host"].endswith(":5000")

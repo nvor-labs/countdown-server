@@ -25,7 +25,7 @@ Routes and access rules are Docker labels on the service they belong to, not a s
 
 | Service | What it does |
 |---|---|
-| `countdown-server` | The Flask app (gunicorn on port 5000 of the `edge` network). State is one SQLite file, `data/broker.db`, in WAL mode, which only the broker opens (see [docs/database.md](docs/database.md)). |
+| `countdown-server` | The Flask app (gunicorn on port 5000 of the `edge` network, and on 5001, the internal API only, published on the host's `127.0.0.1:5001` for countdown's providers). State is one SQLite file, `data/broker.db`, in WAL mode, which only the broker opens (see [docs/database.md](docs/database.md)). |
 | `glow-provider` | Fetches each screen's electricity readings from Glowmarkt every 15 minutes into `v1:energy:<device id>`. |
 | `spotify-provider` | Fetches what each screen's Spotify and Apple Music are playing (every minute), their top lists (every 30 minutes) and the playing tracks' covers. |
 | `developer-provider` | Polls each screen's GitHub and AI plans for the developer panel (every 2 minutes, every 20 seconds while a release runs). |
@@ -437,11 +437,16 @@ fields they don't know.
   specified in countdown-api's `store.yaml` as well. On the host,
   `docker exec countdown-server flask --app wsgi routes` lists the same routes in a terminal.
 - **`GET /about`** is a public page about the display (no login), with pictures in `broker/static/display/`.
-- **`/internal/providers/*`** is the providers' own API (`broker/routes/internal/`, a module per provider), which they
-  call over the compose network at `BROKER_INTERNAL_URL` (`http://countdown-server:5000`) with
-  `Authorization: Bearer <INTERNAL_API_TOKEN>` (`broker/providers/internal_client.py`). Caddy never sends `/internal/*`
-  to the broker, the broker sends no CORS headers on it and nothing in it is cached (`no-store`). Without
-  `INTERNAL_API_TOKEN` it answers 503.
+- **`/internal/providers/*`** is the providers' own API (`broker/routes/internal/`, a module per provider). They call
+  it with `Authorization: Bearer <INTERNAL_API_TOKEN>` (`broker/providers/internal_client.py`) at `BROKER_INTERNAL_URL`:
+  - The broker's own providers use `http://countdown-server:5000`, over the compose network.
+  - Countdown's providers, on the host's network, use `http://127.0.0.1:5001`. That's the broker's internal port:
+    gunicorn's second listener, published on the host's loopback only. It answers 404 for any path outside
+    `/internal`, so the login's `Remote-*` headers, which nothing strips on that way in, open nothing
+    (`OnlyInternalOnItsPort` in `broker/internal_auth.py`).
+
+  Caddy never sends `/internal/*` to the broker, the broker sends no CORS headers on it and nothing in it is cached
+  (`no-store`). Without `INTERNAL_API_TOKEN` it answers 503.
 - **`GET /api/status/devices`** lists every device's `device_name`, `created_at`, `paired_at` and `last_seen_at`, for a
   Home Assistant REST sensor. It needs `Authorization: Bearer <STATUS_TOKEN>`, and is a 404 while `STATUS_TOKEN` is
   unset.

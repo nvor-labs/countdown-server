@@ -7,7 +7,9 @@ docker-compose.yml on the broker's image gets a container with that service's co
 directory (read-only where compose mounts it so), and dummy values for the secrets in its env_files. The broker
 (gunicorn, which reads gunicorn.conf.py and runs its hooks) has to answer GET /about and each provider has to log that
 it has started; then each has to stop cleanly on SIGTERM, as `docker compose stop` stops it, having logged nothing at
-error level. There's no Redis: what they write is lost and logged, as on a host whose Redis is down.
+error level. There's no Redis: what they write is lost and logged, as on a host whose Redis is down. Once the broker
+is up, its internal port (5001, broker/internal_auth.py) has to answer the internal API, and 404 for anything else, even
+to a Host header naming the main port: this is where real gunicorn shows the port check reads the socket's port.
 
 Standard library only, as it runs on the CI runner's own Python: 3.12 on Ubuntu 24.04, which evaluates annotations as
 it defines a function, so none here may name a TYPE_CHECKING import. The image's PyYAML reads docker-compose.yml.
@@ -21,6 +23,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 from http import HTTPStatus
 from pathlib import Path
@@ -59,6 +62,16 @@ ENV_FILES = {
 
 # And the real settings, which aren't secret: dev's, as the other environments' have the same keys.
 SETTINGS_ENV = ROOT / "config" / "dev.env"
+
+# The broker's internal port, published on the host's loopback for countdown's providers: the internal API answers
+# there (with internal.env's stand-in token), and nothing else does, whatever the Host header says.
+INTERNAL_LISTENER = {
+    "http://127.0.0.1:5001/internal/providers/developer/targets": (
+        {"Authorization": "Bearer ci"},
+        HTTPStatus.OK,
+    ),
+    "http://127.0.0.1:5001/about": ({"Host": "127.0.0.1:5000"}, HTTPStatus.NOT_FOUND),
+}
 
 START_TIMEOUT_S = 60
 STOP_TIMEOUT_S = 20
@@ -186,6 +199,29 @@ def wait_until_started(name: str, started: str) -> None:
         time.sleep(0.5)
 
 
+def status_of(url: str, headers: dict[str, str]) -> int:
+    """Return the HTTP status `url` answers with, given `headers`."""
+    try:
+        with DIRECT.open(urllib.request.Request(url, headers=headers), timeout=5) as response:  # noqa: S310
+            return response.status
+    except urllib.error.HTTPError as e:
+        return e.code
+
+
+def check_internal_listener() -> list[str]:
+    """Return what's wrong with what the broker's internal port answers: nothing if it's only the internal API."""
+    problems = []
+    for url, (headers, expected) in INTERNAL_LISTENER.items():
+        try:
+            status = status_of(url, headers)
+        except OSError as e:
+            problems.append(f"countdown-server's internal port didn't answer {url}: {e}")
+            continue
+        if status != expected:
+            problems.append(f"countdown-server's internal port answered {url} with {status}, not {int(expected)}")
+    return problems
+
+
 def failed_lines(output: str) -> list[str]:
     """Return the JSON log lines whose `level` is in FAILED_LEVELS."""
     failed = []
@@ -233,6 +269,8 @@ def check(image: str) -> list[str]:
                 docker("run", *options, image, *command(services[name]))
                 print(f"Started {name}, waiting for {started}", flush=True)
                 wait_until_started(name, started)
+                if name == "countdown-server":
+                    problems += check_internal_listener()
         except CheckFailedError as e:
             problems.append(str(e))
         finally:
