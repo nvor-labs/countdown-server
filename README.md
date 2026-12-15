@@ -41,8 +41,8 @@ positions to cut, and the broker is the only one that opens the SQLite file. It 
 
 The other providers, for energy (Glowmarkt), music (Spotify), the developer panel (GitHub and AI
 plans), parcels and NRK podcasts, are countdown's (`providers/src/countdown_providers/` in
-[nvor-labs/countdown](https://github.com/nvor-labs/countdown)), which moved them from here
-([Wave 4](docs/internal-token-api-plan.md)). They ask the same internal API, on the broker's loopback port, for the
+[nvor-labs/countdown](https://github.com/nvor-labs/countdown)), which moved them from here.
+They ask the same internal API, on the broker's loopback port, for the
 screens to fetch and the credentials to fetch with, which the broker decrypts or refreshes for them.
 
 ## The screen API

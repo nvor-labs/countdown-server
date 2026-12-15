@@ -226,7 +226,7 @@ services:
   # What it reads of the database, it asks the broker for over /internal/providers/* (broker/routes/internal) with the
   # token internal.env gives both sides. So it starts once the broker answers (its healthcheck) and Redis does: its
   # first cycle needs both. The other providers (music, NRK, developer, parcel and glow) are countdown's, which calls
-  # the same internal API on the broker's loopback port (Wave 4 of docs/internal-token-api-plan.md).
+  # the same internal API on the broker's loopback port.
   bikes-map-provider:
     <<: *release-image
     image: ghcr.io/nvor-labs/countdown-server:${COUNTDOWN_SERVER_VERSION:-latest}

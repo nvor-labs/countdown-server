@@ -238,7 +238,7 @@ WAL's index, which every reader writes). Hence:
 
 ### Going back to the rollback journal
 
-An image from before the providers left the database (before Wave 3 of `docs/internal-token-api-plan.md`) mounts the
+An image from before the providers left the database mounts the
 data volume read-only in four providers, which can't read a WAL database, and gives all six `broker.env`; its
 `docker-compose.yml` does both. To deploy one, convert the database back first, with the broker stopped so nothing
 holds it open:
