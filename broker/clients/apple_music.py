@@ -57,6 +57,22 @@ def linked(device_id: str) -> bool:
     return user_id is not None and account_linked(user_id)
 
 
+def linked_token(device_id: str) -> AppleMusicToken | None:
+    """Return the device's owner's Apple Music token row, if it has a token Apple hasn't refused; else None."""
+    user_id = accounts.owner(device_id)
+    stored = db.session.get(AppleMusicToken, user_id) if user_id is not None else None
+    return stored if stored is not None and stored.token_encrypted is not None else None
+
+
+def forget(stored: AppleMusicToken) -> None:
+    """Forget the token Apple refused, so the settings page asks to connect again.
+
+    The log and where it got to stay, so connecting again carries on rather than counting the same plays twice.
+    """
+    stored.token = None
+    db.session.commit()
+
+
 def account_linked(user_id: str) -> bool:
     """Whether the user's account has an Apple Music token that Apple hasn't refused."""
     stored = db.session.get(AppleMusicToken, user_id)
@@ -144,16 +160,13 @@ def recent_tracks(device_id: str) -> list[dict] | None:
     None when Apple Music isn't connected, or Apple has refused the token (which is then forgotten, so the settings
     page asks to connect again). Their screens share the one log: a screen polled after another finds no new plays.
     """
-    user_id = accounts.owner(device_id)
-    stored = db.session.get(AppleMusicToken, user_id) if user_id is not None else None
+    stored = linked_token(device_id)
     if stored is None or (token := stored.token) is None:
         return None
     try:
         songs = recently_played(token)
     except AppleMusicRefusedError:
-        # The log and where it got to stay, so connecting again carries on rather than counting the same plays twice.
-        stored.token = None
-        db.session.commit()
+        forget(stored)
         return None
     record_plays(stored, songs)
     return [as_track(song) for song in songs]

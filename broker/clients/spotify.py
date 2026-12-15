@@ -3,6 +3,7 @@
 The tokens are its owner's account's (services/accounts.py): one link serves all their screens.
 """
 
+import threading
 import urllib.parse
 from datetime import UTC, datetime
 from http import HTTPStatus
@@ -32,10 +33,16 @@ TOUCHSCREEN_SCOPES = frozenset(
 )
 # A touchscreen gets a token with at least this long left, so it isn't back for another at once.
 TOUCHSCREEN_TOKEN_MARGIN_S = 600
+# The music provider gets a token with at least this long left: it calls Spotify with it for a whole screen's cycle.
+PROVIDER_TOKEN_MARGIN_S = 60
 # One link serves every screen of the account, so it asks for what the music panel reads and a touchscreen plays with.
 SCOPE = " ".join(sorted(TOUCHSCREEN_SCOPES | {"user-top-read"}))
 AUTHORIZE_URL = "https://accounts.spotify.com/authorize"
 TOKEN_URL = "https://accounts.spotify.com/api/token"  # noqa: S105 -- a URL, not a password
+
+# Each account's refresh lock (_refresh_lock), and the lock that guards making them.
+_refresh_locks: dict[str, threading.Lock] = {}
+_refresh_locks_guard = threading.Lock()
 
 
 def authorize_url(state: str) -> str:
@@ -106,19 +113,45 @@ def _refresh_access_token(user_id: str, refresh_token: str) -> str:
     return payload["access_token"]
 
 
-def _get_access_token(device_id: str, margin: float = 30) -> str | None:
+def _get_access_token(device_id: str, margin: float = 30, *, force: bool = False) -> str | None:
     """Return a valid access token for the device's owner's Spotify, refreshing it if it has under `margin` s left.
 
-    None when their account hasn't linked Spotify (or nobody owns the device).
+    Refreshed whatever it has left if `force`. None when their account hasn't linked Spotify (or nobody owns the
+    device).
     """
     user_id = accounts.owner(device_id)
-    token = db.session.get(SpotifyToken, user_id) if user_id is not None else None
-    if user_id is None or token is None:
+    if user_id is None:
         return None
+    with _refresh_lock(user_id):
+        # Read again under the lock, not from the session's cache: another thread may have just refreshed it.
+        token = db.session.get(SpotifyToken, user_id, populate_existing=True)
+        if token is None:
+            return None
+        if force or token.expires_at is None or token.expires_at - margin < datetime.now(UTC).timestamp():
+            return _refresh_access_token(user_id, token.refresh_token)
+        return token.access_token
 
-    if token.expires_at is None or token.expires_at - margin < datetime.now(UTC).timestamp():
-        return _refresh_access_token(user_id, token.refresh_token)
-    return token.access_token
+
+def _refresh_lock(user_id: str) -> threading.Lock:
+    """Return the lock that one account's refreshes take, so only one thread at a time refreshes its token.
+
+    Spotify may send a new refresh token with a refresh, replacing the one sent with it: two at once could leave the
+    stored one dead. So a touchscreen's token (GET /api/devices/spotify/token) and the music provider's
+    (POST /internal/providers/music/devices/<id>/spotify-token) wait for each other, and the one that waited finds
+    the token the other got. In-process locks are enough, as the broker runs one process (gunicorn.conf.py).
+    """
+    with _refresh_locks_guard:
+        return _refresh_locks.setdefault(user_id, threading.Lock())
+
+
+def provider_token(device_id: str, *, force_refresh: bool = False) -> str | None:
+    """Return an access token for the music provider to call Spotify with for the device, refreshed if it's due.
+
+    Refreshed whatever it has left if `force_refresh` (Spotify refused it). None when the device's owner hasn't
+    linked Spotify. The refresh token never leaves the broker. Raises requests.RequestException if Spotify can't
+    refresh it.
+    """
+    return _get_access_token(device_id, PROVIDER_TOKEN_MARGIN_S, force=force_refresh)
 
 
 def lacks_touchscreen_scopes(token: SpotifyToken) -> bool:
