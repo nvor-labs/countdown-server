@@ -955,3 +955,28 @@ def test_0029_downgrade_gives_each_of_the_owners_screens_their_login(app):
 
     assert refresh == {"old": "refresh-new", "new": "refresh-new", "other": "refresh-other"}
     assert [tuple(row) for row in plays] == [("new", "song-new")]
+
+
+def _pending_pairings(conn):
+    """Return the pending pairings, and what deleting their device does to them."""
+    rows = [tuple(row) for row in conn.exec_driver_sql("SELECT * FROM pending_pairings").all()]
+    ondelete = conn.exec_driver_sql("SELECT on_delete FROM pragma_foreign_key_list('pending_pairings')").scalar_one()
+    return rows, ondelete
+
+
+def test_0057_keeps_each_pending_pairing_and_has_the_database_delete_them_with_their_device(app, register_device):
+    device_id, _ = register_device()
+    hold = ("signup-1", device_id, "2026-01-01 00:00:00", "v1.2.3")
+    with app.app_context():
+        downgrade(revision="0056")
+        with db.engine.begin() as conn:
+            conn.exec_driver_sql("INSERT INTO pending_pairings VALUES (?, ?, ?, ?)", hold)
+        upgrade()
+        with db.engine.begin() as conn:
+            upgraded = _pending_pairings(conn)
+        downgrade(revision="0056")
+        with db.engine.begin() as conn:
+            downgraded = _pending_pairings(conn)
+
+    assert upgraded == ([hold], "CASCADE")
+    assert downgraded == ([hold], "NO ACTION")
