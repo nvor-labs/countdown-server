@@ -46,6 +46,7 @@ Each route but the feed, which streams, declares its request and answers with th
 import dataclasses
 import functools
 import os
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -98,6 +99,7 @@ from broker.services import (
     bikes_map,
     config_sections,
     config_store,
+    device_locks,
     feed,
     nrk_session,
     panels,
@@ -110,7 +112,7 @@ from broker.services import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Generator
     from typing import BinaryIO
 
     from flask.typing import ResponseReturnValue
@@ -335,35 +337,35 @@ def put_config(device_id: str) -> ResponseReturnValue:
     any more; 403 when its owner doesn't approve the save (accounts.approves_device_save).
     """
     device = db.session.get_one(Device, device_id)
-    config = _locked_config(device_id)
     if device.paired_at is None or device.type != "touchscreen":
         return jsonify(error="only a paired touchscreen saves its own config; set it up on the settings site"), 409
     if not accounts.approves_device_save(device):
         return jsonify(error="the device's owner hasn't approved this save"), 403
-    current = renderer_config.build(config, pairing_code=None)
-    if_match = request.headers.get("If-Match")
-    if if_match is not None and config_sections.version_of(current) not in _etags(if_match):
-        return _stale()
-    sent = parsed_json(Config).root
-    _keep_left_out(sent, current)
-    changed = sorted(
-        name
-        for name in type(current).model_fields.keys() - IGNORED_HERE
-        if name in sent.model_fields_set and getattr(sent, name) != getattr(current, name)
-    )
-    # What the providers fetch for it changes with its podcasts and its bike share.
-    subscribed = bool({"podcasts", "bikes"} & set(changed))
-    if reason := _save_own(config, sent, changed):
-        db.session.rollback()
-        return jsonify(error=reason), 400
-    db.session.commit()
-    # Every screen's copy, as a save on the settings site does (the render pool never draws a touchscreen, so there's
-    # nothing to queue). A change to its podcasts is the NRK provider's to read, and to its bike share the bike-share
-    # provider's, from the subscriptions.
-    if subscribed:
-        _write_subscriptions_to_redis()
-    config_store.publish_all()
-    return _saved(config)
+    with _saving(device_id) as config:
+        current = renderer_config.build(config, pairing_code=None)
+        if_match = request.headers.get("If-Match")
+        if if_match is not None and config_sections.version_of(current) not in _etags(if_match):
+            return _stale()
+        sent = parsed_json(Config).root
+        _keep_left_out(sent, current)
+        changed = sorted(
+            name
+            for name in type(current).model_fields.keys() - IGNORED_HERE
+            if name in sent.model_fields_set and getattr(sent, name) != getattr(current, name)
+        )
+        # What the providers fetch for it changes with its podcasts and its bike share.
+        subscribed = bool({"podcasts", "bikes"} & set(changed))
+        if reason := _save_own(config, sent, changed):
+            db.session.rollback()
+            return jsonify(error=reason), 400
+        db.session.commit()
+        # Every screen's copy, as a save on the settings site does (the render pool never draws a touchscreen, so
+        # there's nothing to queue). A change to its podcasts is the NRK provider's to read, and to its bike share the
+        # bike-share provider's, from the subscriptions.
+        if subscribed:
+            _write_subscriptions_to_redis()
+        config_store.publish_all()
+        return _saved(config)
 
 
 @bp.put("/config/<section>")
@@ -400,26 +402,27 @@ def put_config_section(device_id: str, section: str, *, by_device: bool) -> Resp
     if_match = request.headers.get("If-Match")
     if if_match is None:
         return jsonify(error="send the config's version (its ETag) as If-Match"), 428
-    config = _locked_config(device_id)
-    current = renderer_config.build(config, pairing_code=None)
-    if config_sections.version_of(current) not in _etags(if_match):
-        return _stale()
-    body = request.get_json(silent=True)
-    # A null clears a section that may be none (lights, bikes); for any other, and for a body that isn't JSON, a 400.
-    cleared = section in config_sections.NULLABLE and request.get_data().strip() == b"null"
-    try:
-        if body is None and not cleared:
-            raise ValueError  # noqa: TRY301 -- the same answer as a section the model refuses
-        spliced = model.model_validate({**current.model_dump(mode="json"), section: body})
-    except ValueError:  # pydantic's ValidationError is one
-        return jsonify(error=f"not a {section} the contract allows for a {device.type}"), 400
-    turned = isinstance(spliced, EpaperConfig) and spliced.style.orientation != config.orientation
-    if refused := _set_section(config, section, getattr(spliced, section)):
-        db.session.rollback()
-        return refused
-    db.session.commit()
-    _publish_saved(device_id, turned=turned)
-    return _saved(config)
+    with _saving(device_id) as config:
+        current = renderer_config.build(config, pairing_code=None)
+        if config_sections.version_of(current) not in _etags(if_match):
+            return _stale()
+        body = request.get_json(silent=True)
+        # A null clears a section that may be none (lights, bikes); for any other, and for a body that isn't JSON, a
+        # 400.
+        cleared = section in config_sections.NULLABLE and request.get_data().strip() == b"null"
+        try:
+            if body is None and not cleared:
+                raise ValueError  # noqa: TRY301 -- the same answer as a section the model refuses
+            spliced = model.model_validate({**current.model_dump(mode="json"), section: body})
+        except ValueError:  # pydantic's ValidationError is one
+            return jsonify(error=f"not a {section} the contract allows for a {device.type}"), 400
+        turned = isinstance(spliced, EpaperConfig) and spliced.style.orientation != config.orientation
+        if refused := _set_section(config, section, getattr(spliced, section)):
+            db.session.rollback()
+            return refused
+        db.session.commit()
+        _publish_saved(device_id, turned=turned)
+        return _saved(config)
 
 
 def _refused_own_save(device: Device) -> ResponseReturnValue | None:
@@ -445,18 +448,26 @@ def _set_section(config: DeviceConfig, section: str, value: object) -> ResponseR
     return None
 
 
-def _locked_config(device_id: str) -> DeviceConfig:
-    """Return the device's settings, read afresh and locked until the save commits.
+@contextmanager
+def _saving(device_id: str) -> Generator[DeviceConfig]:
+    """Hold the device's lock (services/device_locks.py) for the block, and give it the device's settings, read afresh.
 
-    So two saves of one version can't both pass the If-Match check. SQLite has no FOR UPDATE (SQLAlchemy leaves it
-    out), but the broker's one sync worker (gunicorn.conf.py) takes one request at a time anyway.
+    So two saves of one version can't both pass the If-Match check: the second reads the config once the first has
+    committed (or rolled back), and its If-Match is stale. The broker's one gunicorn worker runs requests in threads
+    (gunicorn.conf.py), and SQLite has no FOR UPDATE (SQLAlchemy leaves it out), so the database doesn't keep them
+    apart. A save that raises is rolled back before the lock is let go.
     """
-    return db.session.scalars(
-        select(DeviceConfig)
-        .where(DeviceConfig.device_id == device_id)
-        .with_for_update()
-        .execution_options(populate_existing=True)
-    ).one()
+    with device_locks.held(device_id):
+        try:
+            yield db.session.scalars(
+                select(DeviceConfig)
+                .where(DeviceConfig.device_id == device_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            ).one()
+        except BaseException:
+            db.session.rollback()
+            raise
 
 
 def _etags(header: str, *, weak: bool = False) -> set[str]:
