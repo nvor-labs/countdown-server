@@ -1,7 +1,7 @@
 """The config site's Apple Music: connecting a device (broker/routes/apple_music_link.py) and switching it on.
 
-What the music provider fetches with the token is in tests/services/test_music.py and
-tests/providers/test_music_provider.py.
+What the music provider fetches with the token is countdown's (nvorkinn/countdown); the tokens it asks the broker for
+are in tests/routes/test_internal_music.py.
 """
 
 from broker.db import db

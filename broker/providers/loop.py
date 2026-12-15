@@ -5,9 +5,9 @@ cycles), or early on a `v1:sub:changed` message (a config was saved). SIGINT and
 failed cycle is logged and the next tick tries again; while Redis is unreachable the subscription is retried every
 RESUBSCRIBE_S, so a missed message only delays a change until the next tick.
 
-Every provider in the broker runs in it: the developer, music, glow, parcel, NRK and bikes map providers. None of them
-has the broker's database, its app or its secrets: what they read and write of the database, they ask the broker for
-over its internal API (InternalClient, broker/routes/internal), so the broker is the only process that opens the file.
+The bikes map provider, the one the broker's image runs, runs in it. It has none of the broker's database, its app or
+its secrets: what it reads of the database, it asks the broker for over its internal API (InternalClient,
+broker/routes/internal), so the broker is the only process that opens the file.
 """
 
 import logging

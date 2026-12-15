@@ -81,7 +81,7 @@ def _stage_logins(user_id: str) -> list[Callable[[str], list[str]]]:
 def _save_glowmarkt_credentials(user_id: str) -> bool:
     """Stage the posted Glowmarkt username, and password unless its field was left blank, for the user's account.
 
-    Return whether that changes the account the glow-provider signs in with, or leaves it none.
+    Return whether that changes the account the glow provider signs in with, or leaves it none.
     """
     glowmarkt_password = request.form.get("glowmarkt_password", "")
     stored = db.session.get(GlowmarktCredentials, user_id)

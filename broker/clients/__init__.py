@@ -1,1 +1,1 @@
-"""Clients for the outside services the broker and its providers call, and the data they build from them."""
+"""Clients for the outside services the broker calls, and the data it builds from them."""

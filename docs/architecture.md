@@ -9,9 +9,9 @@ it; [the database](database.md) has the tables.
 |---|---|---|
 | **Screen** | [countdown-esp32](https://github.com/nvorkinn/countdown-esp32) | An ESP32 driving a 7.5" 800x480 black-and-white e-paper panel. Registers with the broker, then polls it for finished frames. It draws nothing itself. |
 | **Render pool** | [countdown](https://github.com/nvorkinn/countdown), on the same host | Workers and a ticker. Draws every screen in `v1:render:screens` from its config and panel data in Redis, and writes the frame back to Redis. It never calls the broker. |
-| **countdown's providers** | countdown, on the same host | Fetch TfL, Entur, weather and notice data for the stops and places in the broker's subscriptions, into Redis. |
+| **countdown's providers** | countdown, on the same host | Fetch TfL, Entur, weather and notice data for the stops and places in the broker's subscriptions, into Redis. And glow (energy), music (Spotify and Apple Music), developer (GitHub), parcel (Parcel) and nrk (NRK podcasts), which need credentials only the broker holds: they ask the broker for them over its internal API (`/internal/providers/*`, `broker/routes/internal`) on its loopback port. They moved there from this repository ([Wave 4](internal-token-api-plan.md)). |
 | **countdown-server** (the broker) | this repository | Device identities, pairing, settings, linked accounts, the configs and subscriptions in Redis, and serving frames. State is one SQLite file, in WAL mode, which only the broker opens ([the database](database.md#one-owner-in-wal-mode)). |
-| **The broker's providers** | this repository, the broker's image | glow (energy), spotify (Spotify and Apple Music), developer (GitHub), parcel (Parcel), nrk (NRK podcasts) and bikes map (the Bikes tab's maps, cut from Protomaps' planet build into a volume the broker serves). They need credentials or data only the broker holds, so they run here, and ask the broker for them over its internal API (`/internal/providers/*`, `broker/routes/internal`): none has the database, its key or the broker's other secrets. |
+| **The bikes map provider** | this repository, the broker's image | The Bikes tab's maps, cut from Protomaps' planet build into a volume the broker serves, so it runs here. It asks the broker for the positions over its internal API (`/internal/providers/*`, `broker/routes/internal`): it has no database, no key and none of the broker's other secrets. |
 | **Caddy** | this repository (prod) or home-stack (dev) | caddy-docker-proxy: TLS and routing, from the Docker labels on each service, and the sign-in gate for browser pages. |
 | **Tinyauth** | this repository (prod) or home-stack (dev) | Answers Caddy's forward auth: checks the visitor's Pocket ID login and group against each app's `tinyauth.apps.*` labels, and passes the user on in `Remote-*` headers. |
 | **Pocket ID** | this repository (prod) or home-stack (dev) | The passkey-only identity provider, at `id.<domain>`. Users sign up and in here; the broker adds sign-ups to the `countdown` group through its API. |
@@ -34,11 +34,11 @@ flowchart TB
     subgraph broker["countdown-server"]
         BR["Flask app"]
         DB[("SQLite")]
-        BP["Providers: glow, spotify, developer,<br/>parcel, nrk, bikes map"]
+        BP["Bikes map provider"]
     end
     RD[("Redis")]
     subgraph pid["countdown"]
-        PP["Providers: TfL, Entur,<br/>weather, notices"]
+        PP["Providers: TfL, Entur, weather, notices,<br/>glow, music, developer, parcel, nrk"]
         RP["Render pool"]
     end
     API["Third-party APIs"]
@@ -51,12 +51,12 @@ flowchart TB
     CD -- "settings, polls" --> BR
     BR -- "frame" --> CD
     BR -- "settings" --> DB
-    BR -- "linked accounts (/internal)" --> BP
+    BR -- "positions (/internal)" --> BP
     BR -- "configs, subscriptions, render jobs" --> RD
     RD -- "frame" --> BR
-    BP -- "energy, music, developer" --> RD
+    BR -- "linked accounts (/internal)" --> PP
     RD -- "subscriptions" --> PP
-    PP -- "departures, weather, notices" --> RD
+    PP -- "departures, weather, notices,<br/>energy, music, developer, parcels, podcasts" --> RD
     RD -- "configs, panel data, jobs" --> RP
     RP -- "frame" --> RD
     API --> BP
@@ -77,11 +77,9 @@ loopback instead:
 A request on that port bypasses Caddy, which is what strips and sets the login's `Remote-*` headers. So the broker
 answers 404 there for any path outside `/internal` (`OnlyInternalOnItsPort`, `broker/internal_auth.py`), and a process
 on the host can't pass for a signed-in user. It tells the ports apart by the socket's port (gunicorn's `SERVER_PORT`),
-never the `Host` header. Port 5000 is not published, and still serves `/internal` too, for the broker's own providers
-on the compose network. VictoriaLogs and VictoriaMetrics are published on loopback as well (9428, 8428), for Fluent Bit
-on the host's network. Nothing is published on a public address except Caddy's 80 and 443. The broker and Redis are
-also on `countdown_internal`, a network with that fixed name that the plan meant countdown's providers to join. With
-host networking they can't, so nothing uses it yet (`docs/internal-token-api-plan.md`, Wave 4).
+never the `Host` header. Port 5000 is not published, and still serves `/internal` too, for the bikes map provider on
+the compose network. VictoriaLogs and VictoriaMetrics are published on loopback as well (9428, 8428), for Fluent Bit
+on the host's network. Nothing is published on a public address except Caddy's 80 and 443.
 
 Caddy routes by name first. `api.<domain>` (`API_HOST`) is the screens' API: the screen's paths (`/api/frame`,
 `/api/devices/*`) and the status endpoint (`/api/status/*`) go straight to the broker, which checks the bearer secret
@@ -116,7 +114,7 @@ broker to trust them. The broker has no user table: the Pocket ID user id is sto
 | **App keys** | operator | OpenBao (`broker.env`) | Spotify client id and secret, the MusicKit key (signs Apple developer tokens), `TFL_APP_KEY` (only for the settings page's stop search). |
 | **`FLASK_SECRET_KEY`** | operator | OpenBao (`broker.env`) | Signs the session cookie, which holds only the Spotify OAuth state. |
 | **`STATUS_TOKEN`** | operator | OpenBao (`broker.env`) | Bearer for `GET /api/status/devices`. |
-| **`INTERNAL_API_TOKEN`** | operator | OpenBao (`internal.env`), given to the broker and its six providers | Bearer the providers call `/internal/providers/*` with (`broker/internal_auth.py`). Unset, that API answers 503. Never logged; Caddy never sends `/internal/*` to the broker. |
+| **`INTERNAL_API_TOKEN`** | operator | OpenBao (`internal.env`), given to the broker, the bikes map provider and countdown's providers | Bearer the providers call `/internal/providers/*` with (`broker/internal_auth.py`). Unset, that API answers 503. Never logged; Caddy never sends `/internal/*` to the broker. |
 | **`POCKET_ID_API_KEY`** | operator | OpenBao (`broker.env`) | A Pocket ID admin API key, which the sign-up flow uses to create users and add them to the `countdown` group (`POCKET_ID_COUNTDOWN_GROUP_ID`). |
 | **Tinyauth's Pocket ID client** | operator | OpenBao (`tinyauth.env`) | The OIDC client id and secret Pocket ID issued for Tinyauth. |
 | **Pocket ID's `ENCRYPTION_KEY`** | operator | OpenBao (`pocket-id.env`) | Encrypts what Pocket ID stores. Never changed after first start. |

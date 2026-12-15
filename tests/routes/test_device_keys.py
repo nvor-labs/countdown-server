@@ -12,9 +12,6 @@ from countdown_api import keys as store_keys
 
 from broker.db import db
 from broker.models import Device, GitHubToken, GlowmarktCredentials, ParcelKey, SpotifyToken
-from broker.providers import music
-from broker.providers.developer import pace_key, stored_key
-from broker.providers.glow import energy_key
 from broker.services import config_store, device_keys, frame_record
 from tests.conftest import account_of
 
@@ -31,13 +28,13 @@ def store(app):
 
 
 def _keys(device_id: str) -> dict[str, str]:
-    """Return every key the providers write for the device, by what it holds, as the providers name them."""
+    """Return every key the providers write for the device, by what it holds, as the store contract names them."""
     return {
-        "energy": energy_key(device_id),
-        "player": music.player_key(device_id),
-        "top": music.top_key(device_id),
-        "developer": stored_key(device_id),
-        "pace": pace_key(device_id),
+        "energy": store_keys.energy(device_id),
+        "player": store_keys.spotify(device_id),
+        "top": store_keys.spotify_top(device_id),
+        "developer": store_keys.developer(device_id),
+        "pace": store_keys.pace(store_keys.DEVELOPER, device_id),
         "parcels": store_keys.parcels(device_id),
         "parcels-status": store_keys.parcels_status(device_id),
     }
@@ -58,9 +55,9 @@ EVERYTHING = {"energy", "player", "top", "developer", "pace", "parcels", "parcel
 
 
 def test_the_keys_are_the_ones_the_providers_write():
-    assert device_keys.energy("d") == [energy_key("d")]
-    assert device_keys.music("d") == [music.player_key("d"), music.top_key("d")]
-    assert device_keys.developer("d") == [stored_key("d"), pace_key("d")]
+    assert device_keys.energy("d") == [store_keys.energy("d")]
+    assert device_keys.music("d") == [store_keys.spotify("d"), store_keys.spotify_top("d")]
+    assert device_keys.developer("d") == [store_keys.developer("d"), store_keys.pace(store_keys.DEVELOPER, "d")]
     assert device_keys.parcels("d") == [store_keys.parcels("d"), store_keys.parcels_status("d")]
 
 

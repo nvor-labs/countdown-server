@@ -6,9 +6,8 @@ are counted from the plays this broker has seen (see record_plays), all in Spoti
 
 Calls need two tokens: a developer token, which the broker signs itself with the MusicKit key from the owner's Apple
 Developer account (APPLE_MUSIC_*), and the listener's Music User Token, which MusicKit JS gets on the settings page
-when they sign in to Apple. The music provider reads the recently played list with both (apple_music_api.py, which
-needs neither this module nor the database), which the broker hands it, and the broker logs the plays it posts back
-(broker/routes/internal/music.py).
+when they sign in to Apple. Countdown's music provider (nvorkinn/countdown) reads the recently played list with both,
+which the broker hands it, and the broker logs the plays it posts back (broker/routes/internal/music.py).
 """
 
 import base64

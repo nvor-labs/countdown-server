@@ -38,17 +38,19 @@ def test_it_knows_how_every_service_on_the_broker_image_shows_it_has_started():
 
 
 def test_a_service_is_started_with_compose_s_command_network_environment_and_mounts(tmp_path):
-    service = _on_broker_image()["glow-provider"]
+    service = _on_broker_image()["bikes-map-provider"]
 
-    options = check_image_starts.run_options("glow-provider", service, tmp_path)
+    options = check_image_starts.run_options("bikes-map-provider", service, tmp_path)
 
-    assert options[:3] == ["--detach", "--name", "check-glow-provider"]
+    assert options[:3] == ["--detach", "--name", "check-bikes-map-provider"]
     assert options[options.index("--network") + 1] == "host"
-    # No database and none of the broker's secrets: only Redis and the internal API.
-    assert "--volume" not in options
+    # No database and none of the broker's secrets: only Redis and the internal API (and the maps' volume, below).
+    assert [options[i + 1] for i, option in enumerate(options) if option == "--volume"] == [
+        f"{tmp_path / 'bikes-map'}:/srv/bikes-map"
+    ]
     env = dict(option.removeprefix("--env=").split("=", 1) for option in options if option.startswith("--env="))
     assert env.keys() == {"REDIS_PASSWORD", "REDIS_URL", "INTERNAL_API_TOKEN", "BROKER_INTERNAL_URL"}
-    assert check_image_starts.command(service) == ["python", "-m", "broker.providers.glow"]
+    assert check_image_starts.command(service) == ["python", "-m", "broker.providers.bikes_map"]
 
 
 def test_a_service_s_volumes_are_mounted_as_compose_mounts_them(tmp_path):

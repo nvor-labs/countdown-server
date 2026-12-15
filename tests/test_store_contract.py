@@ -3,9 +3,9 @@
 Every key the broker writes or reads that countdown reads or writes is the contract's, with the contract's TTL, and
 what it writes is the contract's canonical example (countdown_api.fixtures), which countdown's tests read too. The
 other modules' tests round-trip most of the values through those examples (test_config_store, test_pairing_key,
-test_render_screens, test_render_jobs, test_frame_record, test_glow, test_music_provider, test_album_art,
-test_developer_provider, test_weather_place); here are the subscriptions, the places beside them, the pace hints, and
-the keys themselves.
+test_render_screens, test_render_jobs, test_frame_record, test_weather_place); here are the subscriptions, the places
+beside them, the pace hints, and the keys themselves. The panels' data (energy, music, developer, parcels, podcasts) is
+written by countdown's providers, which have the contract tests of their own.
 """
 
 import json
@@ -16,10 +16,9 @@ from countdown_api import fixtures, scripts
 from countdown_api import keys as store_keys
 from countdown_api.models import BackgroundPlace
 
-from broker import album_art
 from broker.db import db
 from broker.models import Device, DeviceConfig, GlowmarktCredentials, NrkSession, ParcelKey
-from broker.providers import developer, glow, loop, music, nrk, parcel
+from broker.providers import loop
 from broker.routes import pages
 from broker.services import config_store, device_keys, frame_record, pace, pairing, pairing_key, render_jobs
 from tests.conftest import account_of
@@ -43,16 +42,8 @@ def test_the_keys_are_the_contracts():
     assert frame_record.key(device_id) == store_keys.frame(device_id)
     assert render_jobs.queued_key(device_id) == store_keys.render_queued(device_id)
     assert (render_jobs.JOBS, render_jobs.SCREENS) == (store_keys.RENDER_JOBS, store_keys.RENDER_SCREENS)
-    assert glow.energy_key(device_id) == store_keys.energy(device_id)
-    assert music.player_key(device_id) == store_keys.spotify(device_id)
-    assert music.top_key(device_id) == store_keys.spotify_top(device_id)
-    assert developer.stored_key(device_id) == store_keys.developer(device_id)
-    assert developer.pace_key(device_id) == pace.key("developer", device_id) == store_keys.pace("developer", device_id)
-    assert parcel.parcels_key(device_id) == store_keys.parcels(device_id)
-    assert parcel.status_key(device_id) == store_keys.parcels_status(device_id)
+    assert pace.key("developer", device_id) == store_keys.pace("developer", device_id)
     assert device_keys.podcasts(device_id) == [store_keys.podcasts(device_id)]
-    url = "https://i.scdn.co/image/ab01300"
-    assert album_art.art_key(url) == store_keys.album_art(url)
     assert device_keys.music(device_id) == [store_keys.spotify(device_id), store_keys.spotify_top(device_id)]
     assert loop.SUB_CHANGED == store_keys.SUB_CHANGED
     assert scripts.ENQUEUE.source == render_jobs._ENQUEUE
@@ -61,15 +52,6 @@ def test_the_keys_are_the_contracts():
 def test_the_ttls_are_the_contracts():
     assert render_jobs.QUEUED_TTL_MS == store_keys.RENDER_QUEUED_TTL_MS == 60_000
     assert pairing.CODE_TTL == timedelta(seconds=store_keys.PAIRING_TTL_S) == timedelta(minutes=10)
-    assert glow.TTL_S == store_keys.ENERGY_TTL_S == 24 * 60 * 60
-    assert music.PLAYER_TTL_S == store_keys.SPOTIFY_TTL_S == 3 * music.INTERVAL_S
-    assert music.TOP_TTL_S == store_keys.SPOTIFY_TOP_TTL_S == 4 * music.TOP_INTERVAL_S
-    assert album_art.ART_TTL_S == store_keys.ALBUM_ART_TTL_S == 5 * 60
-    assert developer.TTL_S == store_keys.DEVELOPER_TTL_S == 15 * 60
-    assert developer.PACE_TTL_S == store_keys.PACE_TTL_S == 60
-    assert parcel.TTL_S == store_keys.PARCELS_TTL_S == 12 * 60 * 60
-    assert parcel.STATUS_TTL_S == store_keys.PARCELS_STATUS_TTL_S == 24 * 60 * 60
-    assert nrk.TTL_S == store_keys.PODCASTS_TTL_S == 24 * nrk.INTERVAL_S
 
 
 def _add_example_devices(app) -> None:
@@ -290,7 +272,7 @@ def test_the_bike_share_positions_are_the_paired_touchscreens_with_it_on_rounded
 
 
 def test_the_pace_a_provider_writes_is_read_as_a_hint(app):
-    # As countdown's provider runner and the broker's developer provider write it: seconds, with the pace TTL.
+    # As countdown's provider runner writes it (its developer and music providers): seconds, with the pace TTL.
     store = fakeredis.FakeRedis(decode_responses=True)
     app.extensions["redis"] = store
     device_id = CONFIG["device_id"]

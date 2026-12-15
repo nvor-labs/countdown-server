@@ -5,8 +5,9 @@ The backend for **countdown**, the e-paper screens (an ESP32 driving a Waveshare
 
 - registers screens and pairs each with its owner's login;
 - hosts the settings site at **https://app.countdown.run**, and the screens' API at **https://api.countdown.run**;
-- holds every account a screen's owner links (Spotify, Apple Music, Glowmarkt, GitHub, Parcel, NRK) and runs the providers that use
-  them, so no credential leaves the broker;
+- holds every account a screen's owner links (Spotify, Apple Music, Glowmarkt, GitHub, Parcel, NRK), and hands
+  countdown's providers, which use them, only what each fetch needs over its internal API, so no stored credential
+  leaves the broker;
 - writes each screen's config and subscriptions to Redis for countdown, and serves each screen the frame the render
   pool drew;
 - runs the shared infrastructure on the host: the edge (Caddy, Tinyauth and Pocket ID; production only), Redis, Fluent
@@ -26,11 +27,6 @@ Routes and access rules are Docker labels on the service they belong to, not a s
 | Service | What it does |
 |---|---|
 | `countdown-server` | The Flask app (gunicorn on port 5000 of the `edge` network, and on 5001, the internal API only, published on the host's `127.0.0.1:5001` for countdown's providers). State is one SQLite file, `data/broker.db`, in WAL mode, which only the broker opens (see [docs/database.md](docs/database.md)). |
-| `glow-provider` | Fetches each screen's electricity readings from Glowmarkt every 15 minutes into `v1:energy:<device id>`. |
-| `spotify-provider` | Fetches what each screen's Spotify and Apple Music are playing (every minute), their top lists (every 30 minutes) and the playing tracks' covers. |
-| `developer-provider` | Polls each screen's GitHub and AI plans for the developer panel (every 2 minutes, every 20 seconds while a release runs). |
-| `parcel-provider` | Reads each screen's active deliveries from the owner's Parcel account (every 20 minutes by day, not overnight) into `v1:parcels:<device id>`, and whether Parcel took the key into `v1:parcels-status:<device id>`. |
-| `nrk-provider` | Reads each touchscreen's podcasts from its owner's NRK account (favourites, then the shows pinned to it, each with its newest episodes and the owner's listening progress) every 15 minutes into `v1:podcasts:<device id>`. |
 | `bikes-map-provider` | Cuts the Bikes tab's map round each touchscreen's bike-share position (`broker/providers/bikes_map.py`) into the `countdown_bikes_map` volume, which the broker serves `GET /api/devices/bikes/map` from: when a position is new, and again monthly. |
 | `caddy`, `tinyauth`, `pocket-id`, `socket-proxy` | The edge, in the compose profile `edge` (prod only): [caddy-docker-proxy](https://github.com/lucaslorentz/caddy-docker-proxy), the login in front of protected routes, the passkey-only identity provider behind it, and the read-only Docker socket proxy the first two use. |
 | `redis` | The store shared with countdown. A cache only: nothing on disk. On the compose network as `redis`, and on the host's `127.0.0.1:6379` for countdown. |
@@ -38,10 +34,16 @@ Routes and access rules are Docker labels on the service they belong to, not a s
 | `db-viewer` | [sqlite-web](https://github.com/coleifer/sqlite-web) on a copy of the broker's database made every minute, read-only, in the compose profile `db-viewer` (dev/QA only; see [Database](#database)). |
 | `redis-viewer` | [Redis Insight](https://redis.io/insight/) on the store, in the compose profile `redis-viewer` (dev/QA only; see [Redis](#redis)). |
 
-The six providers run the broker's own image with another command, but none of the broker's secrets and no database:
-they ask the broker over its internal API (`/internal/providers/*`, `broker/routes/internal`) for the screens to fetch
-and the credentials to fetch with, which it decrypts or refreshes for them, and it is the only one that opens the
-SQLite file. Each wakes at once when a config is saved (`v1:sub:changed`).
+The bikes map provider runs the broker's own image with another command, but none of the broker's secrets and no
+database: it asks the broker over its internal API (`/internal/providers/*`, `broker/routes/internal`) for the
+positions to cut, and the broker is the only one that opens the SQLite file. It wakes at once when a config is saved
+(`v1:sub:changed`).
+
+The other providers, for energy (Glowmarkt), music (Spotify and Apple Music), the developer panel (GitHub and AI
+plans), parcels and NRK podcasts, are countdown's (`providers/src/countdown_providers/` in
+[nvorkinn/countdown](https://github.com/nvorkinn/countdown)), which moved them from here
+([Wave 4](docs/internal-token-api-plan.md)). They ask the same internal API, on the broker's loopback port, for the
+screens to fetch and the credentials to fetch with, which the broker decrypts or refreshes for them.
 
 ## The screen API
 
@@ -439,7 +441,7 @@ fields they don't know.
 - **`GET /about`** is a public page about the display (no login), with pictures in `broker/static/display/`.
 - **`/internal/providers/*`** is the providers' own API (`broker/routes/internal/`, a module per provider). They call
   it with `Authorization: Bearer <INTERNAL_API_TOKEN>` (`broker/providers/internal_client.py`) at `BROKER_INTERNAL_URL`:
-  - The broker's own providers use `http://countdown-server:5000`, over the compose network.
+  - The broker's own provider (the bikes map's) uses `http://countdown-server:5000`, over the compose network.
   - Countdown's providers, on the host's network, use `http://127.0.0.1:5001`. That's the broker's internal port:
     gunicorn's second listener, published on the host's loopback only. It answers 404 for any path outside
     `/internal`, so the login's `Remote-*` headers, which nothing strips on that way in, open nothing
@@ -527,8 +529,8 @@ The app runs pending migrations on startup, so deploying is all a migration need
 
 **Code layout:** `broker/routes/` (Flask blueprints), `broker/services/` (the broker's own logic), `broker/clients/`
 (outside APIs), `broker/models.py` and `broker/migrations/` (the schema), `broker/cli.py` (admin commands), and the
-providers in `broker/providers/glow.py`, `broker/providers/music.py`, `broker/providers/developer.py`, `broker/providers/parcel.py` and `broker/providers/nrk.py`, which all
-run on the loop in `broker/providers/loop.py`. `tests/` mirrors it.
+bikes map provider in `broker/providers/bikes_map.py`, which runs on the loop in `broker/providers/loop.py`. `tests/`
+mirrors it.
 
 ## Admin commands
 
@@ -552,7 +554,7 @@ Run the **Release** workflow from the Actions tab on `main`, picking `patch`, `m
 It builds five images, each on a runner of its own architecture (arm64 for the production host, amd64 for dev's home
 server; Caddy, which only production runs, for arm64 only, and sqlite-web, which only dev runs, for amd64 only) and joins them under one tag, the release and `latest`:
 
-- `ghcr.io/nvorkinn/countdown-server` (the broker and the providers)
+- `ghcr.io/nvorkinn/countdown-server` (the broker and the bikes map provider)
 - `ghcr.io/nvorkinn/countdown-server-caddy` (caddy-docker-proxy, built with xcaddy)
 - `ghcr.io/nvorkinn/countdown-server-fluent-bit` (with `fluent-bit/`)
 - `ghcr.io/nvorkinn/countdown-server-victoria-metrics` (with the vmui dashboards)
@@ -561,7 +563,7 @@ server; Caddy, which only production runs, for arm64 only, and sqlite-web, which
 It also creates the GitHub Release for the tag, with generated notes. A release deploys to **dev** with no approval: starting the release is the
 decision. Production is never touched by a release; it gets a tag that has been through dev, by promotion (below). Both
 are the same deploy, `deploy-compose.yml`, which fetches the secrets from OpenBao (see Secrets) and deploys through the
-host's Docker daemon (below): every service, one job. The services are Caddy, the broker and its providers, Fluent Bit,
+host's Docker daemon (below): every service, one job. The services are Caddy, the broker and the bikes map provider, Fluent Bit,
 VictoriaLogs, VictoriaMetrics and Redis, and where `EDGE_OWNED=true` (production) the edge: the Docker socket proxy,
 Tinyauth and Pocket ID, at the versions pinned in `docker-compose.yml`. Where `EDGE_OWNED=false` (dev) the edge profile is
 off and Caddy is home-stack's. A deploy backs up Pocket ID's
@@ -729,7 +731,7 @@ Production doesn't run it (`DB_VIEWER=false`, and there's no DNS record).
 ### Redis
 
 Capped at 128 MB, evicting only keys with a TTL. After a restart, the configs and screen list come back within a
-minute and the broker's providers refetch on their own. countdown's providers need the subscriptions, which come back
+minute and the bikes map provider refetches on its own. countdown's providers need the subscriptions, which come back
 on the next settings save or broker restart; run `flask config publish` to restore them at once.
 
 ```bash

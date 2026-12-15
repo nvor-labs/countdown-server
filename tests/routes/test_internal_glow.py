@@ -1,4 +1,7 @@
-"""The glow provider's internal API (broker/routes/internal/glow.py): the Glowmarkt accounts it fetches with."""
+"""The glow provider's internal API (broker/routes/internal/glow.py): the Glowmarkt accounts it fetches with.
+
+The provider is countdown's (providers/src/countdown_providers/glow in nvorkinn/countdown), which asks this path.
+"""
 
 from datetime import UTC, datetime
 
@@ -6,11 +9,10 @@ import pytest
 
 from broker.db import db
 from broker.models import Device, DeviceConfig, GlowmarktCredentials
-from broker.providers import glow as glow_provider
 from tests.conftest import account_of
 
 TOKEN = "internal-token"
-PATH = glow_provider.TARGETS_PATH
+PATH = "/internal/providers/glow/targets"
 NOW = datetime(2026, 9, 25, 7, 10, tzinfo=UTC)
 
 

@@ -1,30 +1,23 @@
 """The music provider's internal API (broker/routes/internal/music.py), at /internal/providers/music.
 
-What the provider (broker/providers/music.py) reads and writes through the broker, so it never opens the database:
-which screens show music, a Spotify access token for each (refreshed here: the refresh token never leaves the broker),
-the Apple Music tokens (the developer token signed here: the MusicKit key never leaves either), and the Apple Music
-plays it has seen, which the top lists are counted from.
+What the provider (countdown's, providers/src/countdown_providers/music in nvorkinn/countdown) reads and writes
+through the broker, so it never opens the database: which screens show music, a Spotify access token for each
+(refreshed here: the refresh token never leaves the broker), the Apple Music tokens (the developer token signed here:
+the MusicKit key never leaves either), and the Apple Music plays it has seen, which the top lists are counted from.
 """
 
 import threading
 import time
-import urllib.parse
 from unittest.mock import Mock, patch
 
-import fakeredis
 import pytest
 import requests
-import responses
 from countdown_api import fixtures
 
 from broker.clients import apple_music, spotify
 from broker.db import db
 from broker.models import AppleMusicPlay, AppleMusicToken, Device, DeviceConfig, SpotifyToken
-from broker.providers.internal_client import InternalClient
-from broker.providers.music import MusicProvider, player_key, top_key
 from tests.conftest import account_of, apple_song
-from tests.fake_store import FakeStore
-from tests.providers.test_music_provider import ART, COVERS, FETCHED_AT, PLAYER, FakeSpotify, _stored
 from tests.routes.test_touchscreens import _auth, _paired
 
 TOKEN = "internal-token"
@@ -495,54 +488,3 @@ def test_plays_that_arent_apples_songs_are_a_400(app, internal, device, body):
     assert response.status_code == 400
     with app.app_context():
         assert db.session.query(AppleMusicPlay).count() == 0
-
-
-# --- the provider against these routes ------------------------------------------------------------
-
-
-class _ThroughTheApp(requests.Session):
-    """A requests.Session for InternalClient that sends its requests to the app's test client."""
-
-    def __init__(self, app):
-        super().__init__()
-        self._client = app.test_client()
-
-    def request(self, method, url, json=None, headers=None, **_kwargs):  # ty: ignore[incompatible-method-override] -- a test's stand-in
-        answer = self._client.open(urllib.parse.urlsplit(url).path, method=method, json=json, headers=headers)
-        response = requests.Response()
-        response.status_code = answer.status_code
-        response._content = answer.get_data()
-        response.headers.update(dict(answer.headers))
-        return response
-
-
-def test_the_provider_writes_the_store_contracts_keys_through_these_routes(app, internal, device, musickit):
-    """The provider (broker/providers/music.py) and these routes agree: paths, bodies and answers.
-
-    Its own tests have a stand-in for the broker; this runs it against the real one.
-    """
-    device_id = device(apple_music=True, apple_linked=True, expires_in=10)
-    store = FakeStore(server=fakeredis.FakeServer(), decode_responses=True)
-    client = InternalClient("http://countdown-server:5000", TOKEN, session=_ThroughTheApp(app))
-    provider = MusicProvider(store, clock=lambda: FETCHED_AT, client=client)
-    spotify_api = FakeSpotify()
-
-    with (
-        responses.RequestsMock(assert_all_requests_are_fired=False) as covers,
-        patch("broker.clients.spotify.requests.get", side_effect=spotify_api.get),
-        patch("broker.clients.spotify.requests.post", return_value=_renewed()) as renew,
-        patch("broker.clients.apple_music_api.recently_played", return_value=APPLE_SONGS) as played,
-    ):
-        for cover in COVERS.values():
-            covers.add(responses.GET, cover["url"], body=ART, content_type="image/jpeg")
-        assert provider.run_cycle() == 2
-
-    assert _stored(store, player_key(device_id)) == PLAYER
-    assert _stored(store, top_key(device_id)) == TOP
-    # The broker refreshed the token about to expire, and the provider called Spotify with the new one.
-    renew.assert_called_once()
-    assert set(spotify_api.tokens) == {"renewed"}
-    user_token, developer_token = played.call_args.args
-    assert user_token == "user-token"
-    assert developer_token.count(".") == 2
-    assert _plays(app, device_id) == ["2", "1"]

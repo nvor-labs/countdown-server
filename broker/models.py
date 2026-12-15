@@ -358,7 +358,7 @@ class DeviceConfig(Model):
     spotify_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("0"))
     # Apple Music in the Spotify area, beside Spotify or instead of it (see clients/apple_music.py).
     apple_music_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("0"))
-    # The developer panel: GitHub pull requests and builds, and AI plans (see broker/providers/developer.py).
+    # The developer panel: GitHub pull requests and builds, and AI plans (countdown's developer provider).
     developer_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("0"))
     # The parcel notices, shown while the owner's account has a Parcel API key (ParcelKey).
     parcels_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("0"))

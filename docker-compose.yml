@@ -23,15 +23,15 @@ x-request-logging: &request-logging
 x-redis-url: &redis-url
   REDIS_URL: redis://redis:6379/0
 
-# Where the providers call the broker's internal API (/internal/providers/*, broker/routes/internal), with the token
-# internal.env gives both sides: the broker by its container name on the default network, which every provider is on.
+# Where the bikes map provider calls the broker's internal API (/internal/providers/*, broker/routes/internal), with the
+# token internal.env gives both sides: the broker by its container name on the default network, which both are on.
 # Caddy never sends /internal/* to the broker (its labels below). Countdown's providers, on the host's network, call it
 # on the broker's internal port instead, published on the host's loopback (the broker's `ports` below).
 x-broker-internal-url: &broker-internal-url
   BROKER_INTERNAL_URL: http://countdown-server:5000
 
-# What the providers wait for: the broker answering (its healthcheck: the database migrated), whose internal API their
-# first cycle asks, and Redis, which it writes.
+# What the bikes map provider waits for: the broker answering (its healthcheck: the database migrated), whose internal
+# API its first cycle asks, and Redis, which it writes.
 x-after-the-broker: &after-the-broker
   countdown-server:
     condition: service_healthy
@@ -75,7 +75,7 @@ services:
     # answers 404 for anything else, so the login's headers count for nothing there. It is published on the host's
     # loopback, never a public address, for countdown's providers, which run on the host's network
     # (BROKER_INTERNAL_URL=http://127.0.0.1:5001) and can't reach the broker by name.
-    networks: [default, edge, countdown_internal]
+    networks: [default, edge]
     command: ["gunicorn", "--bind", "0.0.0.0:5000", "--bind", "0.0.0.0:5001", "wsgi:app"]
     ports:
       - "127.0.0.1:5001:5001"
@@ -173,11 +173,11 @@ services:
       caddy_0.handle_2.header_0: '@wizard_assets Cache-Control "max-age=31536000, immutable"'
       caddy_0.handle_2.header_1: "@wizard_pages Cache-Control no-cache"
       caddy_0.handle_2.file_server.hide: ".*"
-      # The broker's internal API (broker/routes/internal), which only its providers call, over the compose network:
-      # not served here, before the login. Its own handle with a matcher, so Caddy tries it before the catch-all below,
-      # which has none. (A handle's suffix must be a number: caddy-docker-proxy reads `handle_internal` as a directive
-      # of that name.) The screens' API never sends /internal/* to the broker either: API_HOST answers 404 and
-      # LEGACY_HOST redirects here.
+      # The broker's internal API (broker/routes/internal), which only the providers call (the bikes map provider over
+      # the compose network, countdown's on the loopback port): not served here, before the login. Its own handle with
+      # a matcher, so Caddy tries it before the catch-all below, which has none. (A handle's suffix must be a number:
+      # caddy-docker-proxy reads `handle_internal` as a directive of that name.) The screens' API never sends
+      # /internal/* to the broker either: API_HOST answers 404 and LEGACY_HOST redirects here.
       caddy_0.@internal.path: /internal /internal/*
       caddy_0.handle_3: "@internal"
       caddy_0.handle_3.respond: "404"
@@ -218,80 +218,15 @@ services:
       tinyauth.apps.countdown.oauth.groups: countdown
       tinyauth.apps.countdown.oauth.whitelist: /.*/
 
-  # The providers below run the broker's image with another command, and nothing of the broker's but its internal API:
-  # no database (it is the broker's alone, so SQLite can run in WAL mode), no broker.env (the credentials and the key
-  # that decrypts them) and no settings.env. What they read and write of the database, they ask the broker for over
-  # /internal/providers/* (broker/routes/internal) with the token internal.env gives both sides. So each starts once the
-  # broker answers (its healthcheck) and Redis does: its first cycle needs both.
-
-  # The music provider (broker/providers/music.py): what each screen's Spotify and Apple Music are playing, into
-  # Redis. The broker refreshes the Spotify tokens and signs Apple Music's developer token, and hands it access tokens.
-  spotify-provider:
-    <<: *release-image
-    image: ghcr.io/nvorkinn/countdown-server:${COUNTDOWN_SERVER_VERSION:-latest}
-    container_name: spotify-provider
-    logging: *logging
-    command: ["python", "-m", "broker.providers.music"]
-    env_file:
-      - redis.env
-      - internal.env
-    environment:
-      <<: [*redis-url, *broker-internal-url]
-    depends_on: *after-the-broker
-    stop_grace_period: 30s
-
-  # The NRK provider (broker/providers/nrk.py): each touchscreen's NRK podcasts, with its owner's favourites and
-  # listening progress, into Redis every quarter of an hour. The broker renews the NRK sessions and hands it access
-  # tokens; the cookies never leave the broker.
-  nrk-provider:
-    <<: *release-image
-    image: ghcr.io/nvorkinn/countdown-server:${COUNTDOWN_SERVER_VERSION:-latest}
-    container_name: nrk-provider
-    logging: *logging
-    command: ["python", "-m", "broker.providers.nrk"]
-    env_file:
-      - redis.env
-      - internal.env
-    environment:
-      <<: [*redis-url, *broker-internal-url]
-    depends_on: *after-the-broker
-    stop_grace_period: 30s
-
-  # The developer provider (broker/providers/developer.py): each screen's developer panel (GitHub and AI plans) into
-  # Redis, and a pace hint while a release runs. The broker hands it the screens and their decrypted GitHub tokens.
-  developer-provider:
-    <<: *release-image
-    image: ghcr.io/nvorkinn/countdown-server:${COUNTDOWN_SERVER_VERSION:-latest}
-    container_name: developer-provider
-    logging: *logging
-    command: ["python", "-m", "broker.providers.developer"]
-    env_file:
-      - redis.env
-      - internal.env
-    environment:
-      <<: [*redis-url, *broker-internal-url]
-    depends_on: *after-the-broker
-    stop_grace_period: 30s
-
-  # The parcel provider (broker/providers/parcel.py): each screen's active Parcel deliveries into Redis, every 20 minutes
-  # by day. The broker hands it the screens and their decrypted Parcel API keys.
-  parcel-provider:
-    <<: *release-image
-    image: ghcr.io/nvorkinn/countdown-server:${COUNTDOWN_SERVER_VERSION:-latest}
-    container_name: parcel-provider
-    logging: *logging
-    command: ["python", "-m", "broker.providers.parcel"]
-    env_file:
-      - redis.env
-      - internal.env
-    environment:
-      <<: [*redis-url, *broker-internal-url]
-    depends_on: *after-the-broker
-    stop_grace_period: 30s
-
   # The bikes map provider (broker/providers/bikes_map.py): the Bikes tab's map round each touchscreen's bike-share
   # position, cut with the pmtiles CLI from Protomaps' daily planet build when the position is new and again monthly,
-  # into the volume the broker serves getBikesMap from. The broker hands it the positions.
+  # into the volume the broker serves getBikesMap from. The broker hands it the positions. It runs the broker's image
+  # with another command, and nothing of the broker's but its internal API: no database (it is the broker's alone, so
+  # SQLite can run in WAL mode), no broker.env (the credentials and the key that decrypts them) and no settings.env.
+  # What it reads of the database, it asks the broker for over /internal/providers/* (broker/routes/internal) with the
+  # token internal.env gives both sides. So it starts once the broker answers (its healthcheck) and Redis does: its
+  # first cycle needs both. The other providers (music, NRK, developer, parcel and glow) are countdown's, which calls
+  # the same internal API on the broker's loopback port (Wave 4 of docs/internal-token-api-plan.md).
   bikes-map-provider:
     <<: *release-image
     image: ghcr.io/nvorkinn/countdown-server:${COUNTDOWN_SERVER_VERSION:-latest}
@@ -309,32 +244,16 @@ services:
     # A cut takes seconds: let the one under way finish.
     stop_grace_period: 30s
 
-  # The glow provider (broker/providers/glow.py): each screen's Glowmarkt readings into Redis. The broker hands it the
-  # screens and their decrypted Glowmarkt logins.
-  glow-provider:
-    <<: *release-image
-    image: ghcr.io/nvorkinn/countdown-server:${COUNTDOWN_SERVER_VERSION:-latest}
-    container_name: glow-provider
-    logging: *logging
-    command: ["python", "-m", "broker.providers.glow"]
-    env_file:
-      - redis.env
-      - internal.env
-    environment:
-      <<: [*redis-url, *broker-internal-url]
-    depends_on: *after-the-broker
-
   # The store shared with countdown (every key is in countdown-api). A cache only: everything in it is refetched
   # within minutes or rebuilt from the broker's database, so it keeps nothing on disk. Upstream's image, pinned
-  # here. The broker and its providers reach it as `redis` on the default network; countdown (not in this project)
-  # reaches it on the host's loopback, 127.0.0.1:6379, which is published for it. The password is the only guard
-  # inside the network, and nothing is published beyond loopback.
+  # here. The broker and the bikes map provider reach it as `redis` on the default network; countdown (not in this
+  # project) reaches it on the host's loopback, 127.0.0.1:6379, which is published for it. The password is the only
+  # guard inside the network, and nothing is published beyond loopback.
   redis:
     image: docker.io/library/redis:8.12-alpine
     container_name: redis
     logging: *logging
     restart: unless-stopped
-    networks: [default, countdown_internal]
     ports:
       - "127.0.0.1:6379:6379"
     # Not root. The image's entrypoint only drops to this user when the command is redis-server itself.
@@ -670,13 +589,6 @@ networks:
   # Caddy and Tinyauth to the socket proxy and nothing else, with no way out.
   socket:
     internal: true
-  # The broker and Redis, on a network with a fixed name (not prefixed with this project's) that the plan meant
-  # countdown's providers (another Compose project) to join as an external network. They run on the host's network,
-  # so they can't: they reach Redis and the broker's internal port on the host's loopback instead (both published
-  # above). Nothing uses it yet (docs/internal-token-api-plan.md, Wave 4). The broker's own providers reach both on
-  # the default network.
-  countdown_internal:
-    name: countdown_internal
 
 volumes:
   # The SQLite database (and its pre-migration copies), which only the broker mounts. A named volume, so no deploy needs

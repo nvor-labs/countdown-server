@@ -75,8 +75,9 @@ def load(app: Flask) -> None:
     app.config["CREDENTIAL_ENCRYPTION_KEY"] = os.environ["CREDENTIAL_ENCRYPTION_KEY"]
     # Unset (the default) turns GET /api/status/devices off.
     app.config["STATUS_TOKEN"] = os.environ.get("STATUS_TOKEN", "")
-    # The token the broker's own providers call its internal API with (/internal/providers/*, internal_auth.py), shared
-    # with them in internal.env. Unset (the default), that API answers 503 to everyone.
+    # The token the providers (the bikes map provider here, and countdown's) call its internal API with
+    # (/internal/providers/*, internal_auth.py), shared with them in internal.env. Unset (the default), that API
+    # answers 503 to everyone.
     app.config["INTERNAL_API_TOKEN"] = os.environ.get("INTERNAL_API_TOKEN", "")
 
     # Tailscale (clients/tailscale.py): a paired touchscreen is handed an auth key to join the admin's tailnet with, so
