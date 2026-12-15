@@ -450,7 +450,7 @@ services:
   # within minutes. It is on the edge network for Caddy, and anything else there reaches its port without the login, like
   # every service here. It keeps nothing: its settings and the copy of its tutorials it makes at start are in a tmpfs.
   redis-viewer:
-    image: docker.io/redis/redisinsight:3.10.2
+    image: docker.io/redis/redisinsight:3.12.0
     container_name: redis-viewer
     profiles: [redis-viewer]
     logging: *logging
@@ -599,7 +599,7 @@ services:
   # volume (SQLite database, keys, uploads) holds every user and passkey: deploy-context.sh backs it up before each
   # deploy; copy those off the host.
   countdown-pocket-id:
-    image: ghcr.io/pocket-id/pocket-id:v3.0.0
+    image: ghcr.io/pocket-id/pocket-id:v3.1.0
     container_name: countdown-pocket-id
     logging: *logging
     restart: unless-stopped

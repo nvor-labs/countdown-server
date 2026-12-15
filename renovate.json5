@@ -12,7 +12,7 @@
   //
   // This file adds only what is this repository's own: cloning the submodule, the pre-commit manager and Terraform's
   // version in cloudflare.yml.
-  extends: ["github>nvorkinn/.github#v1.11.0"],
+  extends: ["github>nvorkinn/.github#v1.12.0"],
   // vendor/countdown-api is a path dependency, so `uv lock` (which refreshes uv.lock with each update) fails without it
   // checked out.
   cloneSubmodules: true,

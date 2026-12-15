@@ -135,7 +135,7 @@ jobs:
       # terraform environments, behind their reviewers (cloud-stack's openbao/roles.json).
       - name: Fetch the credentials from OpenBao
         if: steps.oidc.outputs.available == 'true'
-        uses: nvorkinn/.github/actions/openbao-secrets@5bcafd0950195b6efadc44f2aea08e23d27defa6 # v1.11.0
+        uses: nvorkinn/.github/actions/openbao-secrets@e2ae7d9850b92bd10920df06ecf28193deb42d02 # v1.12.0
         with:
           # An absolute path: this workflow's steps run in infra/cloudflare, which the map's path would otherwise be relative to.
           map: ${{ github.workspace }}/infra/cloudflare/secrets-map.json
@@ -235,7 +235,7 @@ jobs:
       # the environment's reviewers have approved, which is what gates a DNS change. No other role of this repository
       # can read the token. Both targets' DNS is the one zone.
       - name: Fetch the credentials from OpenBao
-        uses: nvorkinn/.github/actions/openbao-secrets@5bcafd0950195b6efadc44f2aea08e23d27defa6 # v1.11.0
+        uses: nvorkinn/.github/actions/openbao-secrets@e2ae7d9850b92bd10920df06ecf28193deb42d02 # v1.12.0
         with:
           # An absolute path: this workflow's steps run in infra/cloudflare, which the map's path would otherwise be relative to.
           map: ${{ github.workspace }}/infra/cloudflare/secrets-map.json
