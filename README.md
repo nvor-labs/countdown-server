@@ -5,7 +5,7 @@ The backend for **countdown**, the e-paper screens (an ESP32 driving a Waveshare
 
 - registers screens and pairs each with its owner's login;
 - hosts the settings site at **https://app.countdown.run**, and the screens' API at **https://api.countdown.run**;
-- holds every account a screen's owner links (Spotify, Apple Music, Glowmarkt, GitHub, Parcel, NRK), and hands
+- holds every account a screen's owner links (Spotify, Glowmarkt, GitHub, Parcel, NRK), and hands
   countdown's providers, which use them, only what each fetch needs over its internal API, so no stored credential
   leaves the broker;
 - writes each screen's config and subscriptions to Redis for countdown, and serves each screen the frame the render
@@ -39,7 +39,7 @@ database: it asks the broker over its internal API (`/internal/providers/*`, `br
 positions to cut, and the broker is the only one that opens the SQLite file. It wakes at once when a config is saved
 (`v1:sub:changed`).
 
-The other providers, for energy (Glowmarkt), music (Spotify and Apple Music), the developer panel (GitHub and AI
+The other providers, for energy (Glowmarkt), music (Spotify), the developer panel (GitHub and AI
 plans), parcels and NRK podcasts, are countdown's (`providers/src/countdown_providers/` in
 [nvorkinn/countdown](https://github.com/nvorkinn/countdown)), which moved them from here
 ([Wave 4](docs/internal-token-api-plan.md)). They ask the same internal API, on the broker's loopback port, for the

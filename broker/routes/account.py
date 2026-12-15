@@ -17,7 +17,7 @@ from cryptography.fernet import InvalidToken
 from flask import Blueprint, current_app, redirect, render_template, request, url_for
 
 from broker.auth import current_groups, require_paired_user, signed_in_user
-from broker.clients import apple_music, nrk, spotify
+from broker.clients import nrk, spotify
 from broker.db import db
 from broker.models import GitHubToken, GlowmarktCredentials, ParcelKey, SpotifyToken
 from broker.routes.pages import _write_subscriptions_to_redis
@@ -160,8 +160,6 @@ def _render_account() -> str:
         spotify_relink=spotify_link is not None
         and spotify.lacks_touchscreen_scopes(spotify_link)
         and accounts.has_touchscreen(user_id),
-        apple_music_available=apple_music.configured(),
-        apple_music_linked=apple_music.account_linked(user_id),
         github_linked=db.session.get(GitHubToken, user_id) is not None,
         parcel_linked=parcel_key.has_key(db, user_id),
         parcel_status=_parcel_status(user_id),

@@ -261,7 +261,6 @@ SETTERS: dict[str, Callable[[DeviceConfig, Any], str | None]] = {
     "weather": _weather,
     "notice_board": _notice_board,
     "spotify": _switch("spotify_enabled"),
-    "apple_music": _switch("apple_music_enabled"),
     "glowmarkt": _switch("energy_enabled"),
     "developer": _switch("developer_enabled"),
     "parcels": _parcels,

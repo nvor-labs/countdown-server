@@ -13,8 +13,6 @@ erDiagram
     devices ||--o| renderer_assignments : "slug"
     devices ||--o{ device_users : "owner and members"
     devices }o..o| spotify_tokens : "owner's Spotify"
-    devices }o..o| apple_music_tokens : "owner's Apple Music"
-    devices }o..o{ apple_music_plays : "owner's play log"
     devices }o..o| glowmarkt_credentials : "owner's energy"
     devices }o..o| github_tokens : "owner's developer panel"
     devices }o..o| parcel_keys : "owner's parcel notices"
@@ -60,7 +58,6 @@ erDiagram
         string layout "null for the screen's default, or a store contract layout"
         string postcode "UK or Norwegian, or a US ZIP code"
         bool spotify_enabled
-        bool apple_music_enabled
         bool developer_enabled
         bool parcels_enabled
         bool energy_enabled
@@ -93,19 +90,6 @@ erDiagram
         string refresh_token
         string access_token
         float expires_at
-    }
-    apple_music_tokens {
-        string user_id PK "the owner"
-        string token_encrypted
-        json seen_ids
-    }
-    apple_music_plays {
-        int id PK
-        string user_id "the owner"
-        datetime played_at
-        string song_id
-        string artist
-        json track
     }
     glowmarkt_credentials {
         string user_id PK "the owner"
@@ -184,8 +168,6 @@ erDiagram
 | `pending_pairings` | sign-up holding a device | A sign-up that entered a device's code (or came with its pairing token) but hasn't signed in yet: the device becomes theirs when they do (`services/pairing.claim_pending`). One a user; expired ones are swept when the next is made. |
 | `renderer_assignments` | paired screen | The screen's slug (its device id), which names it in `v1:render:screens` and in metrics. It never changes. |
 | `spotify_tokens` | linked Spotify account | Plaintext, with the scopes Spotify granted (`scope`, null for a link made before touchscreens). Refreshed by the music provider and the touchscreen token route. |
-| `apple_music_tokens` | linked Apple Music account | The token is encrypted. `seen_ids` is how far the play log has got. |
-| `apple_music_plays` | play seen | Apple Music has no top lists, so the music provider logs plays and counts them. |
 | `glowmarkt_credentials` | linked Glowmarkt account | The password is encrypted. |
 | `github_tokens` | developer panel token | Encrypted. |
 | `parcel_keys` | parcel notices Parcel API key | Encrypted. |

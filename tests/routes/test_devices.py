@@ -143,7 +143,6 @@ def test_the_config_returns_defaults(app, register_device):
         "glowmarkt": {"enabled": False},
         "developer": {"enabled": False},
         "parcels": {"enabled": False, "days_ahead": None, "kept_hours": 4},
-        "apple_music": {"enabled": False},
         "pairing_code": None,
     }
 

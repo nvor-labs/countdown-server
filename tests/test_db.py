@@ -1023,3 +1023,70 @@ def test_0057_keeps_each_pending_pairing_and_has_the_database_delete_them_with_t
 
     assert upgraded == ([hold], "CASCADE")
     assert downgraded == ([hold], "NO ACTION")
+
+
+# --- 0058: Apple Music goes ---------------------------------------------------------------------------------------
+
+APPLE_MUSIC_TABLES = ("apple_music_plays", "apple_music_tokens")
+
+
+def _apple_music_schema(conn):
+    """Return Apple Music's tables (their columns and indexes, as SQLite has them) and device_config's switch.
+
+    By column rather than by CREATE TABLE statement: a table rebuilt by a batch has its name quoted and a default
+    such as '' written ('').
+    """
+    schema = {}
+    for table in APPLE_MUSIC_TABLES:
+        columns = conn.exec_driver_sql("SELECT * FROM pragma_table_info(?)", (table,)).all()
+        indexes = conn.exec_driver_sql('SELECT name, "unique" FROM pragma_index_list(?)', (table,)).all()
+        if columns:
+            schema[table] = (
+                [(name, kind, null, (default or "").strip("()"), pk) for _, name, kind, null, default, pk in columns],
+                sorted(
+                    (name, unique, conn.exec_driver_sql("SELECT name FROM pragma_index_info(?)", (name,)).all())
+                    for name, unique in indexes
+                ),
+            )
+    switch = conn.exec_driver_sql(
+        'SELECT type, "notnull", dflt_value FROM pragma_table_info(?) WHERE name = ?',
+        ("device_config", "apple_music_enabled"),
+    ).all()
+    return schema, [tuple(row) for row in switch]
+
+
+def test_0058_drops_apple_music_and_its_downgrade_brings_it_back_as_0057_had_it(app):
+    with app.app_context():
+        downgrade(revision="base")
+        upgrade(revision="0057")
+        with db.engine.begin() as conn:
+            before = _apple_music_schema(conn)
+        upgrade()
+        with db.engine.begin() as conn:
+            after = _apple_music_schema(conn)
+        downgrade(revision="0057")
+        with db.engine.begin() as conn:
+            downgraded = _apple_music_schema(conn)
+        upgrade()
+
+    assert after == ({}, [])
+    assert downgraded == before
+    assert before[1] == [("BOOLEAN", 1, "0")]
+    assert [index for index, _, _ in before[0]["apple_music_plays"][1]] == [
+        "ix_apple_music_plays_played_at",
+        "ix_apple_music_plays_user_id",
+    ]
+
+
+def test_0058_keeps_each_screens_config(app, register_device):
+    device_id, _ = register_device()
+    with app.app_context():
+        downgrade(revision="0057")
+        with db.engine.begin() as conn:
+            conn.exec_driver_sql(
+                "UPDATE device_config SET apple_music_enabled = 1, spotify_enabled = 1 WHERE device_id = ?",
+                (device_id,),
+            )
+        upgrade()
+        config = db.session.get_one(DeviceConfig, device_id)
+        assert config.spotify_enabled

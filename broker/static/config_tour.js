@@ -77,8 +77,8 @@
             section: "music",
             title: "Music",
             text:
-                "With Spotify connected the screen shows what's playing and what's next. Apple Music shows what " +
-                "you played last. Between songs, your top tracks and artists.",
+                "With Spotify connected the screen shows what's playing and what's next. Between songs, your top " +
+                "tracks and artists.",
             regions: ["music"],
         },
         {

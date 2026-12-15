@@ -66,7 +66,7 @@ class Device(Model):
     # A touchscreen's setup, once it has reported on it: the step it and its owner's phone both show
     # (services/touchscreen_setup.py).
     setup: Mapped[TouchscreenSetup | None] = relationship(back_populates="device", cascade="all, delete-orphan")
-    # The services a screen shows (Spotify, Apple Music, GitHub, Parcel, Glowmarkt) are linked to its owner's account,
+    # The services a screen shows (Spotify, GitHub, Parcel, Glowmarkt) are linked to its owner's account,
     # not to the screen: see SpotifyToken and the rest, keyed by user_id.
     assignment: Mapped[RendererAssignment | None] = relationship(back_populates="device", cascade="all, delete-orphan")
     # Who the device is linked to, each with a role (DeviceUser): its one owner, and later its members.
@@ -356,8 +356,6 @@ class DeviceConfig(Model):
     # Whether the screen shows each service; the service itself is linked to the owner's account (SpotifyToken etc.),
     # so one link serves all their screens and each screen picks which it shows.
     spotify_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("0"))
-    # Apple Music in the Spotify area, beside Spotify or instead of it (see clients/apple_music.py).
-    apple_music_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("0"))
     # The developer panel: GitHub pull requests and builds, and AI plans (countdown's developer provider).
     developer_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("0"))
     # The parcel notices, shown while the owner's account has a Parcel API key (ParcelKey).
@@ -688,46 +686,6 @@ class TouchscreenSetup(Model):
     finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
 
     device: Mapped[Device] = relationship(back_populates="setup")
-
-
-class AppleMusicToken(Model):
-    """The Apple Music account linked to a user's account: its Music User Token, encrypted at rest.
-
-    MusicKit JS gets the token on the config page when the listener signs in to Apple; it lasts about six months and
-    can't be refreshed, so it is cleared when Apple refuses it and the page asks them to connect again. The row stays,
-    with how far the play log got (see clients/apple_music.record_plays).
-    """
-
-    __tablename__ = "apple_music_tokens"
-
-    user_id: Mapped[str] = mapped_column(String, primary_key=True)
-    token_encrypted: Mapped[str | None] = mapped_column(String)
-    # The recently played songs' ids, newest first, as last read: new plays are the ones ahead of them.
-    seen_ids: Mapped[list[str]] = mapped_column(JSON, default=list, server_default=text("'[]'"))
-
-    @property
-    def token(self) -> str | None:
-        """The token, decrypted; None once Apple has refused it."""
-        return decrypt(self.token_encrypted) if self.token_encrypted else None
-
-    @token.setter
-    def token(self, plaintext: str | None) -> None:
-        self.token_encrypted = encrypt(plaintext) if plaintext else None
-
-
-class AppleMusicPlay(Model):
-    """One play of a song seen in a user's Apple Music history, which the top lists are counted from."""
-
-    __tablename__ = "apple_music_plays"
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    user_id: Mapped[str] = mapped_column(String, index=True)
-    # When the broker first saw it, which is within a poll of when it was played.
-    played_at: Mapped[datetime] = mapped_column(UTCDateTime, index=True)
-    song_id: Mapped[str] = mapped_column(String)
-    artist: Mapped[str] = mapped_column(String, default="", server_default=text("''"))
-    # The song as the screen reads a track (see clients/apple_music_api.as_track).
-    track: Mapped[dict] = mapped_column(JSON)
 
 
 class RendererAssignment(Model):
