@@ -3,12 +3,14 @@ import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from threading import Event, Lock
+from typing import TYPE_CHECKING, cast
 
 import pytest
 from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
 from alembic.script import ScriptDirectory
+from flask import Flask
 from flask_migrate import downgrade, upgrade
 from sqlalchemy import inspect, select, text
 
@@ -18,6 +20,9 @@ from broker.auth import hash_secret
 from broker.db import db
 from broker.models import Device, DeviceConfig, PairingCode, SpotifyToken
 from tests.conftest import account_of
+
+if TYPE_CHECKING:
+    from sqlalchemy.pool import ConnectionPoolEntry
 
 
 def _current_revision(app):
@@ -346,6 +351,36 @@ def test_foreign_keys_are_enforced_after_migrating(app):
         )
         with pytest.raises(Exception, match="FOREIGN KEY"):
             db.session.commit()
+
+
+def _pragmas(app):
+    with app.app_context(), db.engine.connect() as conn:
+        return {name: conn.exec_driver_sql(f"PRAGMA {name}").scalar() for name in ("foreign_keys", "busy_timeout")}
+
+
+def test_every_connection_enforces_foreign_keys_and_waits_for_a_lock(app):
+    """The broker's connections and the providers' read-only ones alike.
+
+    They share the file, so one that finds it locked waits up to 5s for the lock rather than failing at once.
+    """
+    provider_app = Flask(__name__)
+    db_module.init_read_only_app(provider_app)
+    try:
+        assert _pragmas(app) == {"foreign_keys": 1, "busy_timeout": 5000}
+        assert _pragmas(provider_app) == {"foreign_keys": 1, "busy_timeout": 5000}
+    finally:
+        with provider_app.app_context():
+            db.engine.dispose()
+
+
+def test_the_busy_timeout_is_set_whatever_the_drivers_default(tmp_path):
+    """Python's sqlite3 waits 5s by default (its timeout argument); the hook doesn't rely on that."""
+    conn = sqlite3.connect(tmp_path / "x.db", timeout=0)
+    try:
+        db_module._configure_sqlite(conn, cast("ConnectionPoolEntry", None))
+        assert conn.execute("PRAGMA busy_timeout").fetchone() == (5000,)
+    finally:
+        conn.close()
 
 
 def test_the_database_stays_in_rollback_journal_mode(app):
