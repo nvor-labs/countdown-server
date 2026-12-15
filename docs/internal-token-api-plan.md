@@ -214,6 +214,12 @@ Deploy Wave 3 to **dev**, then verify:
 
 ### Wave 4 (Follow-Up) — Move the 6 Providers into `countdown`
 
+> **In progress.** Networking ruling (2026-12-15), in the PR "Serve the internal API on a loopback-only port for countdown's providers" (`feature/internal-api-loopback-listener`):
+> - **Why the plan's network doesn't work:** countdown's containers run with `network_mode: host`, which is how they reach Redis at `127.0.0.1:6379`. A container on the host's network can't join a Docker network, so `external: countdown_internal` (Worker A below) can't work, and the broker's name, `countdown-server`, doesn't resolve from those containers.
+> - **What replaces it:** gunicorn binds a second port, `0.0.0.0:5001`, beside `5000`, and compose publishes it as `127.0.0.1:5001:5001`, on the host's loopback only. Countdown's providers set `BROKER_INTERNAL_URL=http://127.0.0.1:5001`, with the same `INTERNAL_API_TOKEN`.
+> - **What the port serves:** only `/internal/*`. A request there bypasses Caddy, which strips and sets the login's `Remote-*` headers, so the broker answers 404 for any other path (`OnlyInternalOnItsPort`, `broker/internal_auth.py`, outermost in the WSGI stack). It reads the port from gunicorn's `SERVER_PORT`, which is the accepting socket's port; the `Host` header can't change it, and `ProxyFix` trusts no `X-Forwarded-Port`.
+> - **What stays:** port `5000` isn't published and still serves `/internal` for the broker's own providers (bikes map stays in countdown-server). The healthcheck stays on `5000`. The `countdown_internal` network is left in place, unused, for a later cleanup.
+
 1. **1 Claude worker in `countdown-api`:** Promote `/internal/providers/*` schemas into `store.yaml` + add an `owner_repo` field to every Redis data key so CI enforces single-writer ownership across both repos.
 2. **Up to 3 concurrent Claude workers in `countdown`:**
    - **Worker A:** Port `developer` + `parcel` onto `ProviderRunner` (joining `external: countdown_internal` network).

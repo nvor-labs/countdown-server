@@ -66,11 +66,22 @@ flowchart TB
 ```
 
 Services reach each other by name on the compose network (`redis`, `countdown-server`), and Caddy reaches the ones it
-routes to over the Docker network `edge`, which is created here in production and is home-stack's in dev. The broker
-and Redis are also on `countdown_internal`, a network with that fixed name for countdown's providers to join (as an
-external network) once the broker's providers move there (Wave 4 of `docs/internal-token-api-plan.md`). Redis is also published on the
-host's `127.0.0.1:6379`, for countdown; so are VictoriaLogs and VictoriaMetrics (9428, 8428), for Fluent Bit on the
-host's network. Nothing is published on a public address except Caddy's 80 and 443.
+routes to over the Docker network `edge`, which is created here in production and is home-stack's in dev. Countdown's
+containers run on the host's network (`network_mode: host`), so they can't use these names. They use the host's
+loopback instead:
+- Redis is published on `127.0.0.1:6379`.
+- The broker's internal port is published on `127.0.0.1:5001`. This is gunicorn's second listener, beside 5000, and it
+  serves the internal API (`/internal/*`) and nothing else. Countdown's providers call it at
+  `BROKER_INTERNAL_URL=http://127.0.0.1:5001`, with the same `INTERNAL_API_TOKEN`.
+
+A request on that port bypasses Caddy, which is what strips and sets the login's `Remote-*` headers. So the broker
+answers 404 there for any path outside `/internal` (`OnlyInternalOnItsPort`, `broker/internal_auth.py`), and a process
+on the host can't pass for a signed-in user. It tells the ports apart by the socket's port (gunicorn's `SERVER_PORT`),
+never the `Host` header. Port 5000 is not published, and still serves `/internal` too, for the broker's own providers
+on the compose network. VictoriaLogs and VictoriaMetrics are published on loopback as well (9428, 8428), for Fluent Bit
+on the host's network. Nothing is published on a public address except Caddy's 80 and 443. The broker and Redis are
+also on `countdown_internal`, a network with that fixed name that the plan meant countdown's providers to join. With
+host networking they can't, so nothing uses it yet (`docs/internal-token-api-plan.md`, Wave 4).
 
 Caddy routes by name first. `api.<domain>` (`API_HOST`) is the screens' API: the screen's paths (`/api/frame`,
 `/api/devices/*`) and the status endpoint (`/api/status/*`) go straight to the broker, which checks the bearer secret

@@ -110,6 +110,7 @@ COPY --from=pmtiles /pmtiles/pmtiles /usr/local/bin/pmtiles
 COPY broker/ broker/
 COPY wsgi.py gunicorn.conf.py ./
 
-EXPOSE 5000
+# 5000 for everything, 5001 for the internal API only (broker/internal_auth.py), as docker-compose.yml runs it.
+EXPOSE 5000 5001
 
-CMD ["gunicorn", "--bind", "0.0.0.0:5000", "wsgi:app"]
+CMD ["gunicorn", "--bind", "0.0.0.0:5000", "--bind", "0.0.0.0:5001", "wsgi:app"]

@@ -25,7 +25,8 @@ x-redis-url: &redis-url
 
 # Where the providers call the broker's internal API (/internal/providers/*, broker/routes/internal), with the token
 # internal.env gives both sides: the broker by its container name on the default network, which every provider is on.
-# Caddy never sends /internal/* to the broker (its labels below), so nothing outside the compose network reaches it.
+# Caddy never sends /internal/* to the broker (its labels below). Countdown's providers, on the host's network, call it
+# on the broker's internal port instead, published on the host's loopback (the broker's `ports` below).
 x-broker-internal-url: &broker-internal-url
   BROKER_INTERNAL_URL: http://countdown-server:5000
 
@@ -67,11 +68,17 @@ services:
     image: ghcr.io/nvorkinn/countdown-server:${COUNTDOWN_SERVER_VERSION:-latest}
     container_name: countdown-server
     logging: *logging
-    # Gunicorn binds the container's own address: Caddy reaches it over the edge network, and nothing is published.
-    # Anything else on the edge network could reach it too, and it trusts the Remote-* headers Tinyauth's forward
-    # auth sets, so the edge network is for the reverse proxy and trusted services only.
+    # Gunicorn binds the container's own address on two ports. 5000 serves everything: Caddy reaches it over the edge
+    # network, and it isn't published. Anything else on the edge network could reach it too, and it trusts the
+    # Remote-* headers Tinyauth's forward auth sets, so the edge network is for the reverse proxy and trusted services
+    # only. 5001, the internal port (broker/internal_auth.py's INTERNAL_PORT), serves the internal API, /internal/*, and
+    # answers 404 for anything else, so the login's headers count for nothing there. It is published on the host's
+    # loopback, never a public address, for countdown's providers, which run on the host's network
+    # (BROKER_INTERNAL_URL=http://127.0.0.1:5001) and can't reach the broker by name.
     networks: [default, edge, countdown_internal]
-    command: ["gunicorn", "--bind", "0.0.0.0:5000", "wsgi:app"]
+    command: ["gunicorn", "--bind", "0.0.0.0:5000", "--bind", "0.0.0.0:5001", "wsgi:app"]
+    ports:
+      - "127.0.0.1:5001:5001"
     # Above gunicorn's graceful_timeout (gunicorn.conf.py), so a deploy's stop ends with gunicorn exiting, not SIGKILL.
     stop_grace_period: 10s
     volumes:
@@ -663,9 +670,11 @@ networks:
   # Caddy and Tinyauth to the socket proxy and nothing else, with no way out.
   socket:
     internal: true
-  # The broker and Redis, for countdown's providers (another Compose project) to reach both by name: they join it as an
-  # external network, so its name is fixed rather than prefixed with this project's. The broker's own providers reach
-  # them on the default network.
+  # The broker and Redis, on a network with a fixed name (not prefixed with this project's) that the plan meant
+  # countdown's providers (another Compose project) to join as an external network. They run on the host's network,
+  # so they can't: they reach Redis and the broker's internal port on the host's loopback instead (both published
+  # above). Nothing uses it yet (docs/internal-token-api-plan.md, Wave 4). The broker's own providers reach both on
+  # the default network.
   countdown_internal:
     name: countdown_internal
 

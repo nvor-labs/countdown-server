@@ -5,6 +5,8 @@ from pathlib import Path
 
 import yaml
 
+from broker.internal_auth import INTERNAL_PORT
+
 ROOT = Path(__file__).parent.parent
 COMPOSE = yaml.safe_load((ROOT / "docker-compose.yml").read_text())
 # What the deploy writes into each secrets file, per target: the OpenBao values it fetches.
@@ -76,7 +78,7 @@ def test_every_provider_starts_once_the_broker_and_redis_are_healthy():
 
 
 def test_the_broker_and_redis_share_a_network_for_countdowns_providers():
-    """The network countdown's providers will join (an external one to them, by its name) for the broker and Redis.
+    """The network the plan had countdown's providers join, by its name; on the host's network, they use loopback.
 
     Redis stays on the default network too, where the broker's own providers and the Redis viewer reach it.
     """
@@ -184,3 +186,42 @@ def test_every_provider_reaches_the_broker_by_its_name_on_a_shared_network():
         assert service["environment"]["BROKER_INTERNAL_URL"] == "http://countdown-server:5000", name
         assert service["environment"]["REDIS_URL"] == "redis://redis:6379/0", name
         assert _networks(service) & _networks(broker), name
+
+
+def _published_ports(service: dict) -> list[tuple[str, str, str]]:
+    """Return a service's published ports as (host address, host port, container port), the address "" for all."""
+    published = []
+    for mapping in service.get("ports", []):
+        parts = str(mapping).split("/")[0].split(":")
+        address = parts[0] if len(parts) == 3 else ""
+        published.append((address, parts[-2] if len(parts) > 1 else parts[-1], parts[-1]))
+    return published
+
+
+def test_the_broker_listens_on_its_main_port_and_on_the_internal_one():
+    """Gunicorn's second listener, which answers only /internal/* (internal_auth.OnlyInternalOnItsPort)."""
+    command = COMPOSE["services"]["countdown-server"]["command"]
+    binds = [command[i + 1] for i, argument in enumerate(command) if argument == "--bind"]
+    assert binds == ["0.0.0.0:5000", f"0.0.0.0:{INTERNAL_PORT}"]
+
+
+def test_the_broker_publishes_only_its_internal_port_and_only_on_the_hosts_loopback():
+    """For countdown's providers, on the host's network. Port 5000 trusts the login's headers, so it's never published.
+
+    The internal port answers /internal/* only, which takes the token, so a process on the host can't pass for a
+    signed-in user there; on a public address it would be open to anyone who has the token.
+    """
+    assert COMPOSE["services"]["countdown-server"]["ports"] == [f"127.0.0.1:{INTERNAL_PORT}:{INTERNAL_PORT}"]
+
+
+def test_no_other_service_publishes_the_brokers_ports():
+    brokers_ports = {"5000", INTERNAL_PORT}
+    for name, service in COMPOSE["services"].items():
+        if name == "countdown-server":
+            continue
+        for _, host_port, container_port in _published_ports(service):
+            assert not {host_port, container_port} & brokers_ports, name
+
+
+def test_the_brokers_healthcheck_asks_its_main_port():
+    assert "http://127.0.0.1:5000/" in COMPOSE["services"]["countdown-server"]["healthcheck"]["test"][-1]
