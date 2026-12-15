@@ -2,12 +2,17 @@
 
     python -m broker.providers.music
 
-It runs in the broker's full app (create_app), as it writes to the database: refreshed Spotify tokens, and Apple
-Music's new plays, which the top lists are counted from (apple_music.record_plays) and nothing else logs. The playing
-tracks' covers are stored too (broker/album_art.py). The keys are the countdown-api store contract's.
+It never opens the database: it asks the broker's internal API (broker/routes/internal/music.py, through
+self.client) for the screens to fetch, a Spotify access token for each (the broker refreshes it; the refresh token
+never leaves the broker), and the Apple Music tokens (the broker signs the developer token; the MusicKit key never
+leaves it either). It calls Spotify and Apple Music with them itself. Apple Music's recently played list goes back to
+the broker, which logs the new plays the top lists are counted from (apple_music.record_plays) and answers those
+lists. The playing tracks' covers are stored too (broker/album_art.py). The keys are the countdown-api store
+contract's.
 
 It runs on providers/loop.py's loop, every INTERVAL_S. A device whose fetch fails is logged and skipped; its keys expire
-if it keeps failing.
+if it keeps failing. So is one the internal API can't answer for, and a cycle it can't list the screens for: what's
+published stays until it lapses.
 
 While a device's Spotify is playing, its screen shows a progress bar, which needs the position every few seconds. So
 the loop then runs every BURST_INTERVAL_S, and a device that's playing is, in the cycles between its minutes:
@@ -22,24 +27,23 @@ A new track in between makes that cycle a full one, so the queue never shows the
 deleted and the minute's tick draws the screen.
 """
 
+import functools
 import json
 import time
+import urllib.parse
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from http import HTTPStatus
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import requests
 from countdown_api import keys as store_keys
 from redis.exceptions import RedisError
-from sqlalchemy import or_, select
 
-from broker import create_app
 from broker.album_art import AlbumArt, art_urls
-from broker.clients import spotify
-from broker.db import db
-from broker.models import Device, DeviceConfig, SpotifyToken
+from broker.clients import apple_music, spotify
 from broker.providers import loop
+from broker.providers.internal_client import InternalApiError
 from broker.providers.loop import ProviderLoop
 from broker.services import music, render_jobs
 
@@ -48,6 +52,8 @@ if TYPE_CHECKING:
 
     import redis
     from flask import Flask
+
+    from broker.providers.internal_client import InternalClient
 
 # What's playing: fetched every minute, as often as the screens are rendered. The queue, Apple Music and the top lists
 # are fetched this often at most, however often the loop runs.
@@ -95,6 +101,15 @@ def top_key(device_id: str) -> str:
     return store_keys.spotify_top(device_id)
 
 
+# The broker's internal API for this provider (broker/routes/internal/music.py).
+API_PATH = "/internal/providers/music"
+# What the broker answers for a screen whose owner hasn't linked the service (or, for Apple Music, when it has no
+# MusicKit key): fetched as "nothing playing". Any other failure skips the screen.
+NOT_LINKED = frozenset({"not_linked", "not_configured"})
+# The broker's answer when Spotify wouldn't refresh the token (a revoked link): Spotify's failure, not the broker's.
+SPOTIFY_UNAVAILABLE = "spotify_unavailable"
+
+
 @dataclass(frozen=True)
 class Wanted:
     """A device whose music area is on, and which of its services can be fetched."""
@@ -103,46 +118,112 @@ class Wanted:
     services: tuple[str, ...]
 
 
-def wanted_devices() -> list[Wanted]:
-    """Return the devices to fetch: Spotify switched on and linked, or Apple Music switched on.
+def device_path(device_id: str, route: str) -> str:
+    """Return the internal API's path of one of a device's routes."""
+    return f"{API_PATH}/devices/{urllib.parse.quote(device_id, safe='')}/{route}"
+
+
+def not_linked(error: InternalApiError) -> bool:
+    """Return whether the broker answered that the service isn't linked, not that there's no such route (an old one)."""
+    return error.status == HTTPStatus.NOT_FOUND and error.error in NOT_LINKED
+
+
+def wanted_devices(client: InternalClient) -> list[Wanted]:
+    """Return the devices to fetch, as the broker lists them: Spotify switched on and linked, or Apple Music on.
 
     Spotify switched on but not linked to the device's owner's account has nothing to fetch. Apple Music switched on
-    but not connected is still fetched, as "nothing playing".
+    but not connected is still fetched, as "nothing playing". Raises InternalApiError if the broker can't say.
     """
-    rows = db.session.execute(
-        select(
-            DeviceConfig.device_id,
-            DeviceConfig.spotify_enabled,
-            DeviceConfig.apple_music_enabled,
-            SpotifyToken.user_id.is_not(None),
-        )
-        .join(Device, Device.device_id == DeviceConfig.device_id)
-        .outerjoin(SpotifyToken, SpotifyToken.user_id == Device.owner)
-        .where(or_(DeviceConfig.spotify_enabled, DeviceConfig.apple_music_enabled))
-        .order_by(DeviceConfig.device_id)
-    ).all()
+    targets = client.get_json(f"{API_PATH}/targets").get("targets")
+    if not isinstance(targets, list):
+        msg = "Internal API: GET answered no targets"
+        raise InternalApiError(msg)
     wanted = []
-    for device_id, spotify_enabled, apple_music_enabled, linked in rows:
-        services = ((SPOTIFY,) if spotify_enabled and linked else ()) + ((APPLE_MUSIC,) if apple_music_enabled else ())
-        if services:
-            wanted.append(Wanted(device_id, services))
+    for target in targets:
+        device_id = target.get("device_id") if isinstance(target, dict) else None
+        services = target.get("services") if isinstance(target, dict) else None
+        if not isinstance(device_id, str) or not isinstance(services, list):
+            msg = "Internal API: GET answered a target without a device id or services"
+            raise InternalApiError(msg)
+        if known := tuple(service for service in services if service in (SPOTIFY, APPLE_MUSIC)):
+            wanted.append(Wanted(device_id, known))
     return wanted
 
 
-def spotify_queue(device_id: str) -> dict[str, object]:
+class SpotifyRefreshError(Exception):
+    """Spotify wouldn't refresh the device's token (the broker's 502): a revoked link, say. Tried again next cycle."""
+
+
+class SpotifyAccess:
+    """A device's Spotify access token for one cycle: asked of the broker once, and again only if Spotify refuses it."""
+
+    def __init__(self, client: InternalClient, device_id: str) -> None:
+        """Ask for nothing yet: the first call() does, so a device rate-limited (429) asks for no token."""
+        self._client = client
+        self._path = device_path(device_id, "spotify-token")
+        self._token: str | None = None
+        self._asked = False
+        self._refreshed = False
+
+    def call[T](self, request: Callable[[str], T]) -> T | None:
+        """Return what `request` gets with the token; None when the device's owner hasn't linked Spotify.
+
+        On a 401 from Spotify the broker is asked to refresh the token, once a cycle, and the call is made again with
+        the new one. Raises requests.HTTPError for Spotify's other refusals, SpotifyRefreshError if Spotify won't
+        refresh the token, and InternalApiError if the broker can't answer.
+        """
+        if not self._asked:
+            self._token = self._ask(force_refresh=False)
+            self._asked = True
+        if self._token is None:
+            return None
+        try:
+            return request(self._token)
+        except requests.HTTPError as error:
+            refused = error.response is not None and error.response.status_code == HTTPStatus.UNAUTHORIZED
+            if not refused or self._refreshed:
+                raise
+        self._refreshed = True
+        self._token = self._ask(force_refresh=True)
+        return None if self._token is None else request(self._token)
+
+    def _ask(self, *, force_refresh: bool) -> str | None:
+        try:
+            body = self._client.post_json(self._path, {"force_refresh": force_refresh})
+        except InternalApiError as error:
+            if not_linked(error):
+                return None
+            if error.status == HTTPStatus.BAD_GATEWAY and error.error == SPOTIFY_UNAVAILABLE:
+                msg = "Spotify wouldn't refresh the token"
+                raise SpotifyRefreshError(msg) from None
+            raise
+        token = body.get("access_token")
+        if not isinstance(token, str) or not token:
+            msg = "Internal API: POST answered no access token"
+            raise InternalApiError(msg)
+        return token
+
+
+def spotify_queue(access: SpotifyAccess) -> dict[str, object]:
     """Return the device's Spotify queue, as Spotify's /me/player/queue answers it; nothing playing (204) as such."""
-    # get_queue's empty response for a 204 isn't a queue the screen can read.
-    return spotify.get_queue(device_id) or music.nothing_playing()
+    # get_queue's empty response for a 204 isn't a queue the screen can read; nor is Spotify unlinked in between.
+    return access.call(spotify.get_queue) or music.nothing_playing()
 
 
-def spotify_top(device_id: str) -> dict[str, dict[str, object]]:
+def spotify_top(access: SpotifyAccess) -> dict[str, dict[str, object]]:
     """Return the device's Spotify top tracks and artists over each of TIME_RANGES, as Spotify's /me/top answers them.
 
     Empty lists for a 204, rather than its empty response.
     """
     return {
         time_range: {
-            type_: spotify.get_users_top_items(device_id, type_, {"time_range": time_range, "limit": str(TOP_LIMIT)})
+            type_: access.call(
+                functools.partial(
+                    spotify.get_users_top_items,
+                    type_=type_,
+                    params={"time_range": time_range, "limit": str(TOP_LIMIT)},
+                )
+            )
             or {"items": []}
             for type_ in TOP_TYPES
         }
@@ -150,21 +231,69 @@ def spotify_top(device_id: str) -> dict[str, dict[str, object]]:
     }
 
 
-def apple_music_top(device_id: str) -> dict[str, dict[str, object]]:
-    """Return the device's Apple Music top tracks and artists over each of TIME_RANGES, in Spotify's /me/top shape."""
-    return {
-        time_range: {type_: music.apple_music_top(device_id, type_, time_range, TOP_LIMIT) for type_ in TOP_TYPES}
-        for time_range in TIME_RANGES
-    }
+def empty_top() -> dict[str, dict[str, object]]:
+    """Return top lists with nothing in them, in Spotify's /me/top shape: Apple Music not connected."""
+    return {time_range: {type_: {"items": []} for type_ in TOP_TYPES} for time_range in TIME_RANGES}
 
 
-PLAYER_FETCHERS: dict[str, Callable[[str], dict]] = {SPOTIFY: spotify_queue, APPLE_MUSIC: music.apple_music_queue}
-TOP_FETCHERS: dict[str, Callable[[str], dict]] = {SPOTIFY: spotify_top, APPLE_MUSIC: apple_music_top}
+def apple_music_queue(songs: list[dict]) -> dict[str, object]:
+    """Return the last played Apple Music track and the ones before it, as Spotify's queue (services/music.py)."""
+    if not songs:
+        return music.nothing_playing()
+    tracks = [apple_music.as_track(song) for song in songs[: 1 + music.EARLIER]]
+    return {"currently_playing": tracks[0], "queue": tracks[1:]}
 
 
-def spotify_playback(device_id: str) -> dict[str, object]:
+def apple_music_fetch(client: InternalClient, device_id: str, *, top: bool) -> tuple[dict, dict | None]:
+    """Return the device's Apple Music queue, and its top lists if `top` (else None), in Spotify's shapes.
+
+    Apple Music has no now playing or queue, so the queue is the recently played list: read with the tokens the
+    broker hands over, and posted back for it to log the new plays, which it counts the top lists from. Nothing
+    playing and no top lists when it isn't connected, or Apple refused the token (which the broker then forgets, so
+    the settings page asks to connect again). Raises requests.RequestException if Apple can't be reached, and
+    InternalApiError if the broker can't answer.
+    """
+    nothing = music.nothing_playing(), (empty_top() if top else None)
+    token_path = device_path(device_id, "apple-music-token")
+    try:
+        tokens = client.post_json(token_path, {})
+    except InternalApiError as error:
+        if not_linked(error):
+            return nothing
+        raise
+    user_token, developer = tokens.get("user_token"), tokens.get("developer_token")
+    if not isinstance(user_token, str) or not isinstance(developer, str):
+        msg = "Internal API: POST answered no Apple Music tokens"
+        raise InternalApiError(msg)
+    try:
+        songs = apple_music.recently_played(user_token, developer)
+    except apple_music.AppleMusicRefusedError:
+        _forget_apple_music_token(client, token_path)
+        return nothing
+    try:
+        answer = client.post_json(device_path(device_id, "apple-music-plays"), {"songs": songs, "top": top})
+    except InternalApiError as error:
+        if not_linked(error):  # disconnected in between
+            return nothing
+        raise
+    top_lists = answer.get("top")
+    if top and not isinstance(top_lists, dict):
+        msg = "Internal API: POST answered no top lists"
+        raise InternalApiError(msg)
+    return apple_music_queue(songs), (top_lists if top else None)
+
+
+def _forget_apple_music_token(client: InternalClient, token_path: str) -> None:
+    try:
+        client.delete(token_path)
+    except InternalApiError as error:
+        if not not_linked(error):  # already forgotten
+            raise
+
+
+def spotify_playback(access: SpotifyAccess) -> dict[str, Any]:
     """Return the device's Spotify player as /me/player/currently-playing answers; {} for nothing playing (204)."""
-    return spotify.get_currently_playing(device_id)
+    return access.call(spotify.get_currently_playing) or {}
 
 
 def playback_part(answer: dict, fetched_at: datetime) -> dict | None:
@@ -244,9 +373,11 @@ class MusicProvider(ProviderLoop):
         store: redis.Redis,
         clock: Callable[[], float] = time.time,
         images: requests.Session | None = None,
+        *,
+        client: InternalClient | None = None,
     ) -> None:
         """See ProviderLoop; `images` fetches the covers."""
-        super().__init__(app, store, clock)
+        super().__init__(app, store, clock, client=client)
         self.art = AlbumArt(store, images)
         self._top_fetched: dict[str, TopFetched] = {}
         self._full: dict[str, FullCycle] = {}
@@ -264,24 +395,30 @@ class MusicProvider(ProviderLoop):
         """Fetch every wanted device and write what came back; return how many of their keys were written.
 
         Not counting the covers. Raises RedisError if Redis can't be written, ending the cycle; a failing device only
-        loses its own keys.
+        loses its own keys. When the broker can't list the devices, the cycle writes nothing, and what's published
+        stays (as does what this provider remembers of each device) until the next tick.
         """
         self.art.new_cycle()
-        with self.app.app_context():
+        try:
+            wanted = wanted_devices(self.client)
+        except InternalApiError as e:
+            # Its message has only the method and the status.
+            self.logger.warning("Music: couldn't list the devices (%s); trying again next tick", e)
+            return 0
+        # Forget the devices no longer wanted, so one switched back on gets its top lists at once.
+        ids = {w.device_id for w in wanted}
+        self._top_fetched = {d: last for d, last in self._top_fetched.items() if d in ids}
+        self._full = {d: last for d, last in self._full.items() if d in ids}
+        self._playing &= ids
+        written = 0
+        for want in wanted:
+            if self._stopping.is_set():
+                break
             try:
-                wanted = wanted_devices()
-            finally:
-                db.session.remove()
-            # Forget the devices no longer wanted, so one switched back on gets its top lists at once.
-            ids = {w.device_id for w in wanted}
-            self._top_fetched = {d: last for d, last in self._top_fetched.items() if d in ids}
-            self._full = {d: last for d, last in self._full.items() if d in ids}
-            self._playing &= ids
-            written = 0
-            for want in wanted:
-                if self._stopping.is_set():
-                    break
                 written += self._fetch_device(want)
+            except InternalApiError as e:
+                # Nothing of the device's is written or deleted: its keys stay until they lapse.
+                self.logger.warning("Music: skipping device %s this cycle: %s", want.device_id, e)
         self.logger.debug(
             "Music: wrote %d keys for %d devices, and %d new covers", written, len(wanted), self.art.fetched
         )
@@ -295,12 +432,14 @@ class MusicProvider(ProviderLoop):
         """Fetch one device's services and write its keys; return how many were written.
 
         A full cycle fetches everything (the queue, Apple Music, the top lists when due) and is due every INTERVAL_S,
-        or when the track changes. A cycle in between, while Spotify plays, fetches only its position.
+        or when the track changes. A cycle in between, while Spotify plays, fetches only its position. Raises
+        InternalApiError, having written nothing, if the broker can't answer for the device.
         """
         now = self.clock()
+        access = SpotifyAccess(self.client, want.device_id)
         answer: dict | None = None
         if SPOTIFY in want.services:
-            answer = self._fetch(spotify_playback, want.device_id, SPOTIFY, "position", now)
+            answer = self._fetch(functools.partial(spotify_playback, access), want.device_id, SPOTIFY, "position", now)
         answered_at = datetime.fromtimestamp(self.clock(), UTC)
         last = self._full.get(want.device_id)
         if last is not None and last.services == want.services and now - last.at < FULL_AFTER_S:
@@ -310,7 +449,7 @@ class MusicProvider(ProviderLoop):
             # The queue shows the track it was fetched at: a new one (or none) needs it again.
             if track_id(answer) == current_track(last.parts):
                 return self._write_position(want, last, answer, answered_at)
-        return self._fetch_full(want, now, answer, answered_at)
+        return self._fetch_full(want, access, now, answer, answered_at)
 
     def _write_position(self, want: Wanted, last: FullCycle, answer: dict, answered_at: datetime) -> int:
         """Rewrite the player key with Spotify's new position and the last full cycle's data; return 1."""
@@ -323,11 +462,13 @@ class MusicProvider(ProviderLoop):
         self._queue_render_if_bursting(want.device_id, playing=playing)
         return 1
 
-    def _fetch_full(self, want: Wanted, now: float, answer: dict | None, answered_at: datetime) -> int:
+    def _fetch_full(
+        self, want: Wanted, access: SpotifyAccess, now: float, answer: dict | None, answered_at: datetime
+    ) -> int:
         """Fetch all of one device's services (and the top lists when due) and write its keys; return how many."""
         fetched_at = datetime.fromtimestamp(now, UTC)
         top_due = self._top_due(want, now)
-        player, top = self._fetch_services(want, now, top_due=top_due)
+        player, top = self._fetch_services(want, access, now, top_due=top_due)
         top_complete = set(top) == set(want.services)
         if not player and not top:
             return 0
@@ -354,22 +495,27 @@ class MusicProvider(ProviderLoop):
             self._queue_render_if_bursting(want.device_id, playing=playing)
         return bool(player) + bool(top)
 
-    def _fetch_services(self, want: Wanted, now: float, *, top_due: bool) -> tuple[dict[str, dict], dict[str, dict]]:
+    def _fetch_services(
+        self, want: Wanted, access: SpotifyAccess, now: float, *, top_due: bool
+    ) -> tuple[dict[str, dict], dict[str, dict]]:
         """Return the device's player parts, and its top lists if `top_due`, of the services that could be fetched."""
         player: dict[str, dict] = {}
         top: dict[str, dict] = {}
-        try:
-            for service in want.services:
-                player_part = self._fetch(PLAYER_FETCHERS[service], want.device_id, service, "player", now)
-                if player_part is None:
-                    # Its top lists would fail the same way (each call tries to refresh a revoked token).
-                    continue
-                player[service] = player_part
-                if top_due and (top_part := self._fetch(TOP_FETCHERS[service], want.device_id, service, "top", now)):
-                    top[service] = top_part
-        finally:
-            # Short transactions: the web app writes to the same SQLite file.
-            db.session.remove()
+        if SPOTIFY in want.services:
+            spotify_part = self._fetch(functools.partial(spotify_queue, access), want.device_id, SPOTIFY, "player", now)
+            # Without it, its top lists would fail the same way (each call asks for the token Spotify wouldn't renew).
+            if spotify_part is not None:
+                player[SPOTIFY] = spotify_part
+                fetch_top = functools.partial(spotify_top, access)
+                if top_due and (top_part := self._fetch(fetch_top, want.device_id, SPOTIFY, "top", now)):
+                    top[SPOTIFY] = top_part
+        if APPLE_MUSIC in want.services:
+            # One fetch for both: the top lists come back with the plays the broker logs.
+            fetch_apple = functools.partial(apple_music_fetch, self.client, want.device_id, top=top_due)
+            if (apple := self._fetch(fetch_apple, want.device_id, APPLE_MUSIC, "player", now)) is not None:
+                player[APPLE_MUSIC], apple_top = apple
+                if apple_top is not None:
+                    top[APPLE_MUSIC] = apple_top
         return player, top
 
     def _queue_render_if_bursting(self, device_id: str, *, playing: bool) -> None:
@@ -404,17 +550,19 @@ class MusicProvider(ProviderLoop):
             # Never worth the player key: the renderer draws the page without a cover.
             self.logger.exception("Music: couldn't store device %s's covers", device_id)
 
-    def _fetch(
-        self, fetcher: Callable[[str], dict], device_id: str, service: str, part: str, now: float
-    ) -> dict | None:
-        """Return what `fetcher` gets for the device, or None (logged) if it raises or `service` is backing off."""
+    def _fetch[T](self, fetcher: Callable[[], T], device_id: str, service: str, part: str, now: float) -> T | None:
+        """Return what `fetcher` gets for the device, or None (logged) if it raises or `service` is backing off.
+
+        Raises InternalApiError, which ends the device's cycle: the broker failing isn't the service's failure.
+        """
         if now < self._backoff_until.get(service, 0):
             self.logger.debug("Music: skipping device %s's %s %s, rate-limited", device_id, service, part)
             return None
         try:
-            return fetcher(device_id)
+            return fetcher()
+        except InternalApiError:
+            raise
         except Exception as e:
-            db.session.rollback()
             if (wait := retry_after(e)) is not None:
                 self._backoff_until[service] = now + wait
                 self.logger.warning("Music: %s is rate-limiting the app (429); calling it again in %ds", service, wait)
@@ -424,8 +572,11 @@ class MusicProvider(ProviderLoop):
 
 
 def main() -> None:
-    """Run the provider until SIGINT or SIGTERM, in the broker's full app: it writes to the database."""
-    loop.serve(MusicProvider, create_app)
+    """Run the provider until SIGINT or SIGTERM.
+
+    In loop's read-only app, which every provider is served in; this one never opens it.
+    """
+    loop.serve(MusicProvider)
 
 
 if __name__ == "__main__":
