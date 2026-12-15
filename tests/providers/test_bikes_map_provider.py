@@ -1,7 +1,9 @@
 """The bikes map provider (broker/providers/bikes_map.py) and its cuts (broker/services/bikes_map.py).
 
-The database is a real one; the `pmtiles` CLI and Protomaps are never reached. A cut is given a fake CLI (`run`) that
-writes what it's told to, and the list of builds is answered by `responses`. The provider is given a fake cut.
+The provider reads the positions from the broker's internal API, through a fake client (FakeClient) or a real one
+whose broker `responses` answers; it has no database. The `pmtiles` CLI and Protomaps are never reached. A cut is given
+a fake CLI (`run`) that writes what it's told to, and the list of builds is answered by `responses`. The provider is
+given a fake cut.
 """
 
 import os
@@ -13,19 +15,19 @@ import pytest
 import requests
 import responses
 from countdown_api import fixtures
+from flask import Flask
 
 from broker.db import db
 from broker.models import Device, DeviceConfig
 from broker.providers import bikes_map as provider_module
-from broker.providers.bikes_map import RECUT_S, RETRY_S, BikesMapProvider
-from broker.providers.loop import read_only_app
+from broker.providers.bikes_map import POSITIONS_PATH, RECUT_S, RETRY_S, BikesMapProvider
+from broker.providers.internal_client import InternalApiError, InternalClient
 from broker.services import bike_share, bikes_map
 from tests.fake_store import FakeStore
 
 NOW = datetime(2026, 12, 11, 12, 0, tzinfo=UTC).timestamp()
 MIDTOWN = fixtures.load("device_bikes.json")["devices"][0]["bikes_config"]
 MIDTOWN_MEMBER = bike_share.member(MIDTOWN["position"]["latitude"], MIDTOWN["position"]["longitude"])
-LONDON = {"enabled": True, "position": {"latitude": 51.50072, "longitude": -0.12463}}
 LONDON_MEMBER = bike_share.member(51.50072, -0.12463)
 BUILD = "https://build.protomaps.com/20261211.pmtiles"
 BUILDS = [
@@ -33,27 +35,8 @@ BUILDS = [
     {"key": "20261211.pmtiles", "version": "4.15.2"},
     {"key": "20261210.pmtiles", "version": "4.15.2"},
 ]
-
-
-def _add_touchscreen(app, device_id: str, bikes, *, paired: bool = True) -> None:
-    with app.app_context():
-        device = Device(
-            device_id=device_id,
-            type="touchscreen",
-            created_at=datetime.now(UTC),
-            paired_at=datetime.now(UTC) if paired else None,
-            owner="user-1" if paired else None,
-            display_secret_hash=f"hash-of-{device_id}",
-        )
-        device.config = DeviceConfig(postcode="", bikes=bikes)
-        db.session.add(device)
-        db.session.commit()
-
-
-def _set_bikes(app, device_id: str, bikes) -> None:
-    with app.app_context():
-        db.session.get_one(DeviceConfig, device_id).bikes = bikes
-        db.session.commit()
+TOKEN = "internal-token"
+BROKER_URL = "http://countdown-server:5000"
 
 
 class Clock:
@@ -79,12 +62,20 @@ class FakeCut:
         bikes_map.path(root, member).write_bytes(bikes_map.MAGIC + build.encode())
 
 
-@pytest.fixture
-def provider_app(app):
-    provider_app = read_only_app()
-    yield provider_app
-    with provider_app.app_context():
-        db.engine.dispose()
+class FakeClient:
+    """InternalClient as the provider calls it: answers `positions` (or `body`, if set), or raises `error`."""
+
+    def __init__(self, positions: list[str] | None = None):
+        self.positions = positions or []
+        self.body: object = None
+        self.error: Exception | None = None
+        self.paths: list[str] = []
+
+    def get_json(self, path: str):
+        self.paths.append(path)
+        if self.error is not None:
+            raise self.error
+        return self.body if self.body is not None else {"positions": list(self.positions)}
 
 
 @pytest.fixture
@@ -119,10 +110,27 @@ def builds():
 
 
 @pytest.fixture
-def provider(provider_app, root, clock, cut, builds):
+def client():
+    return FakeClient()
+
+
+def _provider(root, clock, cut, builds, client, **kwargs) -> BikesMapProvider:
+    # A bare app: the provider has no database to read.
     return BikesMapProvider(
-        provider_app, FakeStore(decode_responses=True), root=root, clock=clock, latest_build=builds, cut=cut
+        Flask("bikes-map-test"),
+        FakeStore(decode_responses=True),
+        root=root,
+        clock=clock,
+        latest_build=builds,
+        cut=cut,
+        client=client,
+        **kwargs,
     )
+
+
+@pytest.fixture
+def provider(root, clock, cut, builds, client):
+    return _provider(root, clock, cut, builds, client)
 
 
 def _age(path: Path, seconds: float) -> None:
@@ -131,11 +139,27 @@ def _age(path: Path, seconds: float) -> None:
     os.utime(path, (then, then))
 
 
+def _keep_a_map(root: Path, member: str) -> Path:
+    """Put a map on disk for `member`, cut an hour ago."""
+    root.mkdir(parents=True, exist_ok=True)
+    kept = bikes_map.path(root, member)
+    kept.write_bytes(bikes_map.MAGIC + b"the last cut")
+    _age(kept, 60 * 60)
+    return kept
+
+
 # --- the provider: when to cut, and what to delete -------------------------------------------------------
 
 
-def test_a_new_position_is_cut_from_the_newest_build(app, provider, root, cut):
-    _add_touchscreen(app, "aaaaaaaaaaaa", MIDTOWN)
+def test_the_positions_come_from_the_internal_api(provider, client):
+    provider.run_cycle()
+
+    assert client.paths == [POSITIONS_PATH]
+    assert POSITIONS_PATH == "/internal/providers/bikes-map/positions"
+
+
+def test_a_new_position_is_cut_from_the_newest_build(provider, client, root, cut):
+    client.positions = [MIDTOWN_MEMBER]
 
     assert provider.run_cycle() == 1
 
@@ -143,19 +167,8 @@ def test_a_new_position_is_cut_from_the_newest_build(app, provider, root, cut):
     assert bikes_map.path(root, MIDTOWN_MEMBER).read_bytes().startswith(bikes_map.MAGIC)
 
 
-def test_two_touchscreens_round_one_position_share_its_map(app, provider, cut):
-    _add_touchscreen(app, "aaaaaaaaaaaa", MIDTOWN)
-    _add_touchscreen(
-        app, "bbbbbbbbbbbb", {"enabled": True, "position": {"latitude": 40.758031, "longitude": -73.98547}}
-    )
-
-    provider.run_cycle()
-
-    assert cut.cuts == [(MIDTOWN_MEMBER, BUILD)]
-
-
-def test_a_map_already_cut_isnt_cut_again_until_a_month_on(app, provider, root, cut, clock):
-    _add_touchscreen(app, "aaaaaaaaaaaa", MIDTOWN)
+def test_a_map_already_cut_isnt_cut_again_until_a_month_on(provider, client, root, cut, clock):
+    client.positions = [MIDTOWN_MEMBER]
     provider.run_cycle()
     _age(bikes_map.path(root, MIDTOWN_MEMBER), RECUT_S - 60)
 
@@ -167,25 +180,31 @@ def test_a_map_already_cut_isnt_cut_again_until_a_month_on(app, provider, root, 
     assert len(cut.cuts) == 2
 
 
-def test_nothing_due_asks_for_no_build(app, provider, builds):
-    _add_touchscreen(app, "aaaaaaaaaaaa", {"enabled": False, "position": MIDTOWN["position"]})
-    _add_touchscreen(app, "bbbbbbbbbbbb", MIDTOWN, paired=False)
-
+def test_nothing_due_asks_for_no_build(provider, builds):
     assert provider.run_cycle() == 0
 
     assert builds.calls == 0
 
 
-def test_a_position_no_one_is_around_any_more_has_its_map_deleted(app, provider, root):
-    _add_touchscreen(app, "aaaaaaaaaaaa", MIDTOWN)
-    _add_touchscreen(app, "bbbbbbbbbbbb", LONDON)
+def test_a_position_no_one_is_around_any_more_has_its_map_deleted(provider, client, root):
+    client.positions = [MIDTOWN_MEMBER, LONDON_MEMBER]
     provider.run_cycle()
     assert len(bikes_map.maps(root)) == 2
 
-    _set_bikes(app, "bbbbbbbbbbbb", {"enabled": False, "position": LONDON["position"]})
+    client.positions = [MIDTOWN_MEMBER]
     provider.run_cycle()
 
     assert set(bikes_map.maps(root)) == {bikes_map.file_name(MIDTOWN_MEMBER)}
+
+
+def test_no_positions_at_all_deletes_every_map(provider, client, root):
+    """The broker answered, and no touchscreen has bike share on: there's no map to keep."""
+    _keep_a_map(root, MIDTOWN_MEMBER)
+    client.positions = []
+
+    provider.run_cycle()
+
+    assert bikes_map.maps(root) == {}
 
 
 def test_a_cut_left_half_done_is_deleted_once_its_too_old_to_be_under_way(provider, root):
@@ -202,8 +221,8 @@ def test_a_cut_left_half_done_is_deleted_once_its_too_old_to_be_under_way(provid
     assert not dead.exists()
 
 
-def test_a_failed_cut_waits_before_another_try_however_many_saves_nudge(app, provider, cut, clock, caplog):
-    _add_touchscreen(app, "aaaaaaaaaaaa", MIDTOWN)
+def test_a_failed_cut_waits_before_another_try_however_many_saves_nudge(provider, client, cut, clock, caplog):
+    client.positions = [MIDTOWN_MEMBER]
     cut.fail = bikes_map.CutError("the CLI exited with 1")
 
     provider.run_cycle()
@@ -217,13 +236,13 @@ def test_a_failed_cut_waits_before_another_try_however_many_saves_nudge(app, pro
     assert provider.run_cycle() == 1
 
 
-def test_no_build_to_cut_from_cuts_nothing_and_says_so(app, provider_app, root, clock, cut, caplog):
+def test_no_build_to_cut_from_cuts_nothing_and_says_so(root, clock, cut, client, caplog):
     def no_build():
         msg = "the list of builds couldn't be read (ConnectionError)"
         raise bikes_map.BuildsUnavailableError(msg)
 
-    provider = BikesMapProvider(provider_app, FakeStore(), root=root, clock=clock, latest_build=no_build, cut=cut)
-    _add_touchscreen(app, "aaaaaaaaaaaa", MIDTOWN)
+    provider = _provider(root, clock, cut, no_build, client)
+    client.positions = [MIDTOWN_MEMBER]
 
     assert provider.run_cycle() == 0
 
@@ -231,14 +250,13 @@ def test_no_build_to_cut_from_cuts_nothing_and_says_so(app, provider_app, root, 
     assert "no build" in caplog.text
 
 
-def test_the_logs_never_say_where(app, provider, root, cut, caplog):
+def test_the_logs_never_say_where(provider, client, root, cut, caplog):
     caplog.set_level("DEBUG")
-    _add_touchscreen(app, "aaaaaaaaaaaa", MIDTOWN)
-    _add_touchscreen(app, "bbbbbbbbbbbb", LONDON)
+    client.positions = [MIDTOWN_MEMBER, LONDON_MEMBER]
     provider.run_cycle()
     cut.fail = bikes_map.CutError("the CLI exited with 1")
     _age(bikes_map.path(root, LONDON_MEMBER), RECUT_S + 1)
-    _set_bikes(app, "aaaaaaaaaaaa", None)
+    client.positions = [LONDON_MEMBER]
 
     provider.run_cycle()
 
@@ -249,13 +267,134 @@ def test_the_logs_never_say_where(app, provider, root, cut, caplog):
         assert bikes_map.file_name(member) not in caplog.text
 
 
-def test_it_starts_with_the_default_root_and_hourly(provider_app, monkeypatch):
+def test_it_starts_with_the_default_root_and_hourly(monkeypatch):
     monkeypatch.delenv("BIKES_MAP_ROOT", raising=False)
 
-    provider = BikesMapProvider(provider_app, FakeStore())
+    provider = BikesMapProvider(Flask("bikes-map-test"), FakeStore())
 
     assert provider.root == Path(provider_module.DEFAULT_ROOT)
     assert provider.interval_s() == 60 * 60
+
+
+# --- the provider when the broker can't say which positions there are ------------------------------------
+# A broker restarting behind a deploy must never be read as "no positions": that would delete every map.
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        InternalApiError("Internal API: GET answered 502", status=502),
+        InternalApiError("Internal API: GET answered 500", status=500),
+        InternalApiError("Internal API: GET answered 401", status=401, error="unauthorized"),
+        InternalApiError("Internal API: GET failed (ReadTimeout)"),
+        InternalApiError("Internal API: GET couldn't connect (ConnectionError)"),
+    ],
+    ids=["502", "500", "401", "timeout", "unreachable"],
+)
+def test_an_internal_api_error_keeps_every_map_and_cuts_nothing(provider, client, root, cut, builds, error, caplog):
+    kept = _keep_a_map(root, MIDTOWN_MEMBER)
+    client.error = error
+
+    assert provider.run_cycle() == 0
+
+    assert kept.exists()
+    assert cut.cuts == []
+    assert builds.calls == 0
+    assert [record.levelname for record in caplog.records] == ["WARNING"]
+    assert str(error) in caplog.text
+
+
+@pytest.mark.parametrize(
+    "body",
+    [{}, {"positions": None}, {"positions": MIDTOWN_MEMBER}, {"positions": [MIDTOWN_MEMBER, 40.75]}],
+    ids=["no-positions", "null", "a-string", "not-all-strings"],
+)
+def test_an_answer_that_isnt_a_list_of_positions_keeps_every_map(provider, client, root, cut, body, caplog):
+    kept = _keep_a_map(root, LONDON_MEMBER)
+    client.body = body
+
+    assert provider.run_cycle() == 0
+
+    assert kept.exists()
+    assert cut.cuts == []
+    assert "40.75" not in caplog.text
+
+
+def _real_client(token: str = TOKEN) -> InternalClient:
+    return InternalClient(BROKER_URL, token, sleep=lambda _seconds: None)
+
+
+@responses.activate
+@pytest.mark.parametrize(
+    ("answer", "tries"),
+    [
+        ({"status": 502}, 3),
+        ({"status": 503}, 3),
+        ({"body": requests.ConnectionError()}, 3),
+        ({"body": requests.ReadTimeout()}, 1),
+    ],
+    ids=["502", "503", "unreachable", "timeout"],
+)
+def test_a_broker_restarting_keeps_every_map(root, clock, cut, builds, answer, tries, caplog):
+    """Through the real client, which tries a GET again on a gateway error or no connection before giving up."""
+    responses.get(BROKER_URL + POSITIONS_PATH, **answer)
+    provider = _provider(root, clock, cut, builds, _real_client())
+    kept = _keep_a_map(root, MIDTOWN_MEMBER)
+
+    assert provider.run_cycle() == 0
+
+    assert len(responses.calls) == tries
+    assert kept.exists()
+    assert cut.cuts == []
+    assert TOKEN not in caplog.text
+    assert "countdown-server" not in caplog.text
+    assert POSITIONS_PATH not in caplog.text
+
+
+def test_no_internal_token_keeps_every_map(root, clock, cut, builds, caplog):
+    provider = _provider(root, clock, cut, builds, _real_client(token=""))
+    kept = _keep_a_map(root, MIDTOWN_MEMBER)
+
+    assert provider.run_cycle() == 0
+
+    assert kept.exists()
+    assert "INTERNAL_API_TOKEN" in caplog.text
+
+
+# --- the provider against the broker's own route ---------------------------------------------------------
+
+
+class BrokerClient:
+    """InternalClient.get_json answered by the broker app's test client, so the route and the provider meet."""
+
+    def __init__(self, app):
+        self._client = app.test_client()
+
+    def get_json(self, path: str):
+        response = self._client.get(path, headers={"Authorization": f"Bearer {TOKEN}"})
+        assert response.status_code == 200
+        return response.get_json()
+
+
+def test_the_provider_cuts_what_the_broker_says(app, root, clock, cut, builds):
+    app.config["INTERNAL_API_TOKEN"] = TOKEN
+    with app.app_context():
+        device = Device(
+            device_id="aaaaaaaaaaaa",
+            type="touchscreen",
+            created_at=datetime.now(UTC),
+            paired_at=datetime.now(UTC),
+            owner="user-1",
+            display_secret_hash="hash-of-aaaaaaaaaaaa",
+        )
+        device.config = DeviceConfig(postcode="", bikes=MIDTOWN)
+        db.session.add(device)
+        db.session.commit()
+    provider = _provider(root, clock, cut, builds, BrokerClient(app))
+
+    assert provider.run_cycle() == 1
+
+    assert cut.cuts == [(MIDTOWN_MEMBER, BUILD)]
 
 
 # --- the cut itself, with the CLI faked ---------------------------------------------------------------
@@ -410,12 +549,12 @@ def test_the_cli_version_is_its_first_line():
     assert bikes_map.cli_version(run=run) == "pmtiles 1.31.2, commit a3e4951"
 
 
-def test_a_cli_that_cant_be_run_is_an_error_in_the_log(provider_app, root, caplog):
+def test_a_cli_that_cant_be_run_is_an_error_in_the_log(root, caplog):
     def missing():
         msg = "the pmtiles CLI can't be run (FileNotFoundError)"
         raise bikes_map.CutError(msg)
 
-    provider = BikesMapProvider(provider_app, FakeStore(), root=root, cli_version=missing)
+    provider = BikesMapProvider(Flask("bikes-map-test"), FakeStore(), root=root, cli_version=missing)
 
     assert provider.check_cli() is False
     assert [record.levelname for record in caplog.records] == ["ERROR"]

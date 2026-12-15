@@ -1,7 +1,9 @@
-"""The glow-provider: Glowmarkt mocked (responses), Redis faked (fakeredis), the broker's database a real one.
+"""The glow-provider: Glowmarkt mocked (responses), Redis faked (fakeredis), the broker's internal API faked.
 
 The store contract's glow_energy.json (countdown_api.fixtures), which countdown's tests read too: what Glowmarkt
-answers, what the provider asks it, and the `v1:energy:<device id>` value that comes of it.
+answers, what the provider asks it, and the `v1:energy:<device id>` value that comes of it. The accounts come from the
+broker's internal API (tests/routes/test_internal_glow.py has its side), here a fake, or the real client against a
+mocked broker where how it fails matters.
 """
 
 import json
@@ -10,32 +12,42 @@ from datetime import UTC, datetime
 import fakeredis
 import pytest
 import redis
+import requests
 import responses
 from countdown_api import fixtures
+from flask import Flask
 
 from broker.clients import glowmarkt
-from broker.db import db
-from broker.models import Device, DeviceConfig, GlowmarktCredentials
 from broker.providers import glow, loop
-from broker.providers.loop import read_only_app
-from tests.conftest import account_of
+from broker.providers.internal_client import InternalApiError, InternalClient
 
 FIXTURE = fixtures.load("glow_energy.json")
 DEVICE = FIXTURE["device_id"]
 RESOURCE = FIXTURE["stored"]["resource_id"]
 READINGS_URL = f"{glowmarkt.BASE_URL}/resource/{RESOURCE}/readings"
 NOW = datetime.fromisoformat(FIXTURE["now"]).astimezone(UTC)
+BROKER_URL = "http://broker.test"
+TARGETS_URL = BROKER_URL + glow.TARGETS_PATH
 
 
-def add_device(app, device_id, *, username="me@example.com", password="hunter2", postcode="", **creds):  # noqa: S107
-    with app.app_context():
-        db.session.add(Device(device_id=device_id, created_at=NOW))
-        db.session.add(DeviceConfig(device_id=device_id, postcode=postcode, energy_enabled=True))
-        stored = GlowmarktCredentials(user_id=account_of(device_id), username=username, **creds)
-        if password is not None:
-            stored.password = password
-        db.session.add(stored)
-        db.session.commit()
+def target(device_id, *, username="me@example.com", password="hunter2", timezone="Europe/London"):  # noqa: S107
+    """Return a device's account, as the internal API gives it."""
+    return {"device_id": device_id, "username": username, "password": password, "timezone": timezone}
+
+
+class FakeBroker:
+    """The broker's internal API: answers `targets`, or raises `error` if it's set."""
+
+    def __init__(self):
+        self.targets = []
+        self.error = None
+        self.paths = []
+
+    def get_json(self, path):
+        self.paths.append(path)
+        if self.error is not None:
+            raise self.error
+        return {"targets": [dict(t) for t in self.targets]}
 
 
 class FakeGlowmarkt:
@@ -82,18 +94,26 @@ def store():
 
 
 @pytest.fixture
-def provider(app, store):
-    provider_app = read_only_app()
-    yield glow.GlowProvider(provider_app, store, now=lambda: NOW)
-    with provider_app.app_context():
-        db.engine.dispose()
+def broker():
+    return FakeBroker()
 
 
-def test_writes_glowmarkts_answers_under_the_devices_key_with_a_ttl(app, provider, store, glow_api):
-    add_device(app, DEVICE)
+def bare_app():
+    """Return the app the loop still takes: the provider needs none of it, its database least of all."""
+    return Flask(__name__)
+
+
+@pytest.fixture
+def provider(store, broker):
+    return glow.GlowProvider(bare_app(), store, now=lambda: NOW, client=broker)
+
+
+def test_writes_glowmarkts_answers_under_the_devices_key_with_a_ttl(provider, broker, store, glow_api):
+    broker.targets = [target(DEVICE)]
 
     assert provider.run_cycle() == 1
 
+    assert broker.paths == ["/internal/providers/glow/targets"]
     assert json.loads(store.get(f"v1:energy:{DEVICE}")) == FIXTURE["stored"]
     assert 23 * 60 * 60 < store.ttl(f"v1:energy:{DEVICE}") <= glow.TTL_S
     sign_in = json.loads(glow_api.calls_to("/auth")[0].request.body)
@@ -103,9 +123,9 @@ def test_writes_glowmarkts_answers_under_the_devices_key_with_a_ttl(app, provide
     assert all(c.request.headers["token"] == FIXTURE["auth"]["token"] for c in readings)
 
 
-def test_asks_for_the_screens_own_zone(app, provider, store, glow_api):
+def test_asks_for_the_screens_own_zone(provider, broker, store, glow_api):
     """A Norwegian screen's days are Oslo's: in September, two hours ahead of UTC, so offset=-120."""
-    add_device(app, "oslo", postcode="0150")
+    broker.targets = [target("oslo", timezone="Europe/Oslo")]
 
     assert provider.run_cycle() == 1
 
@@ -115,9 +135,16 @@ def test_asks_for_the_screens_own_zone(app, provider, store, glow_api):
     assert (hourly["from"], hourly["to"]) == ("2026-09-24T07:00:00", "2026-09-25T07:10:00")
 
 
-def test_a_device_that_cant_sign_in_doesnt_stop_the_others(app, provider, store, glow_api):
-    add_device(app, "a-wrong", username="wrong@example.com")
-    add_device(app, DEVICE)
+def test_a_zone_it_doesnt_know_is_londons(provider, broker, store, glow_api):
+    broker.targets = [target(DEVICE, timezone="Nowhere/At_All")]
+
+    assert provider.run_cycle() == 1
+
+    assert json.loads(store.get(f"v1:energy:{DEVICE}")) == FIXTURE["stored"]
+
+
+def test_a_device_that_cant_sign_in_doesnt_stop_the_others(provider, broker, store, glow_api):
+    broker.targets = [target("a-wrong", username="wrong@example.com"), target(DEVICE)]
     glow_api.wrong_usernames.add("wrong@example.com")
 
     assert provider.run_cycle() == 1
@@ -126,20 +153,8 @@ def test_a_device_that_cant_sign_in_doesnt_stop_the_others(app, provider, store,
     assert store.get(f"v1:energy:{DEVICE}") is not None
 
 
-def test_devices_without_a_usable_account_are_skipped(app, provider, store, glow_api):
-    add_device(app, "no-password", password=None)
-    add_device(app, "no-username", username="  ")
-    add_device(app, "undecryptable", password=None, password_encrypted="not-a-fernet-token")
-    add_device(app, DEVICE)
-
-    assert provider.run_cycle() == 1
-
-    assert store.keys("v1:energy:*") == [f"v1:energy:{DEVICE}"]
-    assert len(glow_api.calls_to("/auth")) == 1
-
-
-def test_keeps_its_token_between_cycles(app, provider, glow_api):
-    add_device(app, DEVICE)
+def test_keeps_its_token_between_cycles(provider, broker, glow_api):
+    broker.targets = [target(DEVICE)]
 
     provider.run_cycle()
     provider.run_cycle()
@@ -149,8 +164,8 @@ def test_keeps_its_token_between_cycles(app, provider, glow_api):
     assert len(glow_api.calls_to("/readings")) == 6
 
 
-def test_signs_in_again_when_the_token_has_expired(app, provider, store, glow_api):
-    add_device(app, DEVICE)
+def test_signs_in_again_when_the_token_has_expired(provider, broker, store, glow_api):
+    broker.targets = [target(DEVICE)]
     provider.run_cycle()
     store.flushall()
     glow_api.expired.add(FIXTURE["auth"]["token"])
@@ -163,12 +178,10 @@ def test_signs_in_again_when_the_token_has_expired(app, provider, store, glow_ap
     assert glow_api.calls_to("/readings")[-1].request.headers["token"] == "glow-token-2"
 
 
-def test_a_change_of_password_signs_in_afresh(app, provider, glow_api):
-    add_device(app, DEVICE)
+def test_a_change_of_password_signs_in_afresh(provider, broker, glow_api):
+    broker.targets = [target(DEVICE)]
     provider.run_cycle()
-    with app.app_context():
-        db.session.get_one(GlowmarktCredentials, account_of(DEVICE)).password = "new-password"
-        db.session.commit()
+    broker.targets = [target(DEVICE, password="new-password")]
 
     provider.run_cycle()
 
@@ -176,10 +189,10 @@ def test_a_change_of_password_signs_in_afresh(app, provider, glow_api):
     assert sign_ins == ["hunter2", "new-password"]
 
 
-def test_a_nudge_only_fetches_accounts_new_since_the_last_tick(app, provider, store, glow_api):
-    add_device(app, DEVICE)
+def test_a_nudge_only_fetches_accounts_new_since_the_last_tick(provider, broker, store, glow_api):
+    broker.targets = [target(DEVICE)]
     provider.run_cycle()
-    add_device(app, "new-device")
+    broker.targets = [target(DEVICE), target("new-device")]
     provider.nudged = True
 
     assert provider.run_cycle() == 1
@@ -188,8 +201,8 @@ def test_a_nudge_only_fetches_accounts_new_since_the_last_tick(app, provider, st
     assert len(glow_api.calls_to("/readings")) == 6
 
 
-def test_an_unreachable_redis_is_logged_and_retried_next_tick(app, provider, store, glow_api, monkeypatch, caplog):
-    add_device(app, DEVICE)
+def test_an_unreachable_redis_is_logged_and_retried_next_tick(provider, broker, store, glow_api, caplog):
+    broker.targets = [target(DEVICE)]
     working = provider.store
     provider.store = redis.Redis(host="127.0.0.1", port=1, socket_connect_timeout=0.1)
 
@@ -202,11 +215,79 @@ def test_an_unreachable_redis_is_logged_and_retried_next_tick(app, provider, sto
     assert store.get(f"v1:energy:{DEVICE}") is not None
 
 
+# --- The broker's internal API failing ------------------------------------------------------
+
+
+@pytest.fixture
+def real_client():
+    """Return the real client, at a broker the test mocks (glow_api's responses), not waiting between its tries."""
+    return InternalClient(BROKER_URL, "internal-token", sleep=lambda _: None)
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [{"status": 502}, {"status": 503}, {"body": requests.exceptions.ReadTimeout()}, {"status": 401}],
+    ids=["bad-gateway", "unavailable", "timeout", "refused"],
+)
+def test_a_cycle_the_broker_cant_answer_keeps_whats_in_redis_and_signed_in(
+    store, real_client, glow_api, caplog, failure
+):
+    """A broker restarting behind a deploy, say: the cycle is skipped, the readings stay, nothing signs in again."""
+    provider = glow.GlowProvider(bare_app(), store, now=lambda: NOW, client=real_client)
+    glow_api.rsps.add(responses.GET, TARGETS_URL, json={"targets": [target(DEVICE)]})
+    assert provider.run_cycle() == 1
+    written = store.get(f"v1:energy:{DEVICE}")
+
+    glow_api.rsps.replace(responses.GET, TARGETS_URL, **failure)
+    assert provider.run_cycle() == 0
+
+    assert store.get(f"v1:energy:{DEVICE}") == written
+    assert store.ttl(f"v1:energy:{DEVICE}") > 23 * 60 * 60
+    assert len(glow_api.calls_to("/readings")) == 3
+    assert "Couldn't read the Glowmarkt accounts" in caplog.text
+    for secret in ("me@example.com", "hunter2", "internal-token", BROKER_URL, RESOURCE):
+        assert secret not in caplog.text
+
+    glow_api.rsps.replace(responses.GET, TARGETS_URL, json={"targets": [target(DEVICE)]})
+    assert provider.run_cycle() == 1
+    assert len(glow_api.calls_to("/auth")) == 1
+
+
+def test_a_nudged_cycle_the_broker_cant_answer_forgets_nothing(provider, broker, store, glow_api):
+    broker.targets = [target(DEVICE)]
+    provider.run_cycle()
+    broker.error = InternalApiError("Internal API: GET answered 502", status=502)
+    provider.nudged = True
+    assert provider.run_cycle() == 0
+
+    broker.error = None
+
+    assert provider.run_cycle() == 0  # still nudged: what was written since the tick isn't fetched again
+    assert len(glow_api.calls_to("/readings")) == 3
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [{}, {"targets": None}, {"targets": [{"device_id": DEVICE}]}, {"targets": ["not-an-object"]}],
+    ids=["no-targets", "null", "missing-fields", "not-objects"],
+)
+def test_an_answer_of_the_wrong_shape_skips_the_cycle(store, real_client, glow_api, caplog, answer):
+    provider = glow.GlowProvider(bare_app(), store, now=lambda: NOW, client=real_client)
+    store.set(f"v1:energy:{DEVICE}", "kept", ex=glow.TTL_S)
+    glow_api.rsps.add(responses.GET, TARGETS_URL, json=answer)
+
+    assert provider.run_cycle() == 0
+
+    assert store.get(f"v1:energy:{DEVICE}") == "kept"
+    assert "Couldn't read the Glowmarkt accounts" in caplog.text
+    assert "not-an-object" not in caplog.text
+
+
 # --- The loop ------------------------------------------------------------------------------
 
 
-def test_a_tick_after_a_nudge_fetches_every_account_again(app, provider, glow_api):
-    add_device(app, DEVICE)
+def test_a_tick_after_a_nudge_fetches_every_account_again(provider, broker, glow_api):
+    broker.targets = [target(DEVICE)]
     provider.run_cycle()
     provider.nudged = True
     assert provider.run_cycle() == 0
@@ -216,9 +297,9 @@ def test_a_tick_after_a_nudge_fetches_every_account_again(app, provider, glow_ap
     assert provider.run_cycle() == 1
 
 
-def test_the_loop_tells_the_cycle_after_a_nudge_it_was_nudged(app, store, monkeypatch):
+def test_the_loop_tells_the_cycle_after_a_nudge_it_was_nudged(store, broker, monkeypatch):
     """Loop runs it: a nudge only fetches what's new (above), a tick everything."""
-    provider = glow.GlowProvider(read_only_app(), store)
+    provider = glow.GlowProvider(bare_app(), store, client=broker)
     cycles = []
     waits = iter([True, False])
 
@@ -236,7 +317,7 @@ def test_the_loop_tells_the_cycle_after_a_nudge_it_was_nudged(app, store, monkey
     assert cycles == [False, True, False]
 
 
-def test_main_runs_the_provider_on_the_read_only_database(monkeypatch):
+def test_main_runs_the_provider_in_the_loop(monkeypatch):
     served = []
     monkeypatch.setattr(loop, "serve", lambda *args: served.append(args))
 
@@ -245,9 +326,11 @@ def test_main_runs_the_provider_on_the_read_only_database(monkeypatch):
     assert served == [(glow.GlowProvider,)]
 
 
-def test_the_provider_cant_write_to_the_database(app, provider):
-    add_device(app, DEVICE)
-    with provider.app.app_context():
-        db.session.get_one(GlowmarktCredentials, account_of(DEVICE)).username = "changed"
-        with pytest.raises(Exception, match="readonly"):
-            db.session.commit()
+def test_the_provider_makes_its_client_from_the_environment(store, monkeypatch):
+    monkeypatch.setenv("BROKER_INTERNAL_URL", BROKER_URL)
+    monkeypatch.setenv("INTERNAL_API_TOKEN", "internal-token")
+
+    provider = glow.GlowProvider(bare_app(), store)
+
+    assert provider.client.base_url == BROKER_URL
+    assert provider.client.has_token
