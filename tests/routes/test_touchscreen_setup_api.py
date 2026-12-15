@@ -9,7 +9,11 @@ What each route takes and answers is the store contract's, whose examples are it
 locate.json's for the postcodes near): the answers here are checked against its models and those examples.
 """
 
+import contextlib
 import logging
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import patch
 from urllib.parse import parse_qsl, urlsplit
 
 import pytest
@@ -33,13 +37,14 @@ from broker.clients.tfl import API_BASE as TFL
 from broker.db import db
 from broker.models import DeviceConfig, TouchscreenSetup
 from broker.routes import setup_api
-from broker.services import bike_share, geoip
+from broker.services import bike_share, geoip, setup_location
 from tests.routes.test_touchscreen_setup_status import _api, _following, _key_saved, _report, _status
 from tests.routes.test_touchscreen_soloist import _save
 from tests.routes.test_touchscreens import _auth, _paired
 
 EXAMPLE = fixtures.load("locate.json")
 WIZARD = fixtures.load("setup_wizard.json")
+CONFIG_URL = "/api/devices/config"
 POSITION = EXAMPLE["near_postcodes_request"]
 POSTCODE = EXAMPLE["postcode"]
 LONDON = WIZARD["london_stops"]
@@ -692,6 +697,51 @@ def test_a_postcode_saved_at_once_puts_the_bike_share_around_the_phone_else_the_
     assert _bikes(app, at_location) == {"enabled": True, "position": around}
     assert _subscribed(app) == {_member(around)}
     assert ("v1:sub:changed", "") in app.extensions["redis"].published
+
+
+@responses.activate
+def test_the_save_holds_the_devices_lock_from_its_read_to_its_write(app, client, at_location):
+    """A section's save while the location is saved waits for it, so it doesn't turn the bike share off unseen.
+
+    Without the lock the location's save writes the bike share on again, as it read it before the section's save,
+    though that save had been answered 200.
+    """
+    etag = client.get(CONFIG_URL, query_string={"device_id": at_location}).headers["ETag"]
+    reading, go_on = threading.Event(), threading.Event()
+    real = setup_location.save
+
+    def read_then_saved(*args, **kwargs):
+        reading.set()
+        go_on.wait(timeout=5)
+        return real(*args, **kwargs)
+
+    def save_location():
+        saver = app.test_client()
+        saver.environ_base.update(client.environ_base)
+        return _api(saver, at_location, "location/save", WIZARD["save_request"])
+
+    def turn_bikes_off():
+        saver = app.test_client()
+        saver.environ_base.update(client.environ_base)
+        return saver.put(
+            f"{CONFIG_URL}/bikes",
+            json={"enabled": False, "position": MIDTOWN},
+            headers={"If-Match": etag},
+            query_string={"device_id": at_location},
+        )
+
+    with patch.object(setup_location, "save", side_effect=read_then_saved), ThreadPoolExecutor(2) as pool:
+        location = pool.submit(save_location)
+        assert reading.wait(timeout=5)
+        off = pool.submit(turn_bikes_off)
+        # It waits for the location's save to commit; without the lock it would be done by now.
+        with contextlib.suppress(TimeoutError):
+            off.result(timeout=0.5)
+        go_on.set()
+
+    # The section's save reads the config the location's save made: its If-Match is stale.
+    assert (location.result().status_code, off.result().status_code) == (200, 409)
+    assert _bikes(app, at_location) == {"enabled": True, "position": PHONE}
 
 
 @responses.activate
