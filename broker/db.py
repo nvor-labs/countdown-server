@@ -61,8 +61,14 @@ def _db_path() -> Path:
     return Path(os.environ.get("BROKER_DB_PATH", Path(__file__).resolve().parent.parent / "data" / "broker.db"))
 
 
-def _enable_foreign_keys(dbapi_conn: sqlite3.Connection, _record: ConnectionPoolEntry) -> None:
+def _configure_sqlite(dbapi_conn: sqlite3.Connection, _record: ConnectionPoolEntry) -> None:
+    """Set up each new connection: enforce the foreign keys, and wait up to 5s for a lock rather than failing at once.
+
+    The broker's threads and the providers share the file, so a connection can find it locked. Python's sqlite3 also
+    waits 5s by default (its timeout argument), but that is the driver's default, so it is set here explicitly.
+    """
     dbapi_conn.execute("PRAGMA foreign_keys = ON")
+    dbapi_conn.execute("PRAGMA busy_timeout = 5000")
 
 
 def _applied_revisions() -> set[str]:
@@ -136,6 +142,8 @@ def init_read_only_app(app: Flask) -> None:
     """
     app.config["SQLALCHEMY_DATABASE_URI"] = f"sqlite:///file:{_db_path()}?mode=ro&uri=true"
     db.init_app(app)
+    with app.app_context():
+        event.listen(db.engine, "connect", _configure_sqlite)
 
 
 def init_app(app: Flask) -> None:
@@ -148,5 +156,5 @@ def init_app(app: Flask) -> None:
     from . import models  # noqa: F401, PLC0415 -- registers the models on db.metadata (models imports db)
 
     with app.app_context():
-        event.listen(db.engine, "connect", _enable_foreign_keys)
+        event.listen(db.engine, "connect", _configure_sqlite)
         upgrade_db()

@@ -203,5 +203,9 @@ erDiagram
   defaults (480x800), not the size the screen registered with. Registering again doesn't update them.
 - **Read-only readers.** The glow and developer providers open the file with SQLite's `mode=ro` on a read-only mount.
   That works because the database uses the default rollback journal, not WAL (`tests/test_db.py` checks).
+- **Locks.** The broker's threads and the providers share the file. Every connection, read-only ones too, sets
+  `PRAGMA busy_timeout = 5000` (`db._configure_sqlite`), so one that finds the file locked waits up to 5s for the lock
+  before it fails with "database is locked". The journal stays rollback, not WAL, so a writer still waits for readers
+  to finish.
 - **Rate limits** for `/pair` codes and `/api/devices/register` are in memory, per IP, and reset on restart. They
   assume a single gunicorn worker.
