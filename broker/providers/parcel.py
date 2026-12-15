@@ -2,10 +2,12 @@
 
     python -m broker.providers.parcel
 
-It runs on providers/loop.py's loop, in read_only_app(), and decrypts the Parcel API keys itself
-(services/parcel_key.py), so they never leave the broker. For every device in `v1:sub:parcel` it asks Parcel for the
-owner's active deliveries with the owner's own key, and writes them to `v1:parcels:<device id>` (countdown-api's
-ParcelList) and whether Parcel took the key to `v1:parcels-status:<device id>` (ParcelsLinkStatus).
+It runs on providers/loop.py's loop. Each cycle it asks the broker's internal API (routes/internal/parcel.py) for the
+devices to poll: those showing parcels whose owner has a Parcel API key, each with the key (decrypted by the broker),
+the time zone its screen goes by and which parcels it shows. For each it asks Parcel for the owner's active deliveries
+with the owner's own key, and writes them to `v1:parcels:<device id>` (countdown-api's ParcelList) and whether Parcel
+took the key to `v1:parcels-status:<device id>` (ParcelsLinkStatus). If the broker can't be asked (or answers something
+unexpected), the cycle does nothing: what's stored stays until it expires, and the keys refused or backed off stay so.
 
 Parcel allows 20 requests an hour per key. A cycle runs every INTERVAL_S, and a device is only asked in the hours its
 screen is awake (POLL_FROM_HOUR..POLL_UNTIL_HOUR, in its time zone), so a key sees about three requests an hour by day
@@ -33,22 +35,20 @@ from zoneinfo import ZoneInfo
 
 from countdown_api import keys as store_keys
 from countdown_api import models as store_models
-from cryptography.fernet import InvalidToken
 
 from broker.clients import parcel as parcel_client
-from broker.db import db
-from broker.models import DeviceConfig
 from broker.providers import loop
+from broker.providers.internal_client import InternalApiError
 from broker.providers.loop import ProviderLoop
 from broker.services import render_jobs
-from broker.services.parcel_key import get_parcel_api_key
-from broker.services.renderer_config import timezone
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
     import redis
     from flask import Flask
+
+    from broker.providers.internal_client import InternalClient
 
 # Every 20 minutes by day: three requests an hour of the 20 Parcel allows, and a parcel's change shows within about a
 # quarter of an hour.
@@ -71,7 +71,8 @@ ALWAYS_SHOWN = frozenset({"out_for_delivery", "exception"})
 CARRIERS_TTL_S = 24 * 60 * 60
 TTL_S = store_keys.PARCELS_TTL_S
 STATUS_TTL_S = store_keys.PARCELS_STATUS_TTL_S
-DEFAULT_ZONE = "Europe/London"
+# Where the broker lists the devices to poll (routes/internal/parcel.py).
+TARGETS_PATH = "/internal/providers/parcel/targets"
 
 # Parcel's status codes (docs: api-view-deliveries) as the store contract's statuses. A code not here is "unknown".
 STATUSES = {
@@ -202,7 +203,7 @@ def validated(parcels: list[dict[str, Any]], now: datetime) -> str:
 
 @dataclass(frozen=True)
 class Wanted:
-    """A device in `v1:sub:parcel`, its key, the time zone its screen goes by and which parcels it shows."""
+    """A device the broker lists, its owner's key, the time zone its screen goes by and which parcels it shows."""
 
     device_id: str
     api_key: str
@@ -216,23 +217,58 @@ class Wanted:
         return self.days_ahead, self.kept_s
 
 
+class TargetsError(ValueError):
+    """The broker's list of devices isn't in the shape routes/internal/parcel.py gives. Its message has none of it."""
+
+
+def _int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def wanted_from(answer: dict[str, Any]) -> list[Wanted]:
+    """Return the devices to poll from the broker's answer; raise TargetsError if any of it isn't as expected."""
+    targets = answer.get("targets")
+    if not isinstance(targets, list):
+        msg = "no list of targets"
+        raise TargetsError(msg)
+    wanted = []
+    for target in targets:
+        if not isinstance(target, dict):
+            msg = "a target isn't an object"
+            raise TargetsError(msg)
+        device_id, api_key, zone = target.get("device_id"), target.get("api_key"), target.get("timezone")
+        days_ahead, kept_hours = target.get("days_ahead"), target.get("kept_hours")
+        if not (
+            isinstance(device_id, str)
+            and isinstance(api_key, str)
+            and isinstance(zone, str)
+            and (days_ahead is None or _int(days_ahead))
+            and _int(kept_hours)
+        ):
+            msg = "a target's fields aren't as expected"
+            raise TargetsError(msg)
+        wanted.append(Wanted(device_id, api_key, zone, days_ahead, kept_hours * 60 * 60))
+    return wanted
+
+
 class ParcelProvider(ProviderLoop):
     """Asks Parcel for every subscribed device's active deliveries each cycle, in the device's waking hours."""
 
     label = "Parcel"
 
-    def __init__(  # noqa: PLR0913 -- the clocks and Parcel's client are there for the tests
+    def __init__(  # noqa: PLR0913 -- the clocks and both clients are there for the tests
         self,
         app: Flask,
         store: redis.Redis,
         *,
         interval_s: int = INTERVAL_S,
         clock: Callable[[], float] = time.time,
+        client: InternalClient | None = None,
         deliveries: Callable[[str], list[dict[str, Any]]] = parcel_client.deliveries,
         carrier_names: Callable[[], dict[str, str]] = parcel_client.carrier_names,
     ) -> None:
         """See ProviderLoop; `deliveries` and `carrier_names` ask Parcel."""
-        super().__init__(app, store, clock)
+        super().__init__(app, store, clock, client=client)
         self._interval_s = interval_s
         self._deliveries = deliveries
         self._carrier_names = carrier_names
@@ -255,14 +291,13 @@ class ParcelProvider(ProviderLoop):
 
     def run_cycle(self) -> int:
         """Ask Parcel for every device that is due and write what came back; return how many keys were written."""
-        # The store's client decodes responses, so these are str.
-        device_ids = sorted(str(d) for d in self.store.smembers(store_keys.subscription(store_keys.PARCEL)))
-        with self.app.app_context():
-            try:
-                wanted = self._wanted(device_ids)
-            finally:
-                # Short transactions: the web app writes to the same SQLite file, and the polls take a while.
-                db.session.remove()
+        try:
+            wanted = wanted_from(self.client.get_json(TARGETS_PATH))
+        except (InternalApiError, TargetsError) as e:
+            # Before anything is forgotten below: an empty list here would ask the refused and backed-off keys again.
+            # The message has neither the URL nor the answer.
+            self.logger.warning("Parcel: couldn't list the devices to poll (%s); trying again next tick", e)
+            return 0
         current = {w.device_id for w in wanted}
         for state in (self._asked, self._refused, self._backoff_until):
             for gone in set(state) - current:
@@ -275,27 +310,6 @@ class ParcelProvider(ProviderLoop):
                 written += self._poll_device(want)
         self.logger.debug("Parcel: wrote %d keys for %d devices", written, len(wanted))
         return written
-
-    def _wanted(self, device_ids: list[str]) -> list[Wanted]:
-        """Return the subscribed devices that have a key (decrypted) and the zone of each."""
-        wanted = []
-        for device_id in device_ids:
-            try:
-                api_key = get_parcel_api_key(db, device_id)
-            except InvalidToken:
-                self.logger.warning("Parcel: can't decrypt the key of device %s", device_id)
-                continue
-            if not api_key:
-                continue
-            config = db.session.get(DeviceConfig, device_id)
-            if config is None:
-                wanted.append(Wanted(device_id, api_key, DEFAULT_ZONE))
-                continue
-            zone = timezone(config.postcode, config.tfl_stop_ids)
-            wanted.append(
-                Wanted(device_id, api_key, zone, config.parcels_days_ahead, config.parcels_kept_hours * 60 * 60)
-            )
-        return wanted
 
     def _due(self, want: Wanted) -> bool:
         """Whether this cycle asks Parcel for the device.

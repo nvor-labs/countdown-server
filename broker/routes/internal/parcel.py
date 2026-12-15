@@ -3,6 +3,50 @@
 Each route takes require_internal_auth (broker/internal_auth.py).
 """
 
-from flask import Blueprint
+from typing import TYPE_CHECKING
+
+from cryptography.fernet import InvalidToken
+from flask import Blueprint, current_app, jsonify
+
+from broker.db import db
+from broker.internal_auth import require_internal_auth
+from broker.models import DeviceConfig
+from broker.services.parcel_key import get_parcel_api_key
+from broker.services.renderer_config import timezone
+
+if TYPE_CHECKING:
+    from flask.typing import ResponseReturnValue
 
 bp = Blueprint("parcel", __name__, url_prefix="/parcel")
+
+
+@bp.get("/targets")
+@require_internal_auth
+def targets() -> ResponseReturnValue:
+    """List the screens the provider polls: those showing parcels whose owner has a Parcel API key that decrypts.
+
+    As pages._subscriptions picks `v1:sub:parcel`'s. Each with its owner's key (decrypted), the IANA time zone its
+    screen goes by, and which parcels it shows: `days_ahead` (None: any day) and `kept_hours`. By device id.
+    """
+    configs = db.session.scalars(
+        db.select(DeviceConfig).where(DeviceConfig.parcels_enabled).order_by(DeviceConfig.device_id)
+    ).all()
+    found = []
+    for config in configs:
+        try:
+            api_key = get_parcel_api_key(db, config.device_id)
+        except InvalidToken:
+            current_app.logger.warning("Parcel: can't decrypt the key of device %s", config.device_id)
+            continue
+        if not api_key:
+            continue
+        found.append(
+            {
+                "device_id": config.device_id,
+                "api_key": api_key,
+                "timezone": timezone(config.postcode, config.tfl_stop_ids),
+                "kept_hours": config.parcels_kept_hours,
+                "days_ahead": config.parcels_days_ahead,
+            }
+        )
+    return jsonify(targets=found)
