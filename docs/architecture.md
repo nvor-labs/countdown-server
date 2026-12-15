@@ -103,6 +103,7 @@ broker to trust them. The broker has no user table: the Pocket ID user id is sto
 | **App keys** | operator | OpenBao (`broker.env`) | Spotify client id and secret, the MusicKit key (signs Apple developer tokens), `TFL_APP_KEY` (only for the settings page's stop search). |
 | **`FLASK_SECRET_KEY`** | operator | OpenBao (`broker.env`) | Signs the session cookie, which holds only the Spotify OAuth state. |
 | **`STATUS_TOKEN`** | operator | OpenBao (`broker.env`) | Bearer for `GET /api/status/devices`. |
+| **`INTERNAL_API_TOKEN`** | operator | OpenBao (`internal.env`), given to the broker and its six providers | Bearer the providers call `/internal/providers/*` with (`broker/internal_auth.py`). Unset, that API answers 503. Never logged; Caddy never sends `/internal/*` to the broker. |
 | **`POCKET_ID_API_KEY`** | operator | OpenBao (`broker.env`) | A Pocket ID admin API key, which the sign-up flow uses to create users and add them to the `countdown` group (`POCKET_ID_COUNTDOWN_GROUP_ID`). |
 | **Tinyauth's Pocket ID client** | operator | OpenBao (`tinyauth.env`) | The OIDC client id and secret Pocket ID issued for Tinyauth. |
 | **Pocket ID's `ENCRYPTION_KEY`** | operator | OpenBao (`pocket-id.env`) | Encrypts what Pocket ID stores. Never changed after first start. |

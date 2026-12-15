@@ -24,6 +24,7 @@ from flask import Flask
 from redis.exceptions import RedisError
 
 from broker.db import init_read_only_app
+from broker.providers.internal_client import InternalClient
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -50,11 +51,23 @@ class ProviderLoop(ABC):
     # What the provider is called in its logs: "Developer".
     label: str
 
-    def __init__(self, app: Flask, store: redis.Redis, clock: Callable[[], float] = time.time) -> None:
-        """`clock` gives the time in epoch seconds (a parameter for the tests)."""
+    def __init__(
+        self,
+        app: Flask,
+        store: redis.Redis,
+        clock: Callable[[], float] = time.time,
+        *,
+        client: InternalClient | None = None,
+    ) -> None:
+        """`clock` gives the time in epoch seconds (a parameter for the tests).
+
+        `client` calls the broker's internal API; unset, it's made from the environment (InternalClient.from_env),
+        which needn't have its token for a provider that doesn't call it.
+        """
         self.app = app
         self.store = store
         self.clock = clock
+        self.client = client if client is not None else InternalClient.from_env()
         self.nudged = False
         self._stopping = threading.Event()
         self._pubsub: redis.client.PubSub | None = None

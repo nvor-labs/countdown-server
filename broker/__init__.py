@@ -21,6 +21,7 @@ from .routes import (
     clips,
     devices,
     frames,
+    internal,
     kiosk_health,
     location,
     pages,
@@ -108,6 +109,8 @@ def create_app() -> Flask:
     app.register_blueprint(frames.bp)
     app.register_blueprint(kiosk_health.bp)
     app.register_blueprint(status.bp)
+    # The providers' own API, outside /api: routes/internal.
+    app.register_blueprint(internal.bp)
 
     api_docs.init_app(app)
 
