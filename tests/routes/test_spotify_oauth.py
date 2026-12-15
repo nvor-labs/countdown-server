@@ -39,6 +39,16 @@ def test_callback_surfaces_spotify_error(paired_client):
     client, _device_id, _ = paired_client
     response = client.get("/auth/spotify/callback?error=access_denied")
     assert response.status_code == 400
+    assert b"access_denied" in response.data
+
+
+def test_callback_error_is_not_reflected_as_html(client):
+    # No sign-in needed: anyone can be sent a link to the callback with any `error` in it.
+    payload = "<script>alert(1)</script>"
+    response = client.get("/auth/spotify/callback", query_string={"error": payload})
+    assert response.status_code == 400
+    assert response.mimetype == "text/plain"
+    assert "text/html" not in response.content_type
 
 
 def test_callback_exchanges_code_and_stores_tokens(app, paired_client):
