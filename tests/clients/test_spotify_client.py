@@ -1,6 +1,6 @@
 """Spotify's OAuth client (broker/clients/spotify.py): the tokens the broker keeps, and refreshing them.
 
-The Web API calls, which take only an access token, are in tests/clients/test_spotify_api.py.
+The Web API calls, which take only an access token, are countdown's music provider's (nvorkinn/countdown).
 """
 
 import time

@@ -1,8 +1,9 @@
 """Removing a device's own data from the store when its accounts change or it changes hands.
 
-The providers write each device's data under keys of its own (the store contract's, countdown_api.keys):
+Countdown's providers (nvorkinn/countdown) write each device's data under keys of its own (the store contract's,
+countdown_api.keys):
 
-    v1:energy:<device id>         the glow-provider's Glowmarkt readings (TTL about a day)
+    v1:energy:<device id>         the glow provider's Glowmarkt readings (TTL about a day)
     v1:spotify:<device id>        the music provider's player (3 min)
     v1:spotify-top:<device id>    and its top lists (2 h)
     v1:developer:<device id>      the developer provider's GitHub summary and AI plans (15 min)
@@ -24,8 +25,8 @@ Three other keys are the device's, and are looked after where they're written:
 Left alone, each key lasts until its TTL, so an account unlinked, or a screen handed to someone else, could still show
 the old account's data until then. So whenever the broker removes or replaces an account it deletes the keys made from
 it, and whenever a device is unpaired, gets an owner other than the one it had, or is forgotten, it deletes them all.
-Always after the database's commit: the change is the database's, and the providers, which read the database, write
-the keys again only from what it says now.
+Always after the database's commit: the change is the database's, and the providers, which ask the broker for what's
+in it (broker/routes/internal), write the keys again only from what it says now.
 
 Redis that can't be asked doesn't fail the change: it's logged (the error's type only: a failed pipeline's text quotes
 its commands), and the keys lapse by their TTLs.
@@ -43,7 +44,7 @@ logger = logging.getLogger(__name__)
 
 
 def energy(device_id: str) -> list[str]:
-    """Return the keys made from the device's Glowmarkt account (the glow-provider's energy_key)."""
+    """Return the keys made from the device's Glowmarkt account (the glow provider's)."""
     return [store_keys.energy(device_id)]
 
 

@@ -1,6 +1,6 @@
 """A touchscreen's NRK podcasts: NRK's answers read into the contract's shapes, and the stored list a device reads.
 
-The NRK provider (broker/providers/nrk.py) writes each touchscreen's list to `v1:podcasts:<device id>` (StoredPodcasts),
+Countdown's NRK provider writes each touchscreen's list to `v1:podcasts:<device id>` (StoredPodcasts),
 which getPodcasts and getFeed's `podcasts` event answer from the store alone (stored()); getPodcastPlayback reads NRK
 as it's asked (playback()). Here is what makes the contract's shapes of NRK's:
 

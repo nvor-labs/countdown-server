@@ -33,20 +33,15 @@ IMAGE_NAME = "ghcr.io/nvorkinn/countdown-server"
 
 # How each service on the broker's image shows it has started: a URL that answers 200, or a line it logs once it's
 # running (and handles SIGTERM). In start order: the broker first, as it creates and migrates the database, and the
-# providers ask its internal API for what's in it. The check fails on a service compose has and this hasn't, so a new
+# provider asks its internal API for what's in it. The check fails on a service compose has and this hasn't, so a new
 # one gets a line here.
 STARTED = {
     "countdown-server": "http://127.0.0.1:5000/about",
-    "spotify-provider": "Starting the music provider",
-    "developer-provider": "Starting the developer provider",
-    "glow-provider": "Starting the glow provider",
-    "parcel-provider": "Starting the parcel provider",
-    "nrk-provider": "Starting the nrk provider",
     "bikes-map-provider": "Starting the bikes map provider",
 }
 
 # Stand-ins for what the deploy fetches from OpenBao into each env_file: the secrets broker.create_app() can't start
-# without, and the providers' Redis password and internal API token. Leaving out the optional ones keeps what they turn
+# without, and the provider's Redis password and internal API token. Leaving out the optional ones keeps what they turn
 # on off.
 ENV_FILES = {
     "broker.env": {

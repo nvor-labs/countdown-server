@@ -1,9 +1,9 @@
 """Jobs for the render pool: asking for a screen to be drawn now, rather than at the next minute's tick.
 
 countdown's render pool (its docs/stateless-renderers.md, "What queues a render") draws a screen when a
-job for it is on `v1:render:jobs`. Its ticker queues every pooled screen on the minute; the broker and its providers
-queue one sooner when what it shows has just changed (the developer provider on each cycle of a release, so a pooled
-screen follows the release at the burst's pace).
+job for it is on `v1:render:jobs`. Its ticker queues every pooled screen on the minute; the broker and the providers
+queue one sooner when what it shows has just changed (countdown's developer provider on each cycle of a release, so a
+pooled screen follows the release at the burst's pace).
 
 `enqueue` runs the store contract's enqueue script (countdown_api.scripts.ENQUEUE, which the pool runs too):
 `SET v1:render:queued:<id> NX` with QUEUED_TTL_MS, and only if that set it, `LPUSH v1:render:jobs <id>`. So a screen

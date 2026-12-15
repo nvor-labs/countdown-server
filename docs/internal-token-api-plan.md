@@ -219,6 +219,19 @@ Deploy Wave 3 to **dev**, then verify:
 > - **What replaces it:** gunicorn binds a second port, `0.0.0.0:5001`, beside `5000`, and compose publishes it as `127.0.0.1:5001:5001`, on the host's loopback only. Countdown's providers set `BROKER_INTERNAL_URL=http://127.0.0.1:5001`, with the same `INTERNAL_API_TOKEN`.
 > - **What the port serves:** only `/internal/*`. A request there bypasses Caddy, which strips and sets the login's `Remote-*` headers, so the broker answers 404 for any other path (`OnlyInternalOnItsPort`, `broker/internal_auth.py`, outermost in the WSGI stack). It reads the port from gunicorn's `SERVER_PORT`, which is the accepting socket's port; the `Host` header can't change it, and `ProxyFix` trusts no `X-Forwarded-Port`.
 > - **What stays:** port `5000` isn't published and still serves `/internal` for the broker's own providers (bikes map stays in countdown-server). The healthcheck stays on `5000`. The `countdown_internal` network is left in place, unused, for a later cleanup.
+>
+> Progress (2026-12-15):
+> - **countdown's ports, all merged.** nvorkinn/countdown#469 adds the internal API's client to countdown's providers. The ports are countdown #470 (glow), #472 (nrk), #473 (developer and parcel) and #474 (music). Countdown #476 adds their console scripts and compose services in the `broker-providers` profile, which no deploy turns on. Each runs on `ProviderRunner`, on the host's network, and calls `BROKER_INTERNAL_URL=http://127.0.0.1:5001`.
+> - **countdown-server #782:** puts a screen with only Apple Music on into `v1:sub:spotify`. countdown's music port fetches only the targets in that set, and countdown-server's own copy didn't need them there. Released in **v3.139.0**, which has to be on prod before the cutover.
+> - **The cutover, countdown-server's half** (`refactor/remove-moved-providers`): compose drops `spotify-provider`, `nrk-provider`, `developer-provider`, `parcel-provider` and `glow-provider`, and the `countdown_internal` network. The deploy's `docker compose up --remove-orphans` (`scripts/deploy-context.sh`) stops and removes their containers. The five modules and their tests go, with the code only they used:
+>   - `clients/glowmarkt.py`, `clients/parcel.py` and `clients/spotify_api.py`;
+>   - `services/developer.py`, `clients/github.py`, `clients/workflow_graph.py` and `clients/ai_plans.py`;
+>   - `services/music.py` and `album_art.py`;
+>   - `apple_music_api.recently_played`;
+>   - the `tzdata` dependency.
+>
+>   The `/internal/providers/*` routes, `require_internal_auth` and the loopback listener all stay: countdown's ports call them. So do `providers/loop.py` and `providers/internal_client.py`, which the bikes map provider runs on. It ships in the same window as countdown's PR that takes the five out of their profile, and countdown's release goes first, so for a few minutes both write the same keys, which is harmless.
+> - **Not done:** step 1 below, the `owner_repo` field in countdown-api's `store.yaml`.
 
 1. **1 Claude worker in `countdown-api`:** Promote `/internal/providers/*` schemas into `store.yaml` + add an `owner_repo` field to every Redis data key so CI enforces single-writer ownership across both repos.
 2. **Up to 3 concurrent Claude workers in `countdown`:**

@@ -17,11 +17,9 @@ dependencies = [
     "werkzeug",
     "click",
     "maxminddb",
-    # Reads workflow files for the release graphs (broker/clients/workflow_graph.py).
+    # Not the broker's: scripts/check_image_starts.py reads docker-compose.yml with the image's PyYAML (see deptry below).
     "pyyaml",
     "redis",
-    # The IANA time zones for zoneinfo (the glow-provider asks Glowmarkt in each screen's), whatever the image has.
-    "tzdata",
     # The store contract: the vendor/countdown-api submodule (see [tool.uv.sources]).
     "countdown-api",    # Validates the providers' stored values against the contract's models (broker/services/panels.py).
     "pydantic",
@@ -91,9 +89,9 @@ extend_exclude = ["vendor"]
 [tool.deptry.per_rule_ignores]
 # Pillow: only scripts/build_picker_pictures.py, a dev tool run with `uv run --with pillow`.
 DEP001 = ["PIL"]
-# tzdata is never imported: zoneinfo reads it from site-packages on images without a system tz database
-# (the python slim image has none), so it has to stay a runtime dependency.
-DEP002 = ["tzdata"]
+# pyyaml is never imported by the broker: the image keeps it for scripts/check_image_starts.py, which CI runs with the
+# image's Python to read docker-compose.yml, so it has to stay a runtime dependency.
+DEP002 = ["pyyaml"]
 # fakeredis: only scripts/dev_server.py (the local settings site), a dev tool, outside the tests.
 # responses: only scripts/e2e_server.py (the browser tests' server), the same.
 DEP004 = ["fakeredis", "responses"]

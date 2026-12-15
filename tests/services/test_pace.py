@@ -11,10 +11,10 @@ from unittest.mock import Mock, patch
 import fakeredis
 import pytest
 import redis
+from countdown_api import keys as store_keys
 
 from broker.db import db
 from broker.models import DeviceConfig
-from broker.providers import developer, music
 from broker.services import pace
 from broker.services.pace import (
     HINT_FLOOR_S,
@@ -285,22 +285,22 @@ def _hints(app, device_id, now=MINUTE):
         return pace.screen_hints(device_id, now)
 
 
-def test_the_developer_panel_has_the_key_the_developer_provider_writes(app, screen):
+def test_the_developer_panel_has_the_contracts_key_the_developer_provider_writes(app, screen):
     device_id = screen(developer=True)
 
     with app.app_context():
         keys = pace.hint_keys(db.session.get_one(DeviceConfig, device_id))
 
-    assert keys == [developer.pace_key(device_id)] == [f"v1:pace:developer:{device_id}"]
+    assert keys == [store_keys.pace(store_keys.DEVELOPER, device_id)] == [f"v1:pace:developer:{device_id}"]
 
 
-def test_the_music_area_has_the_key_the_music_provider_writes(app, screen):
+def test_the_music_area_has_the_contracts_key_the_music_provider_writes(app, screen):
     device_id = screen(spotify=True)
 
     with app.app_context():
         keys = pace.hint_keys(db.session.get_one(DeviceConfig, device_id))
 
-    assert keys == [music.pace_key(device_id)] == [f"v1:pace:spotify:{device_id}"]
+    assert keys == [store_keys.pace(store_keys.SPOTIFY, device_id)] == [f"v1:pace:spotify:{device_id}"]
 
 
 def test_both_panels_have_both_keys(app, screen):

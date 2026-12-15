@@ -1,4 +1,4 @@
-"""The internal API of the glow provider (broker/providers/glow.py), at /internal/providers/glow.
+"""The internal API of the glow provider (countdown's, countdown_providers/glow), at /internal/providers/glow.
 
 Each route takes require_internal_auth (broker/internal_auth.py).
 """

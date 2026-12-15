@@ -61,7 +61,7 @@ def test_only_the_broker_mounts_the_database():
 def test_no_provider_has_the_brokers_secrets_or_settings():
     """Only Redis's password and the internal API's token: the credentials and their key stay in the broker."""
     providers = _all_providers()
-    assert len(providers) == 6
+    assert set(providers) == {"bikes-map-provider"}
     assert {name: s.get("env_file") for name, s in providers.items()} == {
         name: ["redis.env", "internal.env"] for name in providers
     }
@@ -75,16 +75,6 @@ def test_every_provider_starts_once_the_broker_and_redis_are_healthy():
             "countdown-server": {"condition": "service_healthy"},
             "redis": {"condition": "service_healthy"},
         }, name
-
-
-def test_the_broker_and_redis_share_a_network_for_countdowns_providers():
-    """The network the plan had countdown's providers join, by its name; on the host's network, they use loopback.
-
-    Redis stays on the default network too, where the broker's own providers and the Redis viewer reach it.
-    """
-    assert COMPOSE["networks"]["countdown_internal"]["name"] == "countdown_internal"
-    assert "countdown_internal" in _networks(COMPOSE["services"]["countdown-server"])
-    assert _networks(COMPOSE["services"]["redis"]) == {"default", "countdown_internal"}
 
 
 def test_the_database_is_a_named_volume_not_a_path_on_the_runner():
@@ -173,7 +163,7 @@ def _networks(service: dict) -> set[str]:
 def test_the_broker_and_every_provider_have_the_internal_api_token():
     """The broker checks it on /internal/*, and the providers send it (broker/providers/internal_client.py)."""
     providers = _all_providers()
-    assert len(providers) == 6
+    assert providers
     for name, service in {"countdown-server": COMPOSE["services"]["countdown-server"], **providers}.items():
         assert "INTERNAL_API_TOKEN" in _env_file_names(service), name
 

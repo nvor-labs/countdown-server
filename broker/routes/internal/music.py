@@ -1,4 +1,4 @@
-"""The internal API of the music provider (broker/providers/music.py), at /internal/providers/music.
+"""The internal API of the music provider (countdown's, countdown_providers/music), at /internal/providers/music.
 
 What the provider needs from the database, so it never opens it: which screens show music (targets), a Spotify access
 token for each (spotify-token, refreshed here), the Apple Music tokens (apple-music-token, the developer token signed

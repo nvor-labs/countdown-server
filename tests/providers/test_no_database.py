@@ -31,7 +31,7 @@ def _loaded_by(module: str) -> set[str]:
 
 
 def test_every_provider_is_checked():
-    assert len(PROVIDERS) == 6
+    assert PROVIDERS == ["broker.providers.bikes_map"]
 
 
 @pytest.mark.parametrize("module", PROVIDERS)

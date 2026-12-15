@@ -1,12 +1,13 @@
 """The guard on the broker's internal API (/internal/*): the routes the providers call, with a token they share.
 
-Two ways in, both left out of the login proxy. The broker's own providers call it on the compose network, by the
-broker's container name and its main port (docker-compose.yml's BROKER_INTERNAL_URL). Countdown's providers run on the
-host's network, so they call it on the internal port, INTERNAL_PORT: gunicorn's second listener, which compose
-publishes on the host's loopback only, and which answers nothing but /internal/* (OnlyInternalOnItsPort). Caddy
-answers 404 for /internal/* on every name it serves, and the broker sends no CORS headers on it (cors.py doesn't list
-it), so no browser can use it either. The token (INTERNAL_API_TOKEN, internal.env) is its only login: neither way in
-goes through the login proxy, so the Remote-* and X-Authentik-* headers prove nothing here and are never read.
+Two ways in, both left out of the login proxy. The bikes map provider, the one this repository runs, calls it on the
+compose network, by the broker's container name and its main port (docker-compose.yml's BROKER_INTERNAL_URL).
+Countdown's providers run on the host's network, so they call it on the internal port, INTERNAL_PORT: gunicorn's second
+listener, which compose publishes on the host's loopback only, and which answers nothing but /internal/*
+(OnlyInternalOnItsPort). Caddy answers 404 for /internal/* on every name it serves, and the broker sends no CORS
+headers on it (cors.py doesn't list it), so no browser can use it either. The token (INTERNAL_API_TOKEN, internal.env)
+is its only login: neither way in goes through the login proxy, so the Remote-* and X-Authentik-* headers prove
+nothing here and are never read.
 """
 
 import functools

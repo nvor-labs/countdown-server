@@ -1,4 +1,7 @@
-"""The broker's internal API, /internal/providers/*: what its providers read and write through the broker.
+"""The broker's internal API, /internal/providers/*: what the providers read and write through the broker.
+
+The bikes map provider is this repository's; the glow, music, developer, parcel and NRK providers are countdown's
+(nvorkinn/countdown), which call it on the broker's loopback port (internal_auth.py).
 
 Each provider's routes are in a module of its own, on a blueprint registered here, so adding one provider's touches no
 other's. Every route takes require_internal_auth (internal_auth.py), and is outside /api: not in countdown-api's

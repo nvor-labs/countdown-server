@@ -218,9 +218,10 @@ erDiagram
 
 ## One owner, in WAL mode
 
-Only the broker opens `broker.db`. The six providers ask it over its internal API (`/internal/providers/*`,
-`broker/routes/internal`) for what they need from the database, and post back what they'd write; none mounts the data
-volume (`tests/test_compose.py` checks) or imports the database code (`tests/providers/test_no_database.py` checks).
+Only the broker opens `broker.db`. The providers (the bikes map provider here, and countdown's) ask it over its
+internal API (`/internal/providers/*`, `broker/routes/internal`) for what they need from the database, and post back
+what they'd write. The bikes map provider doesn't mount the data volume (`tests/test_compose.py` checks) or import the
+database code (`tests/providers/test_no_database.py` checks), and countdown's are another project's containers.
 The credentials stay in the broker too: the providers have neither `broker.env` nor `CREDENTIAL_ENCRYPTION_KEY`.
 
 With one process on the file, it runs in SQLite's write-ahead log mode. Every connection sets, in
