@@ -443,6 +443,44 @@ def test_two_saves_at_once_of_one_version_save_only_one(app, client, touchscreen
         assert db.session.get_one(DeviceConfig, touchscreen).theme_colour == saved
 
 
+def test_a_settings_form_save_waits_for_a_section_save_of_its_device(app, client, touchscreen):
+    """The form's save (pages.py) takes the device's lock too, so it can't commit between a save's If-Match and write.
+
+    Had it, the section's save would write over it, from the version before it, and answer 200 for that.
+    """
+    etag = _version(client, headers=_auth())
+    checked, go_on = threading.Event(), threading.Event()
+    real = devices._set_section
+
+    def checked_then_saved(*args, **kwargs):
+        checked.set()
+        go_on.wait(timeout=5)
+        return real(*args, **kwargs)
+
+    def save_section():
+        return _save(
+            app.test_client(), "style", {"skin": "night", "colour": "navy", "dynamic": False}, etag, headers=_auth()
+        )
+
+    def save_form():
+        saver = app.test_client()
+        saver.environ_base.update(client.environ_base)
+        return saver.post(f"/device/{touchscreen}", data={"theme": "night", "theme_colour": "plum"})
+
+    with patch.object(devices, "_set_section", side_effect=checked_then_saved), ThreadPoolExecutor(2) as pool:
+        section = pool.submit(save_section)
+        assert checked.wait(timeout=5)
+        form = pool.submit(save_form)
+        # It waits for the section's save to commit; without the lock it would be done by now.
+        with contextlib.suppress(TimeoutError):
+            form.result(timeout=0.5)
+        go_on.set()
+
+    assert (section.result().status_code, form.result().status_code) == (200, 302)
+    with app.app_context():
+        assert db.session.get_one(DeviceConfig, touchscreen).theme_colour == "plum"
+
+
 @pytest.mark.parametrize(
     ("section", "body"),
     [

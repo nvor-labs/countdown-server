@@ -55,7 +55,15 @@ from broker.models import Device, DeviceConfig
 from broker.routes.location import MAX_LATITUDE, MAX_LONGITUDE, NearbyPostcodes, _postcodes_near
 from broker.routes.pages import _contract_errors, _publish_saved
 from broker.routes.place_search import _same_place
-from broker.services import config_sections, geoip, setup_location, soloist, spotify_sign_in, touchscreen_setup
+from broker.services import (
+    config_sections,
+    device_locks,
+    geoip,
+    setup_location,
+    soloist,
+    spotify_sign_in,
+    touchscreen_setup,
+)
 from broker.services.postcodes import normalize_postcode, postcode_country
 
 if TYPE_CHECKING:
@@ -313,28 +321,31 @@ def _save(
     `position` is the postcode's and `phone` the phone's own: the weather's town and the bike share are at the phone's,
     else the postcode's. The phone is where the touchscreen is, even when the postcode was typed because none was
     offered near it (outside the UK and the US). After the setup it saves the same, and the setup stays done.
+
+    The save holds the device's lock (device_locks.saving) from its read of the config to its commit, as the API's
+    saves do; the weather's town is looked up before, as it doesn't depend on the config.
     """
-    config = db.session.get_one(DeviceConfig, g.device_id)
     where = phone or position
     # The weather is the town's there. Not found, or not to be had just now, it stays as it was.
     place = _weather_place(*where) if where is not None else None
-    try:
-        # Refused, it isn't a postcode after all.
-        refused = setup_location.save(config, postcode, place, ticked, where)
-        problem = "not_a_postcode" if refused is not None else None
-    except setup_location.NotStopsError as error:
-        # Not what the wizard was offered: a malformed body, in the API's usual words.
-        db.session.rollback()
-        return {"error": str(error)}, 400
-    except config_sections.SectionUnavailableError:
-        problem = "unavailable"
-    if problem is None and _contract_errors(config):
-        problem = "unavailable"
-    if problem is not None:
-        db.session.rollback()
-        return _error(problem, 422)
-    saved_postcode, saved_stops = config.postcode, len(ticked[: setup_location.MOST_STOPS])
-    db.session.commit()
+    with device_locks.saving(g.device_id) as config:
+        try:
+            # Refused, it isn't a postcode after all.
+            refused = setup_location.save(config, postcode, place, ticked, where)
+            problem = "not_a_postcode" if refused is not None else None
+        except setup_location.NotStopsError as error:
+            # Not what the wizard was offered: a malformed body, in the API's usual words.
+            db.session.rollback()
+            return {"error": str(error)}, 400
+        except config_sections.SectionUnavailableError:
+            problem = "unavailable"
+        if problem is None and _contract_errors(config):
+            problem = "unavailable"
+        if problem is not None:
+            db.session.rollback()
+            return _error(problem, 422)
+        saved_postcode, saved_stops = config.postcode, len(ticked[: setup_location.MOST_STOPS])
+        db.session.commit()
     _publish_saved(g.device_id, turned=False)
     touchscreen_setup.location_done(g.device_id)
     return {"postcode": saved_postcode, "place": place["name"] if place else None, "stop_count": saved_stops}, 200

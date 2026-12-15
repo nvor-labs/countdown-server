@@ -46,7 +46,6 @@ Each route but the feed, which streams, declares its request and answers with th
 import dataclasses
 import functools
 import os
-from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -79,7 +78,6 @@ from cryptography.fernet import InvalidToken
 from flask import Blueprint, Response, after_this_request, current_app, jsonify, request
 from pydantic import ConfigDict, RootModel
 from redis import RedisError
-from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from werkzeug.exceptions import RequestedRangeNotSatisfiable
 from werkzeug.wsgi import FileWrapper
@@ -112,7 +110,7 @@ from broker.services import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator
+    from collections.abc import Callable
     from typing import BinaryIO
 
     from flask.typing import ResponseReturnValue
@@ -341,7 +339,7 @@ def put_config(device_id: str) -> ResponseReturnValue:
         return jsonify(error="only a paired touchscreen saves its own config; set it up on the settings site"), 409
     if not accounts.approves_device_save(device):
         return jsonify(error="the device's owner hasn't approved this save"), 403
-    with _saving(device_id) as config:
+    with device_locks.saving(device_id) as config:
         current = renderer_config.build(config, pairing_code=None)
         if_match = request.headers.get("If-Match")
         if if_match is not None and config_sections.version_of(current) not in _etags(if_match):
@@ -402,7 +400,7 @@ def put_config_section(device_id: str, section: str, *, by_device: bool) -> Resp
     if_match = request.headers.get("If-Match")
     if if_match is None:
         return jsonify(error="send the config's version (its ETag) as If-Match"), 428
-    with _saving(device_id) as config:
+    with device_locks.saving(device_id) as config:
         current = renderer_config.build(config, pairing_code=None)
         if config_sections.version_of(current) not in _etags(if_match):
             return _stale()
@@ -446,28 +444,6 @@ def _set_section(config: DeviceConfig, section: str, value: object) -> ResponseR
     if _contract_errors(config):
         return jsonify(error=f"not a {section} the contract allows for a {config.device.type}"), 400
     return None
-
-
-@contextmanager
-def _saving(device_id: str) -> Generator[DeviceConfig]:
-    """Hold the device's lock (services/device_locks.py) for the block, and give it the device's settings, read afresh.
-
-    So two saves of one version can't both pass the If-Match check: the second reads the config once the first has
-    committed (or rolled back), and its If-Match is stale. The broker's one gunicorn worker runs requests in threads
-    (gunicorn.conf.py), and SQLite has no FOR UPDATE (SQLAlchemy leaves it out), so the database doesn't keep them
-    apart. A save that raises is rolled back before the lock is let go.
-    """
-    with device_locks.held(device_id):
-        try:
-            yield db.session.scalars(
-                select(DeviceConfig)
-                .where(DeviceConfig.device_id == device_id)
-                .with_for_update()
-                .execution_options(populate_existing=True)
-            ).one()
-        except BaseException:
-            db.session.rollback()
-            raise
 
 
 def _etags(header: str, *, weak: bool = False) -> set[str]:

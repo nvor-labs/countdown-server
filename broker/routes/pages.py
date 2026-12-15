@@ -68,6 +68,7 @@ from broker.services import (
     bike_share_members,
     config_sections,
     config_store,
+    device_locks,
     frame_image,
     frame_record,
     geoip,
@@ -699,6 +700,27 @@ def _save_device_config(device_id: str) -> ResponseReturnValue:
 
     The saved settings must make a config the contract allows for the device's type (_contract_errors), and a field
     that's another type's is refused (TYPE_FIELDS).
+
+    The save holds the device's lock (device_locks.saving) from its read of the config to its commit, as the API's
+    saves do, so it can't come between one's If-Match check and its write. The form has no version to check: a save
+    that waited for another reads the config that one saved, keeps from it what wasn't posted, and saves what was.
+    """
+    with device_locks.saving(device_id) as config:
+        errors, turned = _set_posted(config)
+        if errors:
+            db.session.rollback()
+        else:
+            db.session.commit()
+    if errors:
+        return _render_device_config(device_id, errors=[*errors, "Nothing was saved."]), 400
+    _publish_saved(device_id, turned=turned)
+    return redirect(url_for("pages.device_config", device_id=device_id))
+
+
+def _set_posted(config: DeviceConfig) -> tuple[list[str], bool]:
+    """Set the settings posted to the config (not committed); return what's wrong with them, and whether it turned.
+
+    With anything wrong nothing is meant to be saved, and the config may be left half set: roll it back.
     """
     raw_stops = request.form.get("stops_order", "")
     stop_ids = [s.strip() for s in raw_stops.split(",") if s.strip()]
@@ -706,7 +728,6 @@ def _save_device_config(device_id: str) -> ResponseReturnValue:
     raw_postcode = request.form.get("postcode", "")
     postcode = normalize_postcode(raw_postcode)
 
-    config = db.session.get_one(DeviceConfig, device_id)
     device_type = config.device.type
     choices = {field: request.form.get(field, _choice_value(config, field)) for field in CHOICES}
     # Only on a page with the picker (layout_choices), so a save from one without keeps what's stored. Any of the
@@ -745,7 +766,7 @@ def _save_device_config(device_id: str) -> ResponseReturnValue:
         errors.append(f"How long delivered parcels stay must be one of {', '.join(PARCEL_KEPT_HOURS.values())}.")
     # postcode is never None here (that is an error above), but saying so lets type checkers see it.
     if errors or postcode is None:
-        return _render_device_config(device_id, errors=[*errors, "Nothing was saved."]), 400
+        return errors, False
 
     weather_place.store(config, place)
     household_address.store(config, address)
@@ -758,12 +779,7 @@ def _save_device_config(device_id: str) -> ResponseReturnValue:
     for field, value in numbers.items():
         setattr(config, field, int(value))
     config.layout = layout
-    if errors := _contract_errors(config):
-        db.session.rollback()
-        return _render_device_config(device_id, errors=[*errors, "Nothing was saved."]), 400
-    db.session.commit()
-    _publish_saved(device_id, turned=turned)
-    return redirect(url_for("pages.device_config", device_id=device_id))
+    return _contract_errors(config), turned
 
 
 def _set_integrations(config: DeviceConfig, device_type: DeviceType) -> None:
