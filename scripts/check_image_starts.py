@@ -51,6 +51,8 @@ ENV_FILES = {
         "CREDENTIAL_ENCRYPTION_KEY": base64.urlsafe_b64encode(os.urandom(32)).decode(),  # a Fernet key
     },
     "redis.env": {"REDIS_PASSWORD": "ci"},
+    # The token the providers call the broker's internal API with (broker/internal_auth.py).
+    "internal.env": {"INTERNAL_API_TOKEN": "ci"},
 }
 
 # And the real settings, which aren't secret: dev's, as the other environments' have the same keys.

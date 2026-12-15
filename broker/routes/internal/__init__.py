@@ -1,0 +1,17 @@
+"""The broker's internal API, /internal/providers/*: what its providers read and write through the broker.
+
+Each provider's routes are in a module of its own, on a blueprint registered here, so adding one provider's touches no
+other's. Every route takes require_internal_auth (internal_auth.py), and is outside /api: not in countdown-api's
+contract, not on the screens' API, and with no CORS headers.
+"""
+
+from flask import Blueprint
+
+from broker.internal_auth import no_store
+
+from . import bikes_map, developer, glow, music, nrk, parcel
+
+bp = Blueprint("internal", __name__, url_prefix="/internal/providers")
+for provider in (bikes_map, developer, glow, music, nrk, parcel):
+    bp.register_blueprint(provider.bp)
+bp.after_app_request(no_store)

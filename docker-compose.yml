@@ -23,6 +23,12 @@ x-request-logging: &request-logging
 x-redis-url: &redis-url
   REDIS_URL: redis://redis:6379/0
 
+# Where the providers call the broker's internal API (/internal/providers/*, broker/routes/internal), with the token
+# internal.env gives both sides: the broker by its container name on the default network, which every provider is on.
+# Caddy never sends /internal/* to the broker (its labels below), so nothing outside the compose network reaches it.
+x-broker-internal-url: &broker-internal-url
+  BROKER_INTERNAL_URL: http://countdown-server:5000
+
 # Where the broker forwards the screens' logs and metrics: VictoriaLogs and VictoriaMetrics by their service names on
 # the default network (the broker no longer shares the host's loopback, which is what its built-in defaults assume).
 x-victoria-urls: &victoria-urls
@@ -71,6 +77,7 @@ services:
       - broker.env
       - redis.env
       - settings.env
+      - internal.env
     environment:
       <<: [*request-logging, *redis-url, *victoria-urls]
       SESSION_COOKIE_SECURE: "true"
@@ -147,8 +154,16 @@ services:
       caddy_0.handle_2.header_0: '@wizard_assets Cache-Control "max-age=31536000, immutable"'
       caddy_0.handle_2.header_1: "@wizard_pages Cache-Control no-cache"
       caddy_0.handle_2.file_server.hide: ".*"
-      caddy_0.handle_3.import: countdown_auth
-      caddy_0.handle_3.reverse_proxy: "{{upstreams 5000}}"
+      # The broker's internal API (broker/routes/internal), which only its providers call, over the compose network:
+      # not served here, before the login. Its own handle with a matcher, so Caddy tries it before the catch-all below,
+      # which has none. (A handle's suffix must be a number: caddy-docker-proxy reads `handle_internal` as a directive
+      # of that name.) The screens' API never sends /internal/* to the broker either: API_HOST answers 404 and
+      # LEGACY_HOST redirects here.
+      caddy_0.@internal.path: /internal /internal/*
+      caddy_0.handle_3: "@internal"
+      caddy_0.handle_3.respond: "404"
+      caddy_0.handle_4.import: countdown_auth
+      caddy_0.handle_4.reverse_proxy: "{{upstreams 5000}}"
       # The bare domain has nothing of its own: send it to the settings site, keeping the path (so the apex's /about
       # works). A temporary redirect, so browsers don't remember it if the apex ever gets a page. Needs A records for
       # both names pointing at the edge, or Caddy can't get a certificate.
@@ -198,7 +213,9 @@ services:
       - broker.env
       - redis.env
       - settings.env
-    environment: *redis-url
+      - internal.env
+    environment:
+      <<: [*redis-url, *broker-internal-url]
     stop_grace_period: 30s
 
   # The NRK provider (broker/providers/nrk.py): each touchscreen's NRK podcasts, with its owner's favourites and
@@ -216,7 +233,9 @@ services:
       - broker.env
       - redis.env
       - settings.env
-    environment: *redis-url
+      - internal.env
+    environment:
+      <<: [*redis-url, *broker-internal-url]
     stop_grace_period: 30s
 
   # The developer provider (broker/providers/developer.py): each screen's developer panel (GitHub and AI plans) into
@@ -234,7 +253,9 @@ services:
     env_file:
       - broker.env
       - redis.env
-    environment: *redis-url
+      - internal.env
+    environment:
+      <<: [*redis-url, *broker-internal-url]
     stop_grace_period: 30s
 
   # The parcel provider (broker/providers/parcel.py): each screen's active Parcel deliveries into Redis, every 20 minutes
@@ -251,7 +272,9 @@ services:
     env_file:
       - broker.env
       - redis.env
-    environment: *redis-url
+      - internal.env
+    environment:
+      <<: [*redis-url, *broker-internal-url]
     stop_grace_period: 30s
 
   # The bikes map provider (broker/providers/bikes_map.py): the Bikes tab's map round each touchscreen's bike-share
@@ -270,7 +293,9 @@ services:
     env_file:
       - broker.env
       - redis.env
-    environment: *redis-url
+      - internal.env
+    environment:
+      <<: [*redis-url, *broker-internal-url]
     # A cut takes seconds: let the one under way finish.
     stop_grace_period: 30s
 
@@ -288,7 +313,9 @@ services:
     env_file:
       - broker.env
       - redis.env
-    environment: *redis-url
+      - internal.env
+    environment:
+      <<: [*redis-url, *broker-internal-url]
     depends_on:
       redis:
         condition: service_healthy

@@ -436,6 +436,11 @@ fields they don't know.
   specified in countdown-api's `store.yaml` as well. On the host,
   `docker exec countdown-server flask --app wsgi routes` lists the same routes in a terminal.
 - **`GET /about`** is a public page about the display (no login), with pictures in `broker/static/display/`.
+- **`/internal/providers/*`** is the providers' own API (`broker/routes/internal/`, a module per provider), which they
+  call over the compose network at `BROKER_INTERNAL_URL` (`http://countdown-server:5000`) with
+  `Authorization: Bearer <INTERNAL_API_TOKEN>` (`broker/providers/internal_client.py`). Caddy never sends `/internal/*`
+  to the broker, the broker sends no CORS headers on it and nothing in it is cached (`no-store`). Without
+  `INTERNAL_API_TOKEN` it answers 503.
 - **`GET /api/status/devices`** lists every device's `device_name`, `created_at`, `paired_at` and `last_seen_at`, for a
   Home Assistant REST sensor. It needs `Authorization: Bearer <STATUS_TOKEN>`, and is a 404 while `STATUS_TOKEN` is
   unset.
@@ -630,7 +635,8 @@ Every secret is in [OpenBao](https://openbao.vorkinn.org), as a key of a KV v2 s
 domain rather than by repository: `countdown/dev/...` and `countdown/prod/...` for one environment's, `countdown/...`
 for what both share (Spotify, TfL), and `infra/...` for what other projects share too. cloud-stack's
 `openbao/mapping.tsv` is the layout, and which role reads each path. `secrets-map.json` says which `<path>#<key>` fills
-which variable of which `.env` file (`broker.env`, `caddy.env` (the log ingest token), `redis.env` and, where this repo
+which variable of which `.env` file (`broker.env`, `caddy.env` (the log ingest token), `internal.env` (the token the
+providers call the broker's internal API with), `redis.env` and, where this repo
 runs the edge, `tinyauth.env` and `pocket-id.env`); `.env.example` lists the broker's for local development. Settings
 that aren't secret are in `config/<environment>.env` and `docker-compose.yml`. Pocket ID's API key for the sign-up flow
 reaches the broker as `POCKET_ID_API_KEY`, with `POCKET_ID_COUNTDOWN_GROUP_ID` (both in `broker.env`) and

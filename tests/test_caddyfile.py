@@ -80,12 +80,13 @@ def test_only_sign_up_about_the_touchscreens_people_pages_and_static_files_skip_
         "/static/*",
     ]
     assert labels["caddy_0.handle_1"] == "@public"
-    # The catch-all: everything else on the settings site imports the login.
-    assert "caddy_0.handle_3" not in labels
-    assert labels["caddy_0.handle_3.import"] == "countdown_auth"
-    assert labels["caddy_0.handle_3.reverse_proxy"] == "{{upstreams 5000}}"
-    assert not any(key.startswith(f"caddy_0.handle_{n}.import") for key in labels for n in (0, 1))
-    assert not any(key.startswith("caddy_0.handle_4") for key in labels)
+    # The catch-all: everything else on the settings site imports the login. It has no matcher, which is what makes
+    # Caddy sort it after every handle that has one, whatever its number.
+    assert "caddy_0.handle_4" not in labels
+    assert labels["caddy_0.handle_4.import"] == "countdown_auth"
+    assert labels["caddy_0.handle_4.reverse_proxy"] == "{{upstreams 5000}}"
+    assert not any(key.startswith(f"caddy_0.handle_{n}.import") for key in labels for n in (0, 1, 3))
+    assert not any(key.startswith("caddy_0.handle_5") for key in labels)
 
 
 def test_the_phone_wizards_are_served_by_caddy_from_their_volume_behind_the_login(app):
@@ -231,3 +232,41 @@ def test_the_docker_socket_is_only_mounted_in_the_proxy():
         mounted = any("docker.sock" in str(volume) for volume in service.get("volumes", []))
         assert mounted == (name == "socket-proxy")
     assert SERVICES["socket-proxy"]["environment"]["POST"] == "0"
+
+
+# A route of the broker's internal API, which only its providers call, over the compose network.
+INTERNAL_ROUTE = "/internal/providers/developer/targets"
+
+
+def _internal_routes(app):
+    return ["/internal", INTERNAL_ROUTE] + [
+        rule.rule for rule in app.url_map.iter_rules() if rule.rule.startswith("/internal")
+    ]
+
+
+def test_the_settings_site_answers_404_for_the_internal_api(app):
+    """Before the login, so nobody signed in reaches it either.
+
+    Its own handle, with a matcher: Caddy runs the first handle that matches, and sorts the catch-all (no matcher)
+    after it. A handle's suffix must be a number (caddy-docker-proxy reads `handle_internal` as a directive of that
+    name, which breaks every site's config).
+    """
+    labels = _labels("countdown-server")
+    handle = {key.removeprefix("caddy_0.handle_3"): value for key, value in labels.items() if "handle_3" in key}
+    internal = labels["caddy_0.@internal.path"].split()
+    assert internal == ["/internal", "/internal/*"]
+    assert handle == {"": "@internal", ".respond": "404"}
+    for route in _internal_routes(app):
+        assert _covered(route, internal), route
+        # And no handle before it sends it anywhere else.
+        for matcher in ("@pair", "@public", "@wizard"):
+            assert not _covered(route, labels[f"caddy_0.{matcher}.path"].split()), (route, matcher)
+
+
+def test_the_screens_api_never_sends_the_internal_api_to_the_broker(app):
+    """API_HOST answers 404 for what isn't the screens' API; LEGACY_HOST sends it to APP_HOST, which answers 404."""
+    labels = _labels("countdown-server")
+    assert [route for route in _internal_routes(app) if _covered(route, _screen_api_paths())] == []
+    assert labels["caddy_3.handle.respond"] == "404"
+    assert labels["caddy_4.handle.redir"] == "https://${APP_HOST}{uri}"
+    assert labels["caddy_0.handle_3"] == "@internal"

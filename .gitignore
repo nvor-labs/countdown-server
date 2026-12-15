@@ -2,6 +2,7 @@
 /.env
 /broker.env
 /caddy.env
+/internal.env
 /tinyauth.env
 /pocket-id.env
 /redis.env

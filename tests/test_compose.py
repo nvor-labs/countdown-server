@@ -141,3 +141,35 @@ def test_caddy_has_every_variable_the_labels_read_from_its_environment():
     caddy = COMPOSE["services"]["caddy"]
     assert placeholders
     assert placeholders - set(caddy.get("environment", {})) - _env_file_names(caddy) == set()
+
+
+def _all_providers() -> dict[str, dict]:
+    """Return every provider: the services run with `python -m broker.providers.<name>`."""
+    return {
+        name: service
+        for name, service in COMPOSE["services"].items()
+        if (service.get("command") or [])[:2] == ["python", "-m"]
+        and service["command"][2].startswith("broker.providers.")
+    }
+
+
+def _networks(service: dict) -> set[str]:
+    return set(service.get("networks") or ["default"])
+
+
+def test_the_broker_and_every_provider_have_the_internal_api_token():
+    """The broker checks it on /internal/*, and the providers send it (broker/providers/internal_client.py)."""
+    providers = _all_providers()
+    assert len(providers) == 6
+    for name, service in {"countdown-server": COMPOSE["services"]["countdown-server"], **providers}.items():
+        assert "INTERNAL_API_TOKEN" in _env_file_names(service), name
+
+
+def test_every_provider_reaches_the_broker_by_its_name_on_a_shared_network():
+    broker = COMPOSE["services"]["countdown-server"]
+    assert broker["container_name"] == "countdown-server"
+    assert "0.0.0.0:5000" in broker["command"]
+    for name, service in _all_providers().items():
+        assert service["environment"]["BROKER_INTERNAL_URL"] == "http://countdown-server:5000", name
+        assert service["environment"]["REDIS_URL"] == "redis://redis:6379/0", name
+        assert _networks(service) & _networks(broker), name
