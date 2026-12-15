@@ -256,13 +256,25 @@ def test_the_provider_and_a_touchscreen_never_refresh_the_same_token_at_once(app
         token.scope = " ".join(sorted(spotify.TOUCHSCREEN_SCOPES))
         db.session.commit()
     entered = threading.Event()
-    release = threading.Event()
+    second_arrived = threading.Event()
     refreshes = []
+    lock_for = spotify._refresh_lock
+    lock_asks = []
+
+    def refresh_lock(user_id):
+        # The second caller has the lock in hand, and waits for it next.
+        lock_asks.append(user_id)
+        if len(lock_asks) == 2:
+            second_arrived.set()
+        return lock_for(user_id)
 
     def renew(*_args, **kwargs):
         refreshes.append(kwargs["data"]["refresh_token"])
+        if len(refreshes) == 2:
+            second_arrived.set()  # nothing stopped it
         entered.set()
-        release.wait(5)
+        # Until the second caller is in, or waits for the lock.
+        second_arrived.wait(5)
         return _renewed(refresh_token="rotated")
 
     answers = {}
@@ -276,17 +288,17 @@ def test_the_provider_and_a_touchscreen_never_refresh_the_same_token_at_once(app
     def touchscreen():
         answers["touchscreen"] = app.test_client().get("/api/devices/spotify/token", headers=_auth()).get_json()
 
-    with patch("broker.clients.spotify.requests.post", side_effect=renew):
+    with (
+        patch("broker.clients.spotify.requests.post", side_effect=renew),
+        patch.object(spotify, "_refresh_lock", side_effect=refresh_lock),
+    ):
         first = threading.Thread(target=provider)
         first.start()
         assert entered.wait(5)
         second = threading.Thread(target=touchscreen)
         second.start()
-        # Long enough for the touchscreen's request to reach Spotify too, if nothing stopped it.
-        second.join(0.5)
-        release.set()
-        first.join(5)
-        second.join(5)
+        first.join(10)
+        second.join(10)
 
     assert refreshes == ["refresh-secret"]
     assert answers["provider"] == {"access_token": "renewed"}

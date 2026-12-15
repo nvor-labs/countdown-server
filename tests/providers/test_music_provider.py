@@ -24,6 +24,7 @@ import responses
 from countdown_api import fixtures
 from flask import Flask
 
+from broker import create_app
 from broker.album_art import ART_TTL_S
 from broker.clients import apple_music
 from broker.providers import loop, music
@@ -462,6 +463,26 @@ def test_apple_music_is_read_with_the_tokens_the_broker_hands_over(provider, dev
     played.assert_called_once_with(USER_TOKEN, DEVELOPER_TOKEN)
 
 
+@pytest.mark.parametrize("tokens", [{"user_token": "", "developer_token": "x"}, {"user_token": "x"}])
+def test_apple_music_tokens_missing_from_the_answer_skip_the_screen(provider, device, broker, tokens):
+    """Never a developer token of the provider's own: only the broker has the MusicKit key."""
+    device(spotify=False, apple_music=True)
+    answer = broker.post_json
+
+    def post_json(path, body):
+        return tokens if path.endswith("/apple-music-token") else answer(path, body)
+
+    broker.post_json = post_json
+    with (
+        patch("broker.clients.apple_music.recently_played") as played,
+        patch.object(provider, "logger") as logger,
+    ):
+        assert provider.run_cycle() == 0
+
+    played.assert_not_called()
+    assert "skipping" in logger.warning.call_args.args[0]
+
+
 def test_each_read_of_apple_music_is_posted_for_the_broker_to_log(provider, clock, device, broker):
     """The broker logs the new plays (the top lists are counted from them) and keeps where the reads got to.
 
@@ -663,21 +684,24 @@ def test_redis_down_is_logged_and_tried_next_tick(device, broker):
     assert provider.store.get(top_key(device_id)) is not None
 
 
-def test_main_runs_the_provider_in_the_read_only_app(monkeypatch):
-    """Not the broker's own: it writes nothing to the database, and asks the broker for what it reads.
+def test_main_runs_the_provider_in_the_brokers_own_app(monkeypatch):
+    """Still, until Wave 3 drops the data volume's writable mount (docker-compose.yml, tests/test_compose.py).
 
-    The read-only app is only what loop.serve runs every provider in; this one never opens it.
+    The provider itself never reads or writes the database (see below).
     """
     served = []
     monkeypatch.setattr(loop, "serve", lambda *args: served.append(args))
 
     music.main()
 
-    assert served == [(MusicProvider,)]
+    assert served == [(MusicProvider, create_app)]
 
 
 def test_the_provider_never_imports_the_database():
-    """Its reads and writes go through the broker's internal API; the database is the broker's alone."""
+    """Its reads and writes go through the broker's internal API; the database is the broker's alone.
+
+    create_app is only main's, for the app loop.serve starts it in.
+    """
     tree = ast.parse(Path(music.__file__).read_text())
     imported = {
         alias.name if isinstance(node, ast.Import) else f"{node.module}.{alias.name}"
@@ -687,7 +711,7 @@ def test_the_provider_never_imports_the_database():
     }
 
     assert not {name for name in imported if name.startswith(("broker.db", "broker.models", "sqlalchemy"))}
-    assert "broker.create_app" not in imported
+    assert "db" not in vars(music)
 
 
 @pytest.mark.parametrize(("headers", "wait"), [({"Retry-After": "120"}, 120), ({}, music.DEFAULT_BACKOFF_S)])
@@ -798,18 +822,25 @@ def test_a_screen_the_broker_cant_answer_for_is_skipped_and_keeps_its_keys(
 def test_the_logs_carry_no_tokens_or_listening(provider, device, broker, caplog):
     """Not the tokens the broker hands over, nor what anyone played, nor what any of them answered."""
     caplog.set_level("DEBUG")
-    spotify_refused = device(apple_music=True)
-    broker.spotify_refused.add(spotify_refused)
-    device(spotify=False, apple_music=True)
-    failing = device()
+    refused = device()  # Spotify won't renew its token
+    broker.spotify_refused.add(refused)
+    retried = device()  # Spotify refuses its token once
+    skipped = device(spotify=False, apple_music=True)  # the broker can't take its plays
     broker.failing["apple-music-plays"] = _error(500)
-    device(apple_music=True)
 
     _run(provider, FakeSpotify(refused={ACCESS}))
-    with patch("broker.clients.apple_music.recently_played", side_effect=apple_music.AppleMusicRefusedError):
+    del broker.failing["apple-music-plays"]
+    with (
+        patch("broker.clients.spotify.requests.get", side_effect=FakeSpotify().get),
+        patch("broker.clients.apple_music.recently_played", side_effect=apple_music.AppleMusicRefusedError),
+    ):
         provider.run_cycle()
 
-    assert failing
+    assert f"couldn't fetch device {refused}'s spotify" in caplog.text
+    assert "SpotifyRefreshError" in caplog.text
+    assert f"skipping device {skipped}" in caplog.text
+    assert broker.posts("spotify-token", retried)[1] == {"force_refresh": True}
+    assert ("DELETE", f"{API}/devices/{skipped}/apple-music-token", None) in broker.calls
     for secret in (ACCESS, REFRESHED, USER_TOKEN, DEVELOPER_TOKEN, "Efecto", "Tití", "Bad Bunny", "Espresso"):
         assert secret not in caplog.text
 

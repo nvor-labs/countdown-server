@@ -40,6 +40,7 @@ import requests
 from countdown_api import keys as store_keys
 from redis.exceptions import RedisError
 
+from broker import create_app
 from broker.album_art import AlbumArt, art_urls
 from broker.clients import apple_music, spotify
 from broker.providers import loop
@@ -262,7 +263,8 @@ def apple_music_fetch(client: InternalClient, device_id: str, *, top: bool) -> t
             return nothing
         raise
     user_token, developer = tokens.get("user_token"), tokens.get("developer_token")
-    if not isinstance(user_token, str) or not isinstance(developer, str):
+    # Not empty either: recently_played would sign a developer token of its own, which only the broker can.
+    if not isinstance(user_token, str) or not isinstance(developer, str) or not user_token or not developer:
         msg = "Internal API: POST answered no Apple Music tokens"
         raise InternalApiError(msg)
     try:
@@ -574,9 +576,11 @@ class MusicProvider(ProviderLoop):
 def main() -> None:
     """Run the provider until SIGINT or SIGTERM.
 
-    In loop's read-only app, which every provider is served in; this one never opens it.
+    Still in the broker's full app, though it reads and writes nothing in the database: docker-compose.yml mounts the
+    data volume writable for it, which tests/test_compose.py allows only a provider that starts create_app. Wave 3 of
+    docs/internal-token-api-plan.md drops the mount, and this with it.
     """
-    loop.serve(MusicProvider)
+    loop.serve(MusicProvider, create_app)
 
 
 if __name__ == "__main__":
