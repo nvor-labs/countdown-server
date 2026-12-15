@@ -75,6 +75,7 @@ FROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uv
 
 # The Python .tool-versions pins (UV_PYTHON, above), which the tests run on.
 FROM python:${UV_PYTHON}-slim
+LABEL org.opencontainers.image.source="https://github.com/nvor-labs/countdown-server"
 # Again in this stage, so uv picks that Python too.
 ARG UV_PYTHON
 

@@ -1,6 +1,6 @@
 """The glow provider's internal API (broker/routes/internal/glow.py): the Glowmarkt accounts it fetches with.
 
-The provider is countdown's (providers/src/countdown_providers/glow in nvorkinn/countdown), which asks this path.
+The provider is countdown's (providers/src/countdown_providers/glow in nvor-labs/countdown), which asks this path.
 """
 
 from datetime import UTC, datetime

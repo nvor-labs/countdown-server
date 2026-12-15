@@ -2,7 +2,7 @@
 
     uv run --with pillow scripts/build_picker_pictures.py ../countdown
 
-The argument is a checkout of nvorkinn/countdown (the renderer); its tests/images/ holds a full-size snapshot of every
+The argument is a checkout of nvor-labs/countdown (the renderer); its tests/images/ holds a full-size snapshot of every
 layout and weather design. The pictures land in broker/static/layouts/ and broker/static/weather/:
 
 - an HD screen's layouts (1404x1872 hung portrait, 1872x1404 landscape) at half size, 702x936 and 936x702, as the page

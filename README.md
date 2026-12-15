@@ -1,7 +1,7 @@
 # countdown-server
 
 The backend for **countdown**, the e-paper screens (an ESP32 driving a Waveshare panel) whose frames are drawn by
-[countdown](https://github.com/nvorkinn/countdown)'s render pool. It:
+[countdown](https://github.com/nvor-labs/countdown)'s render pool. It:
 
 - registers screens and pairs each with its owner's login;
 - hosts the settings site at **https://app.countdown.run**, and the screens' API at **https://api.countdown.run**;
@@ -12,7 +12,7 @@ The backend for **countdown**, the e-paper screens (an ESP32 driving a Waveshare
   pool drew;
 - runs the shared infrastructure on the host: the edge (Caddy, Tinyauth and Pocket ID; production only), Redis, Fluent
   Bit, VictoriaLogs and VictoriaMetrics. Production runs on the Oracle Cloud ARM host; dev runs on the home server
-  (`nikolai-server`), behind [home-stack](https://github.com/nvorkinn/home-stack)'s edge.
+  (`nikolai-server`), behind [home-stack](https://github.com/nvor-labs/home-stack)'s edge.
 
 [docs/architecture.md](docs/architecture.md) shows how the pieces fit together and which secret is which;
 [docs/database.md](docs/database.md) has the tables.
@@ -41,7 +41,7 @@ positions to cut, and the broker is the only one that opens the SQLite file. It 
 
 The other providers, for energy (Glowmarkt), music (Spotify), the developer panel (GitHub and AI
 plans), parcels and NRK podcasts, are countdown's (`providers/src/countdown_providers/` in
-[nvorkinn/countdown](https://github.com/nvorkinn/countdown)), which moved them from here
+[nvor-labs/countdown](https://github.com/nvor-labs/countdown)), which moved them from here
 ([Wave 4](docs/internal-token-api-plan.md)). They ask the same internal API, on the broker's loopback port, for the
 screens to fetch and the credentials to fetch with, which the broker decrypts or refreshes for them.
 
@@ -423,7 +423,7 @@ write is logged and the save still succeeds. The providers
 write their data with a TTL, and the broker reads each screen's frame (`v1:frame:<device id>`) and pace hints
 (`v1:pace:<source>:<id>`) from the pool and providers.
 
-Every key, its value and TTL is in the store contract, [countdown-api](https://github.com/nvorkinn/countdown-api), used
+Every key, its value and TTL is in the store contract, [countdown-api](https://github.com/nvor-labs/countdown-api), used
 here as the `vendor/countdown-api` submodule. Its fixtures are what both sides' tests read
 (`tests/test_store_contract.py`). To change a stored shape, change countdown-api first, then bump the submodule here
 (`git -C vendor/countdown-api checkout <commit>`, `uv lock`). Add fields rather than change them: older readers ignore
@@ -470,7 +470,7 @@ rest:
 Python 3.15 and [uv](https://docs.astral.sh/uv/). Clone with the submodule:
 
 ```bash
-git clone --recurse-submodules https://github.com/nvorkinn/countdown-server.git   # or: git submodule update --init
+git clone --recurse-submodules https://github.com/nvor-labs/countdown-server.git   # or: git submodule update --init
 uv sync && source .venv/bin/activate
 cp .env.example .env   # fill in Spotify app credentials, FLASK_SECRET_KEY and CREDENTIAL_ENCRYPTION_KEY
 export SPOTIFY_REDIRECT_URI=https://app.countdown.run/auth/spotify/callback
@@ -554,11 +554,11 @@ Run the **Release** workflow from the Actions tab on `main`, picking `patch`, `m
 It builds five images, each on a runner of its own architecture (arm64 for the production host, amd64 for dev's home
 server; Caddy, which only production runs, for arm64 only, and sqlite-web, which only dev runs, for amd64 only) and joins them under one tag, the release and `latest`:
 
-- `ghcr.io/nvorkinn/countdown-server` (the broker and the bikes map provider)
-- `ghcr.io/nvorkinn/countdown-server-caddy` (caddy-docker-proxy, built with xcaddy)
-- `ghcr.io/nvorkinn/countdown-server-fluent-bit` (with `fluent-bit/`)
-- `ghcr.io/nvorkinn/countdown-server-victoria-metrics` (with the vmui dashboards)
-- `ghcr.io/nvorkinn/countdown-server-sqlite-web` (sqlite-web from PyPI, pinned in `sqlite-web/requirements.txt`)
+- `ghcr.io/nvor-labs/countdown-server` (the broker and the bikes map provider)
+- `ghcr.io/nvor-labs/countdown-server-caddy` (caddy-docker-proxy, built with xcaddy)
+- `ghcr.io/nvor-labs/countdown-server-fluent-bit` (with `fluent-bit/`)
+- `ghcr.io/nvor-labs/countdown-server-victoria-metrics` (with the vmui dashboards)
+- `ghcr.io/nvor-labs/countdown-server-sqlite-web` (sqlite-web from PyPI, pinned in `sqlite-web/requirements.txt`)
 
 It also creates the GitHub Release for the tag, with generated notes. A release deploys to **dev** with no approval: starting the release is the
 decision. Production is never touched by a release; it gets a tag that has been through dev, by promotion (below). Both
@@ -626,8 +626,8 @@ Nothing is installed on the host but Docker.
     reachable only over Tailscale. Its deploy jobs first join the tailnet as `tag:ci` (the `tailscale/github-action` step,
     skipped where the variable `TAILSCALE_CLIENT_ID` is empty, as in `prod`), so `dev` also needs the variables
     `TAILSCALE_CLIENT_ID` and `TAILSCALE_AUDIENCE`: a Tailscale federated identity (Settings > Trust credentials >
-    OpenID Connect, issuer GitHub, subject `repo:nvorkinn/countdown-server:environment:dev`, scope `auth_keys` write with
-    `tag:ci`). Neither is secret, and no Tailscale secret is stored anywhere. The tailnet's ACL must let `tag:ci` SSH to the server. The host's `/opt/countdown-server/` comes from [server-config](https://github.com/nvorkinn/server-config).
+    OpenID Connect, issuer GitHub, subject `repo:nvor-labs/countdown-server:environment:dev`, scope `auth_keys` write with
+    `tag:ci`). Neither is secret, and no Tailscale secret is stored anywhere. The tailnet's ACL must let `tag:ci` SSH to the server. The host's `/opt/countdown-server/` comes from [server-config](https://github.com/nvor-labs/server-config).
     Dev has no reverse proxy of its own: its containers join home-stack's Docker network `edge` (`EDGE_OWNED=false`), whose
     Caddy serves them. It does run its own Tinyauth (`tauth.countdown.build`) and Pocket ID (`id.countdown.build`), named
     `countdown-tinyauth` and `countdown-pocket-id` so they don't clash with home-stack's. Dev's names (all in

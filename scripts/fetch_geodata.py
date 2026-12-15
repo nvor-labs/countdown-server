@@ -91,7 +91,7 @@ SKIPPED_FEATURE_CODES = {"PPLX", "PPLH", "PPLQ", "PPLW", "PPLCH"}
 
 
 # DB-IP answers 403 to urllib's default "Python-urllib" agent.
-USER_AGENT = "countdown-server-build (+https://github.com/nvorkinn/countdown-server)"
+USER_AGENT = "countdown-server-build (+https://github.com/nvor-labs/countdown-server)"
 
 
 def _open(url: str, method: str = "GET") -> HTTPResponse:

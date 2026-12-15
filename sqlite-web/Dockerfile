@@ -5,6 +5,7 @@
 # UV_PYTHON is .tool-versions' Python, which the workflows pass in.
 ARG UV_PYTHON
 FROM python:${UV_PYTHON}-slim
+LABEL org.opencontainers.image.source="https://github.com/nvor-labs/countdown-server"
 
 # Debian's security fixes the base image hasn't been rebuilt on yet, then sqlite-web, then pip goes: nothing runs it
 # after the install, and Trivy flags the copies of msgpack, setuptools and urllib3 inside it.

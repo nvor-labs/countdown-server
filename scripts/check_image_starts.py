@@ -29,7 +29,7 @@ from http import HTTPStatus
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-IMAGE_NAME = "ghcr.io/nvorkinn/countdown-server"
+IMAGE_NAME = "ghcr.io/nvor-labs/countdown-server"
 
 # How each service on the broker's image shows it has started: a URL that answers 200, or a line it logs once it's
 # running (and handles SIGTERM). In start order: the broker first, as it creates and migrates the database, and the

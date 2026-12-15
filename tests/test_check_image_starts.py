@@ -26,7 +26,7 @@ def _on_broker_image() -> dict[str, dict]:
     return {
         name: service
         for name, service in COMPOSE["services"].items()
-        if service.get("image", "").startswith("ghcr.io/nvorkinn/countdown-server:")
+        if service.get("image", "").startswith("ghcr.io/nvor-labs/countdown-server:")
     }
 
 

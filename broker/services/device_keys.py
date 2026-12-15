@@ -1,6 +1,6 @@
 """Removing a device's own data from the store when its accounts change or it changes hands.
 
-Countdown's providers (nvorkinn/countdown) write each device's data under keys of its own (the store contract's,
+Countdown's providers (nvor-labs/countdown) write each device's data under keys of its own (the store contract's,
 countdown_api.keys):
 
     v1:energy:<device id>         the glow provider's Glowmarkt readings (TTL about a day)

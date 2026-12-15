@@ -1,4 +1,5 @@
 FROM victoriametrics/victoria-metrics:v1.158.0
+LABEL org.opencontainers.image.source="https://github.com/nvor-labs/countdown-server"
 
 # Alpine's security fixes the base image hasn't been rebuilt on yet (busybox CVE-2026-140044, openssl CVE-2026-107494
 # and CVE-2026-124709).

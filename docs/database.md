@@ -245,7 +245,7 @@ holds it open:
 
 ```sh
 docker compose stop countdown-server
-docker run --rm -v broker_data:/app/data ghcr.io/nvorkinn/countdown-server:<current tag> \
+docker run --rm -v broker_data:/app/data ghcr.io/nvor-labs/countdown-server:<current tag> \
   python -c 'import sqlite3; c = sqlite3.connect("/app/data/broker.db"); print(c.execute("PRAGMA journal_mode = DELETE").fetchone()); c.close()'
 ```
 
