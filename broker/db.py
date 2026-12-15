@@ -64,8 +64,8 @@ def _db_path() -> Path:
 def _configure_sqlite(dbapi_conn: sqlite3.Connection, _record: ConnectionPoolEntry) -> None:
     """Set up each new connection: enforce the foreign keys, and wait up to 5s for a lock rather than failing at once.
 
-    The broker's threads and the providers share the file, so a connection can find it locked. Python's sqlite3 also
-    waits 5s by default (its timeout argument), but that is the driver's default, so it is set here explicitly.
+    The broker's threads share the file, so a connection can find it locked. Python's sqlite3 also waits 5s by default
+    (its timeout argument), but that is the driver's default, so it is set here explicitly.
     """
     dbapi_conn.execute("PRAGMA foreign_keys = ON")
     dbapi_conn.execute("PRAGMA busy_timeout = 5000")
@@ -130,20 +130,6 @@ def upgrade_db() -> None:
         _back_up(applied)
         config.attributes["app_startup"] = True
         command.upgrade(config, "head")
-
-
-def init_read_only_app(app: Flask) -> None:
-    """Point `app` at the broker's database for reading only: SQLite's mode=ro, and no migrations.
-
-    For the glow and developer providers: a write raises, and none can hold the write lock the broker's own writes
-    would wait for. It works with ./data mounted read-only because the database is in SQLite's default rollback-journal
-    mode, where a reader only takes shared locks on the file and creates nothing next to it; in WAL mode every reader
-    needs the -shm file, which it can't create on a read-only mount (tests/test_db.py pins the journal mode).
-    """
-    app.config["SQLALCHEMY_DATABASE_URI"] = f"sqlite:///file:{_db_path()}?mode=ro&uri=true"
-    db.init_app(app)
-    with app.app_context():
-        event.listen(db.engine, "connect", _configure_sqlite)
 
 
 def init_app(app: Flask) -> None:

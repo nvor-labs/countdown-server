@@ -65,7 +65,7 @@ from broker.services import (
     accounts,
     assignments,
     background_places,
-    bike_share,
+    bike_share_members,
     config_sections,
     config_store,
     frame_image,
@@ -166,7 +166,7 @@ def _subscriptions() -> dict[str, set[str]]:
         "nrk": set(),
         # The positions the paired touchscreens with bike share on are around, for the bike-share provider: each
         # rounded as bike_share.member() rounds it ("40.7580,-73.9855"), as getBikes reads it.
-        "bikes": bike_share.members(),
+        "bikes": bike_share_members.members(),
     }
 
     # The users with a Parcel API key: a screen showing parcels is polled only if its owner has one.

@@ -40,9 +40,8 @@ import requests
 from countdown_api import keys as store_keys
 from redis.exceptions import RedisError
 
-from broker import create_app
 from broker.album_art import AlbumArt, art_urls
-from broker.clients import apple_music, spotify
+from broker.clients import apple_music_api, spotify_api
 from broker.providers import loop
 from broker.providers.internal_client import InternalApiError
 from broker.providers.loop import ProviderLoop
@@ -52,7 +51,6 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     import redis
-    from flask import Flask
 
     from broker.providers.internal_client import InternalClient
 
@@ -208,7 +206,7 @@ class SpotifyAccess:
 def spotify_queue(access: SpotifyAccess) -> dict[str, object]:
     """Return the device's Spotify queue, as Spotify's /me/player/queue answers it; nothing playing (204) as such."""
     # get_queue's empty response for a 204 isn't a queue the screen can read; nor is Spotify unlinked in between.
-    return access.call(spotify.get_queue) or music.nothing_playing()
+    return access.call(spotify_api.get_queue) or music.nothing_playing()
 
 
 def spotify_top(access: SpotifyAccess) -> dict[str, dict[str, object]]:
@@ -220,7 +218,7 @@ def spotify_top(access: SpotifyAccess) -> dict[str, dict[str, object]]:
         time_range: {
             type_: access.call(
                 functools.partial(
-                    spotify.get_users_top_items,
+                    spotify_api.get_users_top_items,
                     type_=type_,
                     params={"time_range": time_range, "limit": str(TOP_LIMIT)},
                 )
@@ -241,7 +239,7 @@ def apple_music_queue(songs: list[dict]) -> dict[str, object]:
     """Return the last played Apple Music track and the ones before it, as Spotify's queue (services/music.py)."""
     if not songs:
         return music.nothing_playing()
-    tracks = [apple_music.as_track(song) for song in songs[: 1 + music.EARLIER]]
+    tracks = [apple_music_api.as_track(song) for song in songs[: 1 + music.EARLIER]]
     return {"currently_playing": tracks[0], "queue": tracks[1:]}
 
 
@@ -268,8 +266,8 @@ def apple_music_fetch(client: InternalClient, device_id: str, *, top: bool) -> t
         msg = "Internal API: POST answered no Apple Music tokens"
         raise InternalApiError(msg)
     try:
-        songs = apple_music.recently_played(user_token, developer)
-    except apple_music.AppleMusicRefusedError:
+        songs = apple_music_api.recently_played(user_token, developer)
+    except apple_music_api.AppleMusicRefusedError:
         _forget_apple_music_token(client, token_path)
         return nothing
     try:
@@ -295,7 +293,7 @@ def _forget_apple_music_token(client: InternalClient, token_path: str) -> None:
 
 def spotify_playback(access: SpotifyAccess) -> dict[str, Any]:
     """Return the device's Spotify player as /me/player/currently-playing answers; {} for nothing playing (204)."""
-    return access.call(spotify.get_currently_playing) or {}
+    return access.call(spotify_api.get_currently_playing) or {}
 
 
 def playback_part(answer: dict, fetched_at: datetime) -> dict | None:
@@ -371,7 +369,6 @@ class MusicProvider(ProviderLoop):
 
     def __init__(
         self,
-        app: Flask,
         store: redis.Redis,
         clock: Callable[[], float] = time.time,
         images: requests.Session | None = None,
@@ -379,7 +376,7 @@ class MusicProvider(ProviderLoop):
         client: InternalClient | None = None,
     ) -> None:
         """See ProviderLoop; `images` fetches the covers."""
-        super().__init__(app, store, clock, client=client)
+        super().__init__(store, clock, client=client)
         self.art = AlbumArt(store, images)
         self._top_fetched: dict[str, TopFetched] = {}
         self._full: dict[str, FullCycle] = {}
@@ -574,13 +571,8 @@ class MusicProvider(ProviderLoop):
 
 
 def main() -> None:
-    """Run the provider until SIGINT or SIGTERM.
-
-    Still in the broker's full app, though it reads and writes nothing in the database: docker-compose.yml mounts the
-    data volume writable for it, which tests/test_compose.py allows only a provider that starts create_app. Wave 3 of
-    docs/internal-token-api-plan.md drops the mount, and this with it.
-    """
-    loop.serve(MusicProvider, create_app)
+    """Run the provider until SIGINT or SIGTERM."""
+    loop.serve(MusicProvider)
 
 
 if __name__ == "__main__":

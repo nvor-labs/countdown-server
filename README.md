@@ -38,10 +38,10 @@ Routes and access rules are Docker labels on the service they belong to, not a s
 | `db-viewer` | [sqlite-web](https://github.com/coleifer/sqlite-web) on the broker's database, read-only, in the compose profile `db-viewer` (dev/QA only; see [Database](#database)). |
 | `redis-viewer` | [Redis Insight](https://redis.io/insight/) on the store, in the compose profile `redis-viewer` (dev/QA only; see [Redis](#redis)). |
 
-The six providers run the broker's own image with another command and the broker's secrets. The glow, developer,
-parcel and bikes map providers open the database read-only; the music provider writes refreshed Spotify tokens back, and the
-NRK provider renewed NRK tokens. Each wakes at once when
-a config is saved (`v1:sub:changed`).
+The six providers run the broker's own image with another command, but none of the broker's secrets and no database:
+they ask the broker over its internal API (`/internal/providers/*`, `broker/routes/internal`) for the screens to fetch
+and the credentials to fetch with, which it decrypts or refreshes for them, and it is the only one that opens the
+SQLite file. Each wakes at once when a config is saved (`v1:sub:changed`).
 
 ## The screen API
 
@@ -224,8 +224,9 @@ The maps are cut by the `bikes-map-provider` (`broker/providers/bikes_map.py`, `
 the `pmtiles` CLI ([go-pmtiles](https://github.com/protomaps/go-pmtiles), a pinned release checked against its
 SHA-256 in the `Dockerfile`), from the newest daily planet build of schema 4 in
 [Protomaps' list](https://build-metadata.protomaps.dev/builds.json) (`https://build.protomaps.com/<YYYYMMDD>.pmtiles`),
-reading only the ranges it needs: a few MB in seconds. It reads the positions from the database (not
-`v1:sub:bikes`, which a Redis restart empties) every hour and when a config is saved (`v1:sub:changed`), cuts each one
+reading only the ranges it needs: a few MB in seconds. It asks the broker for the positions
+(`GET /internal/providers/bikes-map/positions`, read from the database, not `v1:sub:bikes`, which a Redis restart
+empties) every hour and when a config is saved (`v1:sub:changed`), cuts each one
 with no map yet and each map older than 30 days, and deletes the maps of positions no touchscreen is around any more.
 A cut is written beside its place and renamed into it, so the broker never serves half of one; one that fails keeps
 the last map and is tried again after half an hour. The maps are in the `countdown_bikes_map` volume (the provider

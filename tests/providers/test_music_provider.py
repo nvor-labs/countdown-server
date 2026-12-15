@@ -22,11 +22,9 @@ import pytest
 import requests
 import responses
 from countdown_api import fixtures
-from flask import Flask
 
-from broker import create_app
 from broker.album_art import ART_TTL_S
-from broker.clients import apple_music
+from broker.clients import apple_music_api
 from broker.providers import loop, music
 from broker.providers.internal_client import InternalApiError
 from broker.providers.music import (
@@ -255,7 +253,7 @@ def broker():
 @pytest.fixture
 def provider(store, clock, broker):
     # An app with no database: the provider has no use for one.
-    return MusicProvider(Flask(__name__), store, clock=clock, client=broker)
+    return MusicProvider(store, clock=clock, client=broker)
 
 
 @pytest.fixture
@@ -280,7 +278,7 @@ def _run(provider, fake_spotify=None, apple_songs=APPLE_SONGS):
         patch("broker.clients.spotify.requests.get", side_effect=fake_spotify.get),
         # The refresh token is the broker's: the provider never asks Spotify for a token.
         patch("broker.clients.spotify.requests.post", side_effect=AssertionError("asked Spotify for a token")),
-        patch("broker.clients.apple_music.recently_played", return_value=apple_songs),
+        patch("broker.clients.apple_music_api.recently_played", return_value=apple_songs),
     ):
         return provider.run_cycle()
 
@@ -432,7 +430,7 @@ def test_apple_music_switched_on_but_not_connected_is_nothing_playing(provider, 
     """Its part is there, empty: null would mean its fetch failed. Apple isn't asked, and no plays are posted."""
     device_id = device(spotify=False, apple_music=True, linked=False)
 
-    with patch("broker.clients.apple_music.recently_played") as played:
+    with patch("broker.clients.apple_music_api.recently_played") as played:
         provider.run_cycle()
 
     played.assert_not_called()
@@ -445,7 +443,7 @@ def test_apple_music_without_a_musickit_key_is_nothing_playing(provider, store, 
     device_id = device(spotify=False, apple_music=True)
     broker.musickit = False
 
-    with patch("broker.clients.apple_music.recently_played") as played:
+    with patch("broker.clients.apple_music_api.recently_played") as played:
         provider.run_cycle()
 
     played.assert_not_called()
@@ -457,7 +455,7 @@ def test_apple_music_is_read_with_the_tokens_the_broker_hands_over(provider, dev
     """The developer token is signed by the broker: the MusicKit key never leaves it."""
     device(spotify=False, apple_music=True)
 
-    with patch("broker.clients.apple_music.recently_played", return_value=APPLE_SONGS) as played:
+    with patch("broker.clients.apple_music_api.recently_played", return_value=APPLE_SONGS) as played:
         provider.run_cycle()
 
     played.assert_called_once_with(USER_TOKEN, DEVELOPER_TOKEN)
@@ -474,7 +472,7 @@ def test_apple_music_tokens_missing_from_the_answer_skip_the_screen(provider, de
 
     broker.post_json = post_json
     with (
-        patch("broker.clients.apple_music.recently_played") as played,
+        patch("broker.clients.apple_music_api.recently_played") as played,
         patch.object(provider, "logger") as logger,
     ):
         assert provider.run_cycle() == 0
@@ -511,7 +509,7 @@ def test_apple_music_switched_off_is_not_read_or_logged(provider, device, broker
 
     with (
         patch("broker.clients.spotify.requests.get", side_effect=FakeSpotify().get),
-        patch("broker.clients.apple_music.recently_played") as played,
+        patch("broker.clients.apple_music_api.recently_played") as played,
     ):
         provider.run_cycle()
 
@@ -523,7 +521,7 @@ def test_a_token_apple_refuses_is_forgotten_and_shown_as_nothing_playing(provide
     """Apple's 401 or 403: the broker forgets it, so the settings page asks to connect again."""
     device_id = device(spotify=False, apple_music=True)
 
-    with patch("broker.clients.apple_music.recently_played", side_effect=apple_music.AppleMusicRefusedError):
+    with patch("broker.clients.apple_music_api.recently_played", side_effect=apple_music_api.AppleMusicRefusedError):
         provider.run_cycle()
 
     assert ("DELETE", f"{API}/devices/{device_id}/apple-music-token", None) in broker.calls
@@ -667,7 +665,7 @@ def test_redis_down_is_logged_and_tried_next_tick(device, broker):
     server = fakeredis.FakeServer()
     server.connected = False  # every command raises ConnectionError
     store = fakeredis.FakeRedis(server=server, decode_responses=True)
-    provider = MusicProvider(Flask(__name__), store, clock=lambda: FETCHED_AT, client=broker)
+    provider = MusicProvider(store, clock=lambda: FETCHED_AT, client=broker)
 
     # Patched rather than caplog: other tests (alembic's logging set-up) can leave loggers disabled.
     with (
@@ -684,23 +682,20 @@ def test_redis_down_is_logged_and_tried_next_tick(device, broker):
     assert provider.store.get(top_key(device_id)) is not None
 
 
-def test_main_runs_the_provider_in_the_brokers_own_app(monkeypatch):
-    """Still, until Wave 3 drops the data volume's writable mount (docker-compose.yml, tests/test_compose.py).
-
-    The provider itself never reads or writes the database (see below).
-    """
+def test_main_runs_the_provider_in_the_loop(monkeypatch):
+    """With no app of its own: the broker's database, and the tokens in it, are the broker's alone."""
     served = []
     monkeypatch.setattr(loop, "serve", lambda *args: served.append(args))
 
     music.main()
 
-    assert served == [(MusicProvider, create_app)]
+    assert served == [(MusicProvider,)]
 
 
 def test_the_provider_never_imports_the_database():
     """Its reads and writes go through the broker's internal API; the database is the broker's alone.
 
-    create_app is only main's, for the app loop.serve starts it in.
+    Nor anything that does: tests/providers/test_no_database.py.
     """
     tree = ast.parse(Path(music.__file__).read_text())
     imported = {
@@ -832,7 +827,7 @@ def test_the_logs_carry_no_tokens_or_listening(provider, device, broker, caplog)
     del broker.failing["apple-music-plays"]
     with (
         patch("broker.clients.spotify.requests.get", side_effect=FakeSpotify().get),
-        patch("broker.clients.apple_music.recently_played", side_effect=apple_music.AppleMusicRefusedError),
+        patch("broker.clients.apple_music_api.recently_played", side_effect=apple_music_api.AppleMusicRefusedError),
     ):
         provider.run_cycle()
 

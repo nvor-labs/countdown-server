@@ -37,7 +37,6 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     import redis
-    from flask import Flask
 
     from broker.providers.internal_client import InternalClient
 
@@ -105,14 +104,13 @@ class DeveloperProvider(ProviderLoop):
 
     def __init__(
         self,
-        app: Flask,
         store: redis.Redis,
         clock: Callable[[], float] = time.time,
         *,
         client: InternalClient | None = None,
     ) -> None:
         """See ProviderLoop."""
-        super().__init__(app, store, clock, client=client)
+        super().__init__(store, clock, client=client)
         # The devices whose last poll saw a release to show. A device whose poll fails stays as it was, so one
         # hiccup from GitHub doesn't slow the screen in the middle of a release.
         self._running: set[str] = set()

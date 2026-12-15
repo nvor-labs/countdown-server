@@ -15,7 +15,6 @@ import redis
 import requests
 import responses
 from countdown_api import fixtures
-from flask import Flask
 
 from broker.clients import glowmarkt
 from broker.providers import glow, loop
@@ -98,14 +97,9 @@ def broker():
     return FakeBroker()
 
 
-def bare_app():
-    """Return the app the loop still takes: the provider needs none of it, its database least of all."""
-    return Flask(__name__)
-
-
 @pytest.fixture
 def provider(store, broker):
-    return glow.GlowProvider(bare_app(), store, now=lambda: NOW, client=broker)
+    return glow.GlowProvider(store, now=lambda: NOW, client=broker)
 
 
 def test_writes_glowmarkts_answers_under_the_devices_key_with_a_ttl(provider, broker, store, glow_api):
@@ -233,7 +227,7 @@ def test_a_cycle_the_broker_cant_answer_keeps_whats_in_redis_and_signed_in(
     store, real_client, glow_api, caplog, failure
 ):
     """A broker restarting behind a deploy, say: the cycle is skipped, the readings stay, nothing signs in again."""
-    provider = glow.GlowProvider(bare_app(), store, now=lambda: NOW, client=real_client)
+    provider = glow.GlowProvider(store, now=lambda: NOW, client=real_client)
     glow_api.rsps.add(responses.GET, TARGETS_URL, json={"targets": [target(DEVICE)]})
     assert provider.run_cycle() == 1
     written = store.get(f"v1:energy:{DEVICE}")
@@ -272,7 +266,7 @@ def test_a_nudged_cycle_the_broker_cant_answer_forgets_nothing(provider, broker,
     ids=["no-targets", "null", "missing-fields", "not-objects"],
 )
 def test_an_answer_of_the_wrong_shape_skips_the_cycle(store, real_client, glow_api, caplog, answer):
-    provider = glow.GlowProvider(bare_app(), store, now=lambda: NOW, client=real_client)
+    provider = glow.GlowProvider(store, now=lambda: NOW, client=real_client)
     store.set(f"v1:energy:{DEVICE}", "kept", ex=glow.TTL_S)
     glow_api.rsps.add(responses.GET, TARGETS_URL, json=answer)
 
@@ -299,7 +293,7 @@ def test_a_tick_after_a_nudge_fetches_every_account_again(provider, broker, glow
 
 def test_the_loop_tells_the_cycle_after_a_nudge_it_was_nudged(store, broker, monkeypatch):
     """Loop runs it: a nudge only fetches what's new (above), a tick everything."""
-    provider = glow.GlowProvider(bare_app(), store, client=broker)
+    provider = glow.GlowProvider(store, client=broker)
     cycles = []
     waits = iter([True, False])
 
@@ -330,7 +324,7 @@ def test_the_provider_makes_its_client_from_the_environment(store, monkeypatch):
     monkeypatch.setenv("BROKER_INTERNAL_URL", BROKER_URL)
     monkeypatch.setenv("INTERNAL_API_TOKEN", "internal-token")
 
-    provider = glow.GlowProvider(bare_app(), store)
+    provider = glow.GlowProvider(store)
 
     assert provider.client.base_url == BROKER_URL
     assert provider.client.has_token

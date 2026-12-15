@@ -2,7 +2,6 @@
 
 import logging
 import traceback
-from unittest.mock import Mock
 
 import fakeredis
 import pytest
@@ -198,10 +197,10 @@ class _Provider(ProviderLoop):
 def test_a_provider_makes_its_client_from_the_environment(monkeypatch):
     """Without INTERNAL_API_TOKEN too: the providers that don't call the internal API yet still start."""
     monkeypatch.delenv("INTERNAL_API_TOKEN", raising=False)
-    provider = _Provider(Mock(), fakeredis.FakeRedis())
+    provider = _Provider(fakeredis.FakeRedis())
     assert isinstance(provider.client, InternalClient)
     assert not provider.client.has_token
 
 
 def test_a_provider_can_be_given_its_client(client):
-    assert _Provider(Mock(), fakeredis.FakeRedis(), client=client).client is client
+    assert _Provider(fakeredis.FakeRedis(), client=client).client is client

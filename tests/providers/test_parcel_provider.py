@@ -14,7 +14,6 @@ import requests
 import responses
 from countdown_api import fixtures
 from countdown_api import models as store_models
-from flask import Flask
 
 from broker.clients import parcel as client
 from broker.providers import parcel
@@ -106,12 +105,6 @@ def store():
 
 
 @pytest.fixture
-def provider_app():
-    # The provider runs in no app context: the broker reads the database for it.
-    return Flask(__name__)
-
-
-@pytest.fixture
 def clock():
     class Clock:
         now = NOW.timestamp()
@@ -138,13 +131,13 @@ def fake():
     return FakeParcel()
 
 
-def make_provider(provider_app, store, clock, broker, fake, carrier_names=lambda: CARRIERS):
-    return ParcelProvider(provider_app, store, clock=clock, client=broker, deliveries=fake, carrier_names=carrier_names)
+def make_provider(store, clock, broker, fake, carrier_names=lambda: CARRIERS):
+    return ParcelProvider(store, clock=clock, client=broker, deliveries=fake, carrier_names=carrier_names)
 
 
 @pytest.fixture
-def provider(provider_app, store, clock, broker, fake):
-    return make_provider(provider_app, store, clock, broker, fake)
+def provider(store, clock, broker, fake):
+    return make_provider(store, clock, broker, fake)
 
 
 def stored(store, key=None):
@@ -390,7 +383,7 @@ def test_the_cycle_is_a_provider_loop_tick(provider):
     assert SUB_CHANGED == "v1:sub:changed"
 
 
-def test_carriers_fall_back_to_the_code_and_are_asked_once_a_day(provider_app, store, broker, clock, fake):
+def test_carriers_fall_back_to_the_code_and_are_asked_once_a_day(store, broker, clock, fake):
     calls = []
 
     def names():
@@ -398,7 +391,7 @@ def test_carriers_fall_back_to_the_code_and_are_asked_once_a_day(provider_app, s
         msg = "down"
         raise client.ParcelError(msg)
 
-    provider = make_provider(provider_app, store, clock, broker, fake, carrier_names=names)
+    provider = make_provider(store, clock, broker, fake, carrier_names=names)
     provider.run_cycle()
     clock.now += parcel.INTERVAL_S
     provider.run_cycle()

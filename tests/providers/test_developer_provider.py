@@ -7,7 +7,6 @@ broker's internal API (tests/routes/test_internal_developer.py), here a fake cli
 
 import itertools
 import json
-import shutil
 import threading
 import time
 from datetime import UTC, datetime
@@ -18,12 +17,7 @@ import pytest
 import redis
 import requests
 from countdown_api import fixtures
-from cryptography.fernet import Fernet
-from flask import Flask
-from sqlalchemy import text
-from sqlalchemy.exc import OperationalError
 
-from broker.db import db
 from broker.providers import developer, loop
 from broker.providers.developer import (
     BURST_INTERVAL_S,
@@ -74,19 +68,13 @@ def store():
 
 
 @pytest.fixture
-def provider_app():
-    """Return an app with no database: the provider needs none."""
-    return Flask(__name__)
-
-
-@pytest.fixture
 def client():
     return FakeClient()
 
 
 @pytest.fixture
-def provider(provider_app, store, client):
-    return DeveloperProvider(provider_app, store, clock=lambda: FETCHED_AT, client=client)
+def provider(store, client):
+    return DeveloperProvider(store, clock=lambda: FETCHED_AT, client=client)
 
 
 @pytest.fixture
@@ -417,12 +405,12 @@ def _answer(status, body):
         Mock(side_effect=requests.ReadTimeout("http://countdown-server:5000/internal/providers/developer/targets")),
     ],
 )
-def test_the_real_client_failing_on_a_502_or_a_timeout_skips_the_cycle(provider_app, store, failure):
+def test_the_real_client_failing_on_a_502_or_a_timeout_skips_the_cycle(store, failure):
     """Through InternalClient: its retries spent, the cycle ends with nothing written and no body or URL logged."""
     session = Mock(spec=requests.Session)
     session.request = failure
     client = InternalClient("http://countdown-server:5000", "internal-token", session=session, sleep=lambda _: None)
-    provider = DeveloperProvider(provider_app, store, clock=lambda: FETCHED_AT, client=client)
+    provider = DeveloperProvider(store, clock=lambda: FETCHED_AT, client=client)
 
     with patch.object(provider, "logger") as logger:
         summary = _run(provider)
@@ -447,14 +435,12 @@ def test_the_broker_answering_without_its_targets_skips_the_cycle(provider, stor
     assert logger.warning.call_count == 1
 
 
-def test_main_runs_the_provider_on_the_read_only_database(tmp_path, migrated_db, monkeypatch):
-    """With only CREDENTIAL_ENCRYPTION_KEY of the broker's secrets, and no migrations: nothing is added beside it."""
+def test_main_runs_the_provider_with_none_of_the_brokers_secrets_and_no_database(tmp_path, monkeypatch):
+    """Only Redis and the internal API: no CREDENTIAL_ENCRYPTION_KEY, no app, and nothing opened where the data was."""
     data = tmp_path / "data"
     data.mkdir()
-    shutil.copyfile(migrated_db, data / "broker.db")
     monkeypatch.setenv("BROKER_DB_PATH", str(data / "broker.db"))
-    monkeypatch.setenv("CREDENTIAL_ENCRYPTION_KEY", Fernet.generate_key().decode())
-    for name in ("FLASK_SECRET_KEY", "SPOTIFY_CLIENT_ID", "SPOTIFY_CLIENT_SECRET", "SPOTIFY_REDIRECT_URI"):
+    for name in ("CREDENTIAL_ENCRYPTION_KEY", "FLASK_SECRET_KEY", "SPOTIFY_CLIENT_ID", "SPOTIFY_CLIENT_SECRET"):
         monkeypatch.delenv(name, raising=False)
     ran = []
 
@@ -470,23 +456,16 @@ def test_main_runs_the_provider_on_the_read_only_database(tmp_path, migrated_db,
 
     (provider,) = ran
     assert isinstance(provider.client, InternalClient)
-    # Until the providers stop mounting the database (the plan's wave 3), it still runs in the read-only app.
-    with provider.app.app_context():
-        try:
-            with pytest.raises(OperationalError, match="readonly"):
-                db.session.execute(text("DELETE FROM device_config"))
-        finally:
-            db.session.remove()
-            db.engine.dispose()
-    assert [file.name for file in data.iterdir()] == ["broker.db"]
+    assert not hasattr(provider, "app")
+    assert list(data.iterdir()) == []
 
 
-def test_redis_down_is_logged_and_tried_next_tick(provider_app, client, device):
+def test_redis_down_is_logged_and_tried_next_tick(client, device):
     device()
     server = fakeredis.FakeServer()
     server.connected = False  # every command raises ConnectionError
     provider = DeveloperProvider(
-        provider_app, fakeredis.FakeRedis(server=server, decode_responses=True), clock=lambda: FETCHED_AT, client=client
+        fakeredis.FakeRedis(server=server, decode_responses=True), clock=lambda: FETCHED_AT, client=client
     )
 
     # Patched rather than caplog: other tests (alembic's logging set-up) can leave loggers disabled.
@@ -500,8 +479,8 @@ def test_redis_down_is_logged_and_tried_next_tick(provider_app, client, device):
     assert "couldn't reach Redis" in logger.warning.call_args.args[0]
 
 
-def test_a_nudge_on_sub_changed_ends_the_wait_early(provider_app, store, client):
-    provider = DeveloperProvider(provider_app, store, clock=lambda: FETCHED_AT, client=client)
+def test_a_nudge_on_sub_changed_ends_the_wait_early(store, client):
+    provider = DeveloperProvider(store, clock=lambda: FETCHED_AT, client=client)
     assert not provider._listen(0.01)  # subscribes; nothing published yet
 
     store.publish(SUB_CHANGED, "")
@@ -509,9 +488,9 @@ def test_a_nudge_on_sub_changed_ends_the_wait_early(provider_app, store, client)
     assert provider._listen(0.5)
 
 
-def test_stop_ends_the_wait(provider_app, store, client):
+def test_stop_ends_the_wait(store, client):
     """Within a second, though the next tick is most of a minute away."""
-    provider = DeveloperProvider(provider_app, store, clock=lambda: FETCHED_AT + 1, client=client)
+    provider = DeveloperProvider(store, clock=lambda: FETCHED_AT + 1, client=client)
     threading.Timer(0.1, provider.stop).start()
 
     started = time.monotonic()
@@ -520,9 +499,9 @@ def test_stop_ends_the_wait(provider_app, store, client):
     assert time.monotonic() - started < 2
 
 
-def test_the_wait_says_when_a_message_ended_it(provider_app, store, client):
+def test_the_wait_says_when_a_message_ended_it(store, client):
     """So the next cycle knows it was nudged (loop.ProviderLoop.nudged)."""
-    provider = DeveloperProvider(provider_app, store, clock=lambda: FETCHED_AT + 1, client=client)
+    provider = DeveloperProvider(store, clock=lambda: FETCHED_AT + 1, client=client)
     provider._listen(0.01)  # subscribes
     store.publish(SUB_CHANGED, "")
 
@@ -559,10 +538,10 @@ class Clock:
         (_rate_limited(403, text='{"message": "You have exceeded a secondary rate limit"}'), 60),
     ],
 )
-def test_a_rate_limited_token_is_left_alone_until_github_says(provider_app, store, client, device, error, wait):
+def test_a_rate_limited_token_is_left_alone_until_github_says(store, client, device, error, wait):
     device_id = device()
     clock = Clock()
-    provider = DeveloperProvider(provider_app, store, clock=clock, client=client)
+    provider = DeveloperProvider(store, clock=clock, client=client)
     _run(provider)
     before = store.get(stored_key(device_id))
 
@@ -579,10 +558,10 @@ def test_a_rate_limited_token_is_left_alone_until_github_says(provider_app, stor
     assert _stored(store, stored_key(device_id))["fetched_at"] == datetime.fromtimestamp(clock.now, UTC).isoformat()
 
 
-def test_a_rate_limited_device_does_not_hold_up_the_others(provider_app, store, client, device):
+def test_a_rate_limited_device_does_not_hold_up_the_others(store, client, device):
     limited = device(token="limited")
     fine = device(token="fine")
-    provider = DeveloperProvider(provider_app, store, clock=Clock(), client=client)
+    provider = DeveloperProvider(store, clock=Clock(), client=client)
 
     def summary(token, _cache):
         if token == "limited":
@@ -603,9 +582,9 @@ def test_a_rate_limited_device_does_not_hold_up_the_others(provider_app, store, 
     assert _stored(store, stored_key(fine)) == FIXTURE
 
 
-def test_a_403_that_isnt_a_rate_limit_does_not_back_off(provider_app, store, client, device):
+def test_a_403_that_isnt_a_rate_limit_does_not_back_off(store, client, device):
     device()
-    provider = DeveloperProvider(provider_app, store, clock=Clock(), client=client)
+    provider = DeveloperProvider(store, clock=Clock(), client=client)
 
     with patch("broker.clients.github.summary", side_effect=_rate_limited(403, text='{"message": "Bad credentials"}')):
         provider.run_cycle()

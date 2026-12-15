@@ -21,7 +21,6 @@ from broker.clients import apple_music, spotify
 from broker.db import db
 from broker.internal_auth import require_internal_auth
 from broker.models import Device, DeviceConfig, SpotifyToken
-from broker.services import music
 
 if TYPE_CHECKING:
     from flask.typing import ResponseReturnValue
@@ -152,7 +151,7 @@ def apple_music_plays(device_id: str) -> ResponseReturnValue:
         return jsonify(top=None)
     return jsonify(
         top={
-            time_range: {type_: music.apple_music_top(device_id, type_, time_range, TOP_LIMIT) for type_ in TOP_TYPES}
+            time_range: {type_: apple_music.top(device_id, type_, time_range, TOP_LIMIT) for type_ in TOP_TYPES}
             for time_range in TIME_RANGES
         }
     )

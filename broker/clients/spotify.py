@@ -1,15 +1,14 @@
-"""Talks to Spotify on a device's behalf: the OAuth token exchange, keeping its tokens fresh, and the Web API calls.
+"""Talks to Spotify on a device's behalf: the OAuth token exchange, and keeping its tokens fresh.
 
 The tokens are its owner's account's (services/accounts.py): one link serves all their screens. They are kept and
-refreshed in the broker alone; the Web API calls take an access token and touch nothing else, so the music provider
-makes them with the one the broker hands it (broker/routes/internal/music.py).
+refreshed in the broker alone. The Web API calls are in spotify_api.py, which takes an access token and touches nothing
+else, so the music provider makes them with the one the broker hands it (broker/routes/internal/music.py) and never
+loads this module or the database it needs.
 """
 
 import threading
 import urllib.parse
 from datetime import UTC, datetime
-from http import HTTPStatus
-from typing import Any
 
 import requests
 from countdown_api.models import SpotifyAccessToken
@@ -179,46 +178,3 @@ def touchscreen_token(device_id: str) -> SpotifyAccessToken | None:
         expires_in=expires_in,
         scope=token.scope or "",
     )
-
-
-API_URL = "https://api.spotify.com/v1"
-
-
-def get_queue(access_token: str) -> dict[str, Any]:
-    """Return Spotify's /me/player/queue: what's playing and what's up next, with `currently_playing` and `queue`.
-
-    {} when nothing is playing (204). Raises requests.HTTPError for an error answer: a 401 when Spotify refused the
-    token, a 429 when it's rate-limiting the app.
-    """
-    return _get("/me/player/queue", access_token)
-
-
-def get_currently_playing(access_token: str) -> dict[str, Any]:
-    """Return Spotify's /me/player/currently-playing: the track, `progress_ms` and `is_playing`.
-
-    {} when nothing is playing (204). Much cheaper than the queue, so the music provider asks it every few seconds
-    while something plays. Raises requests.HTTPError for an error answer.
-    """
-    return _get("/me/player/currently-playing", access_token)
-
-
-def get_users_top_items(access_token: str, type_: str, params: dict[str, str]) -> dict[str, Any]:
-    """Return Spotify's top artists or tracks (`type_`), as its paging object (`items`, `total`, ...).
-
-    {} for a 204. Raises requests.HTTPError for an error answer.
-    """
-    return _get(f"/me/top/{type_}", access_token, params)
-
-
-def _get(path: str, access_token: str, params: dict[str, str] | None = None) -> dict[str, Any]:
-    """GET a Web API path with `access_token` and return its JSON; {} for an empty answer (204)."""
-    response = requests.get(
-        f"{API_URL}{path}",
-        headers={"Authorization": f"Bearer {access_token}"},
-        timeout=10,
-        params=params,
-    )
-    if response.status_code == HTTPStatus.NO_CONTENT or not response.content:
-        return {}
-    response.raise_for_status()
-    return response.json()

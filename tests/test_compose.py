@@ -3,7 +3,6 @@ import re
 import runpy
 from pathlib import Path
 
-import pytest
 import yaml
 
 ROOT = Path(__file__).parent.parent
@@ -12,8 +11,6 @@ COMPOSE = yaml.safe_load((ROOT / "docker-compose.yml").read_text())
 SECRETS_MAP = json.loads((ROOT / "secrets-map.json").read_text())
 # What broker.create_app() cannot start without: config.load() reads each of these with os.environ[...].
 REQUIRED = re.findall(r'os\.environ\["(\w+)"\]', (ROOT / "broker" / "config.py").read_text())
-# And what loop.read_only_app() can't (CREDENTIAL_ENCRYPTION_KEY).
-REQUIRED_READ_ONLY = re.findall(r'os\.environ\["(\w+)"\]', (ROOT / "broker" / "providers" / "loop.py").read_text())
 
 
 def _env_file_names(service: dict) -> set[str]:
@@ -33,55 +30,58 @@ def _env_file_names(service: dict) -> set[str]:
     return names
 
 
-def _providers(*markers: str) -> dict[str, dict]:
-    """Return the services run with `python -m <module>` whose module's source has any of `markers`."""
-    found = {}
-    for name, service in COMPOSE["services"].items():
-        command = service.get("command") or []
-        module = command[2] if command[:2] == ["python", "-m"] else None
-        if module is None:
-            continue
-        source = (ROOT / f"{module.replace('.', '/')}.py").read_text()
-        if any(marker in source for marker in markers):
-            found[name] = service
-    return found
+def test_the_broker_has_the_variables_it_needs():
+    """A missing one crash-loops it on a KeyError once deployed."""
+    broker = COMPOSE["services"]["countdown-server"]
+    assert REQUIRED
+    assert sorted(set(REQUIRED) - set(broker.get("environment", {})) - _env_file_names(broker)) == []
 
 
-def _broker_apps() -> dict[str, dict]:
-    """Return the providers that start the broker's own app (broker.create_app()), which migrates the database."""
-    return _providers("from broker import create_app")
-
-
-def _read_only_apps() -> dict[str, dict]:
-    """Return the providers that read the database in loop.read_only_app().
-
-    The ones run in loop.serve(), which uses it unless given broker.create_app (the music provider).
-    """
-    return {name: s for name, s in _providers("loop.serve").items() if name not in _broker_apps()}
-
-
-def test_the_services_that_start_an_app_are_found():
-    assert {"spotify-provider"} <= set(_broker_apps())
-    assert {"glow-provider", "developer-provider", "parcel-provider"} <= set(_read_only_apps())
-    assert not set(_broker_apps()) & set(_read_only_apps())
-
-
-@pytest.mark.parametrize(("apps", "required"), [(_broker_apps, REQUIRED), (_read_only_apps, REQUIRED_READ_ONLY)])
-def test_every_service_that_starts_an_app_has_the_variables_it_needs(apps, required):
-    """A provider copied from another without its `environment:` crash-loops on a KeyError once deployed."""
-    assert required
-    missing = {
-        name: sorted(set(required) - set(service.get("environment", {})) - _env_file_names(service))
-        for name, service in apps().items()
+def _mounts_of(volume: str) -> set[str]:
+    """Return the services that mount the named volume `volume`."""
+    return {
+        name
+        for name, service in COMPOSE["services"].items()
+        if any(mount.split(":")[0] == volume for mount in service.get("volumes", []))
     }
-    assert {name: names for name, names in missing.items() if names} == {}
 
 
-def test_the_providers_that_only_read_the_database_mount_it_read_only():
-    """So nothing in them can write to it, whatever the code does."""
-    apps = _read_only_apps()
-    mounts = {name: [v for v in s.get("volumes", []) if v.startswith("broker_data:")] for name, s in apps.items()}
-    assert mounts == {name: ["broker_data:/app/data:ro"] for name in apps}
+def test_only_the_broker_mounts_the_database():
+    """The broker is the database's only owner: the providers ask it over its internal API (broker/routes/internal).
+
+    So SQLite can run in WAL mode, which a reader on a read-only mount can't read, and no provider holds a lock the
+    broker's writes wait for. The db-viewer reads it read-only (dev/QA only).
+    """
+    assert _mounts_of("broker_data") == {"countdown-server", "db-viewer"}
+
+
+def test_no_provider_has_the_brokers_secrets_or_settings():
+    """Only Redis's password and the internal API's token: the credentials and their key stay in the broker."""
+    providers = _all_providers()
+    assert len(providers) == 6
+    assert {name: s.get("env_file") for name, s in providers.items()} == {
+        name: ["redis.env", "internal.env"] for name in providers
+    }
+    assert not _mounts_of("broker_data") & set(providers)
+
+
+def test_every_provider_starts_once_the_broker_and_redis_are_healthy():
+    """Its first cycle asks the broker's internal API and writes to Redis, so it waits for both."""
+    for name, service in _all_providers().items():
+        assert service["depends_on"] == {
+            "countdown-server": {"condition": "service_healthy"},
+            "redis": {"condition": "service_healthy"},
+        }, name
+
+
+def test_the_broker_and_redis_share_a_network_for_countdowns_providers():
+    """The network countdown's providers will join (an external one to them, by its name) for the broker and Redis.
+
+    Redis stays on the default network too, where the broker's own providers and the Redis viewer reach it.
+    """
+    assert COMPOSE["networks"]["countdown_internal"]["name"] == "countdown_internal"
+    assert "countdown_internal" in _networks(COMPOSE["services"]["countdown-server"])
+    assert _networks(COMPOSE["services"]["redis"]) == {"default", "countdown_internal"}
 
 
 def test_the_database_is_a_named_volume_not_a_path_on_the_runner():

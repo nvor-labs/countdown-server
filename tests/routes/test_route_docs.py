@@ -1,4 +1,4 @@
-"""The routes' docs at /apidoc (broker/__init__.py): every route the broker serves, from its view's docstring."""
+"""The routes' docs at /apidoc (broker/app.py): every route the broker serves, from its view's docstring."""
 
 import re
 

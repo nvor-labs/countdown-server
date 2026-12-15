@@ -28,7 +28,7 @@ dependencies = [
     # A US screen's time zone from where its ZIP code is (broker/services/us_zips.py): offline, with abi3 wheels for
     # both hosts' architectures and no dependencies.
     "tzfpy",
-    # The routes' docs at /apidoc (broker/__init__.py): an OpenAPI document of every registered route, from its view's
+    # The routes' docs at /apidoc (broker/app.py): an OpenAPI document of every registered route, from its view's
     # docstring, with Swagger, Redoc and Scalar pages.
     "spectree",
     # Verifies the-max-mix's attestation of a phone wizard bundle before it is unpacked (broker/clients/attestations.py).

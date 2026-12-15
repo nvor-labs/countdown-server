@@ -726,7 +726,7 @@ class AppleMusicPlay(Model):
     played_at: Mapped[datetime] = mapped_column(UTCDateTime, index=True)
     song_id: Mapped[str] = mapped_column(String)
     artist: Mapped[str] = mapped_column(String, default="", server_default=text("''"))
-    # The song as the screen reads a track (see clients/apple_music.as_track).
+    # The song as the screen reads a track (see clients/apple_music_api.as_track).
     track: Mapped[dict] = mapped_column(JSON)
 
 
