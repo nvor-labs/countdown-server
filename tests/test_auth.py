@@ -61,6 +61,28 @@ def test_session_cookie_domain_comes_from_the_environment(monkeypatch, app):
     assert create_app().config["SESSION_COOKIE_DOMAIN"] == ".example.com"
 
 
+def test_session_cookie_is_secure_and_lax_as_the_environment_says(monkeypatch, app):
+    """docker-compose.yml sets both on the broker; Flask reads neither from the environment by itself."""
+    monkeypatch.setenv("SESSION_COOKIE_SECURE", "true")
+    monkeypatch.setenv("SESSION_COOKIE_SAMESITE", "Strict")
+    config = create_app().config
+    assert config["SESSION_COOKIE_SECURE"] is True
+    assert config["SESSION_COOKIE_SAMESITE"] == "Strict"
+
+
+@pytest.mark.parametrize(("secure", "samesite"), [(None, None), ("false", ""), ("", "")])
+def test_session_cookie_defaults_to_not_secure_and_lax(monkeypatch, app, secure, samesite):
+    """Unset (local development over plain http), the cookie still works; SameSite is Lax unless told otherwise."""
+    for name, value in (("SESSION_COOKIE_SECURE", secure), ("SESSION_COOKIE_SAMESITE", samesite)):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    config = create_app().config
+    assert config["SESSION_COOKIE_SECURE"] is False
+    assert config["SESSION_COOKIE_SAMESITE"] == "Lax"
+
+
 def test_require_user_id_passes_the_signed_in_user_to_the_view(app):
     @require_user_id
     def view(user_id):

@@ -128,3 +128,16 @@ def test_the_redis_viewer_runs_only_in_its_profile_behind_the_admins_login():
     assert viewer["environment"]["RI_REDIS_HOST"] == "redis"
     assert viewer["environment"]["RI_DATABASE_MANAGEMENT"] == "false"
     assert "REDIS_PASSWORD" in _env_file_names({"env_file": [viewer["env_file"]]})
+
+
+def test_caddy_has_every_variable_the_labels_read_from_its_environment():
+    """Caddy fills a `{env.NAME}` placeholder in the labels from its own environment, and an unset one is empty.
+
+    An empty ingest token makes the bearer match `Authorization "Bearer "`, so the ingest routes would refuse every
+    sender.
+    """
+    labels = [str(value) for service in COMPOSE["services"].values() for value in service.get("labels", {}).values()]
+    placeholders = {name for value in labels for name in re.findall(r"\{env\.(\w+)\}", value)}
+    caddy = COMPOSE["services"]["caddy"]
+    assert placeholders
+    assert placeholders - set(caddy.get("environment", {})) - _env_file_names(caddy) == set()

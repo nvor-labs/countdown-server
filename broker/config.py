@@ -16,6 +16,11 @@ def load(app: Flask) -> None:
     # Unset (the default) keeps the session cookie host-only. Set it to a parent domain, e.g.
     # ".countdown.run", to share the cookie (it carries only the Spotify OAuth state) with sibling subdomains.
     app.config["SESSION_COOKIE_DOMAIN"] = os.environ.get("SESSION_COOKIE_DOMAIN") or None
+    # Flask reads neither from the environment by itself. docker-compose.yml sets Secure (every environment is served
+    # over https); unset, as in local development over plain http, the cookie is sent without it. SameSite is Lax
+    # unless set: Spotify's callback is a top-level GET, which Lax still sends the cookie on.
+    app.config["SESSION_COOKIE_SECURE"] = os.environ.get("SESSION_COOKIE_SECURE", "").lower() == "true"
+    app.config["SESSION_COOKIE_SAMESITE"] = os.environ.get("SESSION_COOKIE_SAMESITE") or "Lax"
 
     # The request header the login proxy (Caddy forward auth to Tinyauth) puts the signed-in user's id in: Tinyauth's
     # Remote-Sub, the OIDC `sub` of Pocket ID, which is the user's Pocket ID id. Caddy overwrites it on every

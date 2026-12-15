@@ -537,6 +537,9 @@ services:
       - "80:80"
       - "443:443"
       - "443:443/udp"
+    # LOGS_INGEST_TOKEN, which the victoria-logs and victoria-metrics labels read as {env.LOGS_INGEST_TOKEN}.
+    env_file:
+      - caddy.env
     environment:
       DOCKER_HOST: tcp://socket-proxy:2375
       CADDY_INGRESS_NETWORKS: edge
