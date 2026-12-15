@@ -184,7 +184,8 @@ def _subscriptions() -> dict[str, set[str]]:
         if weather_key := weather_place.weather_key(config):
             subs["weather"].add(weather_key)
         for source, on in (
-            ("spotify", config.spotify_enabled),
+            # The music provider's source, for Apple Music as much as Spotify (the contract's `spotify` source).
+            ("spotify", config.spotify_enabled or config.apple_music_enabled),
             ("developer", config.developer_enabled),
             ("parcel", config.parcels_enabled and owners.get(config.device_id) in parcel_owners),
             (
