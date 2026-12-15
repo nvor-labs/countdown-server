@@ -98,6 +98,18 @@ def test_recently_played_reads_two_pages_with_both_tokens(app, musickit):
     assert get.call_args.kwargs["headers"]["Authorization"].startswith("Bearer ")
 
 
+def test_recently_played_calls_with_the_developer_token_its_given():
+    """The music provider's, which the broker signed: it needs no app and no MusicKit key of its own."""
+    with patch("broker.clients.apple_music.requests.get", return_value=_response(200, {"data": [song("1")]})) as get:
+        songs = apple_music.recently_played("user-token", "signed-by-the-broker")
+
+    assert [s["id"] for s in songs] == ["1"]
+    assert get.call_args.kwargs["headers"] == {
+        "Authorization": "Bearer signed-by-the-broker",
+        "Music-User-Token": "user-token",
+    }
+
+
 def _link(app, device_id, seen=()):
     with app.app_context():
         stored = AppleMusicToken(user_id=account_of(device_id), seen_ids=list(seen))

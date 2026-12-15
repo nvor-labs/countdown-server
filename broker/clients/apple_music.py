@@ -6,7 +6,8 @@ are counted from the plays this broker has seen (see record_plays), all in Spoti
 
 Calls need two tokens: a developer token, which the broker signs itself with the MusicKit key from the owner's Apple
 Developer account (APPLE_MUSIC_*), and the listener's Music User Token, which MusicKit JS gets on the settings page
-when they sign in to Apple.
+when they sign in to Apple. The music provider reads the recently played list with both, which the broker hands it,
+and the broker logs the plays it posts back (broker/routes/internal/music.py).
 """
 
 import base64
@@ -103,12 +104,14 @@ def _b64(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
 
 
-def recently_played(user_token: str) -> list[dict]:
+def recently_played(user_token: str, developer: str | None = None) -> list[dict]:
     """Return the listener's recently played songs, newest first, as Apple's song resources.
 
-    Raises AppleMusicRefusedError when Apple refuses the user token.
+    `developer` is the developer token to call with: the music provider's, which the broker signed for it (the MusicKit
+    key never leaves the broker), or else this broker's own (developer_token, in an app context). Raises
+    AppleMusicRefusedError when Apple refuses the user token.
     """
-    headers = {"Authorization": f"Bearer {developer_token()}", "Music-User-Token": user_token}
+    headers = {"Authorization": f"Bearer {developer or developer_token()}", "Music-User-Token": user_token}
     songs: list[dict] = []
     path: str | None = "/me/recent/played/tracks"
     for _ in range(RECENT_PAGES):

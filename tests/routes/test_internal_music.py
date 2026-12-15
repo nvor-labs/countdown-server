@@ -8,16 +8,24 @@ plays it has seen, which the top lists are counted from.
 
 import threading
 import time
+import urllib.parse
 from unittest.mock import Mock, patch
 
+import fakeredis
 import pytest
 import requests
+import responses
 from countdown_api import fixtures
+from flask import Flask
 
 from broker.clients import apple_music, spotify
 from broker.db import db
 from broker.models import AppleMusicPlay, AppleMusicToken, Device, DeviceConfig, SpotifyToken
+from broker.providers.internal_client import InternalClient
+from broker.providers.music import MusicProvider, player_key, top_key
 from tests.conftest import account_of, apple_song
+from tests.fake_store import FakeStore
+from tests.providers.test_music_provider import ART, COVERS, FETCHED_AT, PLAYER, FakeSpotify, _stored
 from tests.routes.test_touchscreens import _auth, _paired
 
 TOKEN = "internal-token"
@@ -248,13 +256,25 @@ def test_the_provider_and_a_touchscreen_never_refresh_the_same_token_at_once(app
         token.scope = " ".join(sorted(spotify.TOUCHSCREEN_SCOPES))
         db.session.commit()
     entered = threading.Event()
-    release = threading.Event()
+    second_arrived = threading.Event()
     refreshes = []
+    lock_for = spotify._refresh_lock
+    lock_asks = []
+
+    def refresh_lock(user_id):
+        # The second caller has the lock in hand, and waits for it next.
+        lock_asks.append(user_id)
+        if len(lock_asks) == 2:
+            second_arrived.set()
+        return lock_for(user_id)
 
     def renew(*_args, **kwargs):
         refreshes.append(kwargs["data"]["refresh_token"])
+        if len(refreshes) == 2:
+            second_arrived.set()  # nothing stopped it
         entered.set()
-        release.wait(5)
+        # Until the second caller is in, or waits for the lock.
+        second_arrived.wait(5)
         return _renewed(refresh_token="rotated")
 
     answers = {}
@@ -268,17 +288,17 @@ def test_the_provider_and_a_touchscreen_never_refresh_the_same_token_at_once(app
     def touchscreen():
         answers["touchscreen"] = app.test_client().get("/api/devices/spotify/token", headers=_auth()).get_json()
 
-    with patch("broker.clients.spotify.requests.post", side_effect=renew):
+    with (
+        patch("broker.clients.spotify.requests.post", side_effect=renew),
+        patch.object(spotify, "_refresh_lock", side_effect=refresh_lock),
+    ):
         first = threading.Thread(target=provider)
         first.start()
         assert entered.wait(5)
         second = threading.Thread(target=touchscreen)
         second.start()
-        # Long enough for the touchscreen's request to reach Spotify too, if nothing stopped it.
-        second.join(0.5)
-        release.set()
-        first.join(5)
-        second.join(5)
+        first.join(10)
+        second.join(10)
 
     assert refreshes == ["refresh-secret"]
     assert answers["provider"] == {"access_token": "renewed"}
@@ -476,3 +496,54 @@ def test_plays_that_arent_apples_songs_are_a_400(app, internal, device, body):
     assert response.status_code == 400
     with app.app_context():
         assert db.session.query(AppleMusicPlay).count() == 0
+
+
+# --- the provider against these routes ------------------------------------------------------------
+
+
+class _ThroughTheApp(requests.Session):
+    """A requests.Session for InternalClient that sends its requests to the app's test client."""
+
+    def __init__(self, app):
+        super().__init__()
+        self._client = app.test_client()
+
+    def request(self, method, url, json=None, headers=None, **_kwargs):  # ty: ignore[incompatible-method-override] -- a test's stand-in
+        answer = self._client.open(urllib.parse.urlsplit(url).path, method=method, json=json, headers=headers)
+        response = requests.Response()
+        response.status_code = answer.status_code
+        response._content = answer.get_data()
+        response.headers.update(dict(answer.headers))
+        return response
+
+
+def test_the_provider_writes_the_store_contracts_keys_through_these_routes(app, internal, device, musickit):
+    """The provider (broker/providers/music.py) and these routes agree: paths, bodies and answers.
+
+    Its own tests have a stand-in for the broker; this runs it against the real one.
+    """
+    device_id = device(apple_music=True, apple_linked=True, expires_in=10)
+    store = FakeStore(server=fakeredis.FakeServer(), decode_responses=True)
+    client = InternalClient("http://countdown-server:5000", TOKEN, session=_ThroughTheApp(app))
+    provider = MusicProvider(Flask(__name__), store, clock=lambda: FETCHED_AT, client=client)
+    spotify_api = FakeSpotify()
+
+    with (
+        responses.RequestsMock(assert_all_requests_are_fired=False) as covers,
+        patch("broker.clients.spotify.requests.get", side_effect=spotify_api.get),
+        patch("broker.clients.spotify.requests.post", return_value=_renewed()) as renew,
+        patch("broker.clients.apple_music.recently_played", return_value=APPLE_SONGS) as played,
+    ):
+        for cover in COVERS.values():
+            covers.add(responses.GET, cover["url"], body=ART, content_type="image/jpeg")
+        assert provider.run_cycle() == 2
+
+    assert _stored(store, player_key(device_id)) == PLAYER
+    assert _stored(store, top_key(device_id)) == TOP
+    # The broker refreshed the token about to expire, and the provider called Spotify with the new one.
+    renew.assert_called_once()
+    assert set(spotify_api.tokens) == {"renewed"}
+    user_token, developer_token = played.call_args.args
+    assert user_token == "user-token"
+    assert developer_token.count(".") == 2
+    assert _plays(app, device_id) == ["2", "1"]

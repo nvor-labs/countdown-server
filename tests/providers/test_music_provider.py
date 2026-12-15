@@ -4,11 +4,17 @@ The store contract's music_player.json and music_top.json (countdown_api.fixture
 renderer tests read the same two files, so a change to either side that breaks the other shows up in both. So is
 music_art.json, the covers stored for music_player.json (each music_art.jpg's bytes here); tests/test_album_art.py has
 the rest of the covers' tests.
+
+The provider never opens the database: it asks the broker's internal API (broker/routes/internal/music.py) for the
+screens, the tokens and the Apple Music top lists. Here that's FakeBroker, standing in for its InternalClient; the
+routes' own tests (tests/routes/test_internal_music.py) run it against the real ones too.
 """
 
+import ast
+import itertools
 import json
-import time
 from datetime import UTC, datetime
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 import fakeredis
@@ -16,14 +22,13 @@ import pytest
 import requests
 import responses
 from countdown_api import fixtures
-from sqlalchemy import select
+from flask import Flask
 
 from broker import create_app
 from broker.album_art import ART_TTL_S
-from broker.clients import spotify as spotify_client
-from broker.db import db
-from broker.models import AppleMusicPlay, AppleMusicToken, DeviceConfig, SpotifyToken
+from broker.clients import apple_music
 from broker.providers import loop, music
+from broker.providers.internal_client import InternalApiError
 from broker.providers.music import (
     BURST_INTERVAL_S,
     INTERVAL_S,
@@ -39,7 +44,7 @@ from broker.providers.music import (
 )
 from broker.services import render_jobs
 from broker.services.render_jobs import JOBS, SCREENS, queued_key
-from tests.conftest import account_of, apple_song
+from tests.conftest import apple_song
 from tests.fake_store import FakeStore
 
 PLAYER = fixtures.load("music_player.json")
@@ -49,6 +54,13 @@ ART = fixtures.read_bytes("music_art.jpg")
 FETCHED_AT = datetime.fromisoformat(PLAYER["fetched_at"]).timestamp()
 SPOTIFY_API = "https://api.spotify.com/v1"
 APPLE_SONGS = [apple_song("1", name="Efecto"), apple_song("2", name="Tití Me Preguntó")]
+API = "/internal/providers/music"
+# What the broker hands over: distinct enough that a log carrying one would show.
+ACCESS = "spotify-access-secret"
+REFRESHED = f"refreshed-{ACCESS}"
+USER_TOKEN = "apple-user-secret"
+DEVELOPER_TOKEN = "apple-developer-secret"
+EMPTY_TOP = {time_range: {"tracks": {"items": []}, "artists": {"items": []}} for time_range in TOP["apple_music"]}
 
 
 def _response(body=None, status_code=200, headers=None):
@@ -74,21 +86,27 @@ def playback_answer(*, progress_ms=None, is_playing=None, item=None):
 
 
 class FakeSpotify:
-    """Spotify's Web API and token endpoint, as far as the provider calls them, answering from the fixture."""
+    """Spotify's Web API, as far as the provider calls it, answering from the fixture."""
 
-    def __init__(self, queue=None, *, playback=None, revoked=frozenset(), top_429=None):
+    def __init__(self, queue=None, *, playback=None, top_429=None, refused=frozenset()):
         self.queue = PLAYER["spotify"] if queue is None else queue
         # What /me/player/currently-playing answers: Spotify's own shape, the fixture's track and position by default.
         # "204" for nothing playing, "fail" for a server error.
         self.playback = playback_answer() if playback is None else playback
-        self.revoked = revoked
         # A 429 for the top lists, with these headers (e.g. {"Retry-After": "120"}), while set.
         self.top_429 = top_429
+        # Access tokens Spotify answers 401 for (expired or revoked).
+        self.refused = refused
         self.gets: list[tuple[str, dict | None]] = []
-        self.refreshes: list[str] = []
+        self.tokens: list[str] = []
 
     def get(self, url, headers=None, params=None, timeout=None):  # noqa: ARG002
+        assert headers is not None
+        token = headers["Authorization"].removeprefix("Bearer ")
         self.gets.append((url, params))
+        self.tokens.append(token)
+        if token in self.refused:
+            return _response({"error": {"status": 401, "message": "The access token expired"}}, 401)
         if url == f"{SPOTIFY_API}/me/player/queue":
             return _response(None, 204) if self.queue == "204" else _response(self.queue)
         if url == f"{SPOTIFY_API}/me/player/currently-playing":
@@ -101,13 +119,86 @@ class FakeSpotify:
         assert params is not None
         return _response(TOP["spotify"][params["time_range"]][type_])
 
-    def post(self, url, data=None, auth=None, timeout=None):  # noqa: ARG002
-        assert url == spotify_client.TOKEN_URL
-        assert data is not None
-        self.refreshes.append(data["refresh_token"])
-        if data["refresh_token"] in self.revoked:
-            return _response({"error": "invalid_grant"}, 400)
-        return _response({"access_token": f"new-for-{data['refresh_token']}", "expires_in": 3600})
+
+def _error(status, error=None):
+    return InternalApiError(f"Internal API: answered {status}", status=status, error=error)
+
+
+class FakeBroker:
+    """The broker's internal API (broker/routes/internal/music.py), as an InternalClient calls it.
+
+    Its screens are `targets`; each linked one has a Spotify access token and an Apple Music user token. A route
+    named in `failing` ("targets", "spotify-token", "apple-music-token", "apple-music-plays") raises its error.
+    """
+
+    def __init__(self):
+        self.targets: list[dict] = []
+        self.spotify_tokens: dict[str, str] = {}
+        # Screens whose refresh Spotify refuses: a revoked link.
+        self.spotify_refused: set[str] = set()
+        self.apple_tokens: dict[str, str] = {}
+        self.musickit = True
+        self.failing: dict[str, InternalApiError] = {}
+        self.calls: list[tuple[str, str, object]] = []
+        # The plays posted: (device id, the songs' ids, whether the top lists were asked for).
+        self.plays: list[tuple[str, list[str], bool]] = []
+
+    def _route(self, method, path, body=None):
+        self.calls.append((method, path, body))
+        assert path.startswith(f"{API}/")
+        route = path.rsplit("/", 1)[1]
+        if route in self.failing:
+            raise self.failing[route]
+        device_id = path.removeprefix(f"{API}/devices/").rsplit("/", 1)[0]
+        return device_id, route
+
+    def get_json(self, path):
+        _, route = self._route("GET", path)
+        assert route == "targets"
+        return {"targets": self.targets}
+
+    def post_json(self, path, body):
+        device_id, route = self._route("POST", path, body)
+        if route == "spotify-token":
+            if device_id not in self.spotify_tokens:
+                raise _error(404, "not_linked")
+            if device_id in self.spotify_refused:
+                raise _error(502, "spotify_unavailable")
+            if body["force_refresh"]:
+                self.spotify_tokens[device_id] = f"refreshed-{self.spotify_tokens[device_id]}"
+            return {"access_token": self.spotify_tokens[device_id]}
+        if route == "apple-music-token":
+            if not self.musickit:
+                raise _error(404, "not_configured")
+            if device_id not in self.apple_tokens:
+                raise _error(404, "not_linked")
+            return {"developer_token": DEVELOPER_TOKEN, "user_token": self.apple_tokens[device_id]}
+        assert route == "apple-music-plays"
+        if device_id not in self.apple_tokens:
+            raise _error(404, "not_linked")
+        self.plays.append((device_id, [song["id"] for song in body["songs"]], body["top"]))
+        return {"top": TOP["apple_music"] if body["top"] else None}
+
+    def delete(self, path):
+        device_id, route = self._route("DELETE", path)
+        assert route == "apple-music-token"
+        if self.apple_tokens.pop(device_id, None) is None:
+            raise _error(404, "not_linked")
+
+    def posts(self, route, device_id=None):
+        """Return the bodies POSTed to `route` (for `device_id`, if given)."""
+        return [
+            body
+            for method, path, body in self.calls
+            if method == "POST" and path.endswith(f"/{route}") and (device_id is None or f"/{device_id}/" in path)
+        ]
+
+    def want(self, device_id, *services):
+        """List the screen with these services, or not at all with none, as the targets route would."""
+        self.targets = [t for t in self.targets if t["device_id"] != device_id]
+        if services:
+            self.targets.append({"device_id": device_id, "services": list(services)})
+            self.targets.sort(key=lambda t: t["device_id"])
 
 
 @pytest.fixture
@@ -157,33 +248,27 @@ def clock():
 
 
 @pytest.fixture
-def provider(app, store, clock):
-    return MusicProvider(app, store, clock=clock)
+def broker():
+    return FakeBroker()
 
 
 @pytest.fixture
-def device(app, register_device):
-    """Make a device with the given services switched on (and linked); return its id."""
+def provider(store, clock, broker):
+    # An app with no database: the provider has no use for one.
+    return MusicProvider(Flask(__name__), store, clock=clock, client=broker)
 
-    def _make(*, spotify=True, apple_music=False, linked=True, refresh_token="refresh", expires_in=3600):  # noqa: S107
-        device_id, _ = register_device(f"a-very-long-device-secret-{refresh_token}")
-        with app.app_context():
-            config = db.session.get_one(DeviceConfig, device_id)
-            config.spotify_enabled = spotify
-            config.apple_music_enabled = apple_music
-            if linked:
-                db.session.add(
-                    SpotifyToken(
-                        user_id=account_of(device_id),
-                        refresh_token=refresh_token,
-                        access_token="access",
-                        expires_at=time.time() + expires_in,
-                    )
-                )
-                apple = AppleMusicToken(user_id=account_of(device_id), seen_ids=[])
-                apple.token = "user-token"
-                db.session.add(apple)
-            db.session.commit()
+
+@pytest.fixture
+def device(broker):
+    """Make a screen with the given services switched on (and its owner's linked); return its id."""
+    count = itertools.count(1)
+
+    def _make(*, spotify=True, apple_music=False, linked=True):
+        device_id = f"device-{next(count)}"
+        broker.want(device_id, *(["spotify"] if spotify and linked else []), *(["apple_music"] if apple_music else []))
+        if linked:
+            broker.spotify_tokens[device_id] = ACCESS
+            broker.apple_tokens[device_id] = USER_TOKEN
         return device_id
 
     return _make
@@ -193,7 +278,8 @@ def _run(provider, fake_spotify=None, apple_songs=APPLE_SONGS):
     fake_spotify = fake_spotify or FakeSpotify()
     with (
         patch("broker.clients.spotify.requests.get", side_effect=fake_spotify.get),
-        patch("broker.clients.spotify.requests.post", side_effect=fake_spotify.post),
+        # The refresh token is the broker's: the provider never asks Spotify for a token.
+        patch("broker.clients.spotify.requests.post", side_effect=AssertionError("asked Spotify for a token")),
         patch("broker.clients.apple_music.recently_played", return_value=apple_songs),
     ):
         return provider.run_cycle()
@@ -204,11 +290,11 @@ def _stored(store, key):
     return None if value is None else json.loads(value)
 
 
-def test_writes_the_player_and_the_top_lists_in_the_stored_shape(app, provider, store, device, musickit):
+def test_writes_the_player_and_the_top_lists_in_the_stored_shape(provider, store, device):
     """Each service's queue and top lists in Spotify's shapes, wrapped with when they were fetched.
 
     Spotify's are its own answers, asked for as the renderer shows them (each of TIME_RANGES, five of each); Apple
-    Music's are made to look like them (broker/services/music.py).
+    Music's are made to look like them (broker/services/music.py), its top lists counted by the broker.
     """
     device_id = device(apple_music=True)
     fake = FakeSpotify()
@@ -222,7 +308,7 @@ def test_writes_the_player_and_the_top_lists_in_the_stored_shape(app, provider, 
     assert (f"{SPOTIFY_API}/me/top/tracks", {"time_range": "short_term", "limit": "5"}) in fake.gets
 
 
-def test_the_covers_are_stored_under_the_keys_the_renderer_reads(provider, binary, device, musickit, image_host):
+def test_the_covers_are_stored_under_the_keys_the_renderer_reads(provider, binary, device, image_host):
     """Each service's playing track's (Apple Music's last played), as the image's bytes, by its URL."""
     device(apple_music=True)
 
@@ -252,8 +338,8 @@ def test_the_covers_are_stored_before_the_player_key_that_shows_them(provider, s
 
 
 def test_screens_playing_the_same_album_share_one_cover(provider, binary, device, image_host):
-    device(refresh_token="one")
-    device(refresh_token="two")
+    device()
+    device()
 
     assert _run(provider) == 4
 
@@ -261,14 +347,12 @@ def test_screens_playing_the_same_album_share_one_cover(provider, binary, device
     assert binary.keys("v1:art:*") == [COVERS["spotify"]["key"].encode()]
 
 
-def test_a_cover_still_playing_is_renewed_each_minute_not_fetched_again(app, binary, device, image_host, store):
+def test_a_cover_still_playing_is_renewed_each_minute_not_fetched_again(provider, clock, binary, device, image_host):
     device()
-    now = [FETCHED_AT]
-    provider = MusicProvider(app, store, clock=lambda: now[0])
     _run(provider)
     binary.expire(COVERS["spotify"]["key"], 30)
 
-    now[0] += 60
+    clock.advance(60)
     _run(provider)
 
     assert len(image_host.calls) == 1
@@ -321,7 +405,7 @@ def test_nothing_playing_is_stored_as_such(provider, store, device):
     assert _stored(store, player_key(device_id))["spotify"] == {"currently_playing": None, "queue": []}
 
 
-def test_only_the_services_switched_on_are_fetched(provider, store, device):
+def test_only_the_services_switched_on_are_fetched(provider, store, device, broker):
     device_id = device()
 
     _run(provider)
@@ -329,77 +413,101 @@ def test_only_the_services_switched_on_are_fetched(provider, store, device):
     stored = _stored(store, player_key(device_id))
     assert stored["spotify"] == PLAYER["spotify"]
     assert stored["apple_music"] is None
+    assert broker.posts("apple-music-token") == []
 
 
-def test_devices_with_music_off_or_spotify_unlinked_are_skipped(provider, store, device):
-    off = device(spotify=False, refresh_token="off")
-    unlinked = device(linked=False, refresh_token="unlinked")
+def test_only_the_screens_the_broker_lists_are_fetched(provider, store, device):
+    """Music off, or Spotify alone and not linked: the targets route leaves them out (its own tests have which)."""
+    device(spotify=False)
+    device(linked=False)
     fake = FakeSpotify()
 
     assert _run(provider, fake) == 0
 
     assert store.keys() == []
     assert fake.gets == []
-    assert {off, unlinked}.isdisjoint(store.keys())
 
 
-def test_apple_music_switched_on_but_not_connected_is_nothing_playing(provider, store, device):
-    """Its part is there, empty: null would mean its fetch failed."""
+def test_apple_music_switched_on_but_not_connected_is_nothing_playing(provider, store, device, broker):
+    """Its part is there, empty: null would mean its fetch failed. Apple isn't asked, and no plays are posted."""
     device_id = device(spotify=False, apple_music=True, linked=False)
 
-    _run(provider)
+    with patch("broker.clients.apple_music.recently_played") as played:
+        provider.run_cycle()
 
+    played.assert_not_called()
+    assert broker.plays == []
     assert _stored(store, player_key(device_id))["apple_music"] == {"currently_playing": None, "queue": []}
-    assert _stored(store, top_key(device_id))["apple_music"]["short_term"] == {
-        "tracks": {"items": []},
-        "artists": {"items": []},
-    }
+    assert _stored(store, top_key(device_id))["apple_music"] == EMPTY_TOP
 
 
-def _plays(app, device_id):
-    with app.app_context():
-        plays = db.session.scalars(
-            select(AppleMusicPlay).where(AppleMusicPlay.user_id == account_of(device_id)).order_by(AppleMusicPlay.id)
-        )
-        return [play.song_id for play in plays]
+def test_apple_music_without_a_musickit_key_is_nothing_playing(provider, store, device, broker):
+    device_id = device(spotify=False, apple_music=True)
+    broker.musickit = False
+
+    with patch("broker.clients.apple_music.recently_played") as played:
+        provider.run_cycle()
+
+    played.assert_not_called()
+    assert _stored(store, player_key(device_id))["apple_music"] == {"currently_playing": None, "queue": []}
+    assert _stored(store, top_key(device_id))["apple_music"] == EMPTY_TOP
 
 
-def test_apple_musics_new_plays_are_logged_once_each(app, store, device, musickit):
-    """The top lists are counted from these plays (apple_music_plays), which only the provider logs.
+def test_apple_music_is_read_with_the_tokens_the_broker_hands_over(provider, device, broker):
+    """The developer token is signed by the broker: the MusicKit key never leaves it."""
+    device(spotify=False, apple_music=True)
 
-    Every minute it reads the recently played list, which has no times: only the songs ahead of where the last read
-    picks up are new (apple_music.new_plays), so the same list read again logs nothing, and the same song played
-    again straight after is a second play.
+    with patch("broker.clients.apple_music.recently_played", return_value=APPLE_SONGS) as played:
+        provider.run_cycle()
+
+    played.assert_called_once_with(USER_TOKEN, DEVELOPER_TOKEN)
+
+
+@pytest.mark.parametrize("tokens", [{"user_token": "", "developer_token": "x"}, {"user_token": "x"}])
+def test_apple_music_tokens_missing_from_the_answer_skip_the_screen(provider, device, broker, tokens):
+    """Never a developer token of the provider's own: only the broker has the MusicKit key."""
+    device(spotify=False, apple_music=True)
+    answer = broker.post_json
+
+    def post_json(path, body):
+        return tokens if path.endswith("/apple-music-token") else answer(path, body)
+
+    broker.post_json = post_json
+    with (
+        patch("broker.clients.apple_music.recently_played") as played,
+        patch.object(provider, "logger") as logger,
+    ):
+        assert provider.run_cycle() == 0
+
+    played.assert_not_called()
+    assert "skipping" in logger.warning.call_args.args[0]
+
+
+def test_each_read_of_apple_music_is_posted_for_the_broker_to_log(provider, clock, device, broker):
+    """The broker logs the new plays (the top lists are counted from them) and keeps where the reads got to.
+
+    Each full cycle posts what it read, every song as Apple listed it; the top lists come back only when they're due.
     """
     device_id = device(spotify=False, apple_music=True)
-    now = [FETCHED_AT]
-    provider = MusicProvider(app, store, clock=lambda: now[0])
     one, two, three = (apple_song(song_id, name=f"Song {song_id}") for song_id in ("1", "2", "3"))
 
     _run(provider, apple_songs=[one, two])
-    assert _plays(app, device_id) == ["2", "1"]  # oldest first
-
-    now[0] += 60
-    _run(provider, apple_songs=[one, two])
-    assert _plays(app, device_id) == ["2", "1"]
-
-    now[0] += 60
+    clock.advance(INTERVAL_S)
     _run(provider, apple_songs=[three, three, one])
-    assert _plays(app, device_id) == ["2", "1", "3", "3"]
-    with app.app_context():
-        assert db.session.get_one(AppleMusicToken, account_of(device_id)).seen_ids == ["3", "3", "1"]
+    clock.advance(TOP_INTERVAL_S)
+    _run(provider, apple_songs=[])
 
-    now[0] += TOP_INTERVAL_S
-    _run(provider, apple_songs=[three, three, one])
-    top = _stored(store, top_key(device_id))["apple_music"]["short_term"]["tracks"]["items"]
-    assert top[0]["name"] == "Song 3"
-    assert sorted(track["name"] for track in top) == ["Song 1", "Song 2", "Song 3"]
-    assert _plays(app, device_id) == ["2", "1", "3", "3"]
+    assert broker.plays == [
+        (device_id, ["1", "2"], True),
+        (device_id, ["3", "3", "1"], False),
+        (device_id, [], True),
+    ]
+    assert broker.posts("apple-music-plays")[0]["songs"] == [one, two]
 
 
-def test_apple_music_switched_off_is_not_read_or_logged(app, provider, device, musickit):
+def test_apple_music_switched_off_is_not_read_or_logged(provider, device, broker):
     """Even with a token: plays are only logged while the screen shows Apple Music."""
-    device_id = device(apple_music=False)
+    device(apple_music=False)
 
     with (
         patch("broker.clients.spotify.requests.get", side_effect=FakeSpotify().get),
@@ -408,69 +516,104 @@ def test_apple_music_switched_off_is_not_read_or_logged(app, provider, device, m
         provider.run_cycle()
 
     played.assert_not_called()
-    assert _plays(app, device_id) == []
+    assert broker.plays == []
 
 
-def test_one_devices_revoked_token_doesnt_stop_the_others(provider, store, device):
-    revoked = device(refresh_token="revoked", expires_in=-100)
-    fine = device(refresh_token="fine")
-    fake = FakeSpotify(revoked={"revoked"})
+def test_a_token_apple_refuses_is_forgotten_and_shown_as_nothing_playing(provider, store, device, broker):
+    """Apple's 401 or 403: the broker forgets it, so the settings page asks to connect again."""
+    device_id = device(spotify=False, apple_music=True)
 
-    assert _run(provider, fake) == 2
+    with patch("broker.clients.apple_music.recently_played", side_effect=apple_music.AppleMusicRefusedError):
+        provider.run_cycle()
+
+    assert ("DELETE", f"{API}/devices/{device_id}/apple-music-token", None) in broker.calls
+    assert device_id not in broker.apple_tokens
+    assert broker.plays == []
+    assert _stored(store, player_key(device_id))["apple_music"] == {"currently_playing": None, "queue": []}
+    assert _stored(store, top_key(device_id))["apple_music"] == EMPTY_TOP
+
+
+def test_one_devices_revoked_token_doesnt_stop_the_others(provider, store, device, broker):
+    """Spotify won't refresh it (the broker's 502): logged, and tried again next cycle."""
+    revoked = device()
+    fine = device()
+    broker.spotify_refused.add(revoked)
+
+    assert _run(provider) == 2
 
     assert store.get(player_key(revoked)) is None
     assert store.get(top_key(revoked)) is None
     assert _stored(store, player_key(fine)) == {**PLAYER, "apple_music": None}
-    # Only the player's refresh is tried (the position's, then the queue's): the top lists would only fail the same way.
-    assert fake.refreshes == ["revoked", "revoked"]
+    # Only the player's token is asked for (the position's, then the queue's): the top lists would only fail the same.
+    assert len(broker.posts("spotify-token", revoked)) == 2
 
 
-def test_a_failing_service_leaves_the_other_ones_part(provider, store, device, musickit):
-    device_id = device(refresh_token="revoked", expires_in=-100, apple_music=True)
+def test_a_failing_service_leaves_the_other_ones_part(provider, store, device, broker):
+    device_id = device(apple_music=True)
+    broker.spotify_refused.add(device_id)
 
-    _run(provider, FakeSpotify(revoked={"revoked"}))
+    _run(provider)
 
     stored = _stored(store, player_key(device_id))
     assert stored["spotify"] is None
     assert stored["apple_music"] == PLAYER["apple_music"]
 
 
-def test_a_partial_top_fetch_doesnt_replace_a_full_one(app, store, device, musickit):
-    device_id = device(refresh_token="soon-revoked", apple_music=True)
-    now = [FETCHED_AT]
-    provider = MusicProvider(app, store, clock=lambda: now[0])
+def test_a_partial_top_fetch_doesnt_replace_a_full_one(provider, clock, store, device, broker):
+    device_id = device(apple_music=True)
     _run(provider)
     assert _stored(store, top_key(device_id)) == TOP
-    with app.app_context():
-        db.session.get_one(SpotifyToken, account_of(device_id)).expires_at = 0
-        db.session.commit()
+    broker.spotify_refused.add(device_id)
 
-    now[0] += TOP_INTERVAL_S
-    _run(provider, FakeSpotify(revoked={"soon-revoked"}))
+    clock.advance(TOP_INTERVAL_S)
+    _run(provider)
 
     assert _stored(store, top_key(device_id)) == TOP  # kept, not replaced by Apple Music's alone
     assert _stored(store, player_key(device_id))["spotify"] is None
 
 
-def test_refreshed_tokens_are_stored_for_the_next_calls(app, provider, device):
-    device_id = device(refresh_token="old-refresh", expires_in=-100)
+def test_the_spotify_token_is_asked_for_once_a_cycle(provider, clock, device, broker):
+    """And used for the position, the queue and the top lists; the broker refreshes it when it's due."""
+    device_id = device()
     fake = FakeSpotify()
 
     _run(provider, fake)
 
-    assert fake.refreshes == ["old-refresh"]  # once: the top lists' calls use the refreshed token
-    with app.app_context():
-        token = db.session.get_one(SpotifyToken, account_of(device_id))
-        assert token.access_token == "new-for-old-refresh"
-        assert token.refresh_token == "old-refresh"  # Spotify sent no new one, so the old one is kept
-        assert token.expires_at is not None
-        assert token.expires_at > time.time() + 3000
+    assert broker.posts("spotify-token", device_id) == [{"force_refresh": False}]
+    assert len(fake.gets) == 6  # the position, the queue, and two time ranges of tracks and artists
+    assert set(fake.tokens) == {ACCESS}
+    clock.advance(BURST_INTERVAL_S)
+    _run(provider, fake)
+    assert broker.posts("spotify-token", device_id) == [{"force_refresh": False}] * 2
 
 
-def test_the_top_lists_are_fetched_every_half_hour(app, store, device):
+def test_a_token_spotify_refuses_is_refreshed_once_and_the_call_tried_again(provider, store, device, broker):
+    """Spotify's 401: the broker refreshes it at once (force_refresh), and the rest of the cycle uses the new one."""
     device_id = device()
-    now = [FETCHED_AT]
-    provider = MusicProvider(app, store, clock=lambda: now[0])
+    fake = FakeSpotify(refused={ACCESS})
+
+    assert _run(provider, fake) == 2
+
+    assert broker.posts("spotify-token", device_id) == [{"force_refresh": False}, {"force_refresh": True}]
+    assert fake.tokens == [ACCESS] + [REFRESHED] * 6
+    assert _stored(store, player_key(device_id)) == {**PLAYER, "apple_music": None}
+
+
+def test_a_refreshed_token_spotify_refuses_too_isnt_refreshed_again(provider, store, device, broker):
+    """Once a cycle: a refused refresh is logged, and the next cycle tries again."""
+    device_id = device()
+    fake = FakeSpotify(refused={ACCESS, REFRESHED})
+
+    with patch.object(provider, "logger") as logger:
+        assert _run(provider, fake) == 0
+
+    assert broker.posts("spotify-token", device_id) == [{"force_refresh": False}, {"force_refresh": True}]
+    assert logger.exception.called
+    assert store.get(player_key(device_id)) is None
+
+
+def test_the_top_lists_are_fetched_every_half_hour(provider, clock, store, device):
+    device_id = device()
     fake = FakeSpotify()
 
     def top_calls():
@@ -478,32 +621,29 @@ def test_the_top_lists_are_fetched_every_half_hour(app, store, device):
 
     _run(provider, fake)
     assert top_calls() == 4  # two time ranges, tracks and artists
-    now[0] += 60
+    clock.advance(60)
     _run(provider, fake)
     assert top_calls() == 4
     assert sum(1 for url, _ in fake.gets if url.endswith("/queue")) == 2
-    now[0] += TOP_INTERVAL_S
+    clock.advance(TOP_INTERVAL_S)
     _run(provider, fake)
     assert top_calls() == 8
     assert store.get(top_key(device_id)) is not None
 
 
-def test_switching_a_service_on_fetches_its_top_lists_at_once(app, provider, store, device, musickit):
+def test_switching_a_service_on_fetches_its_top_lists_at_once(provider, store, device, broker):
     device_id = device()
     _run(provider)
-    with app.app_context():
-        db.session.get_one(DeviceConfig, device_id).apple_music_enabled = True
-        db.session.commit()
+    broker.want(device_id, "spotify", "apple_music")
 
     _run(provider)
 
     assert _stored(store, top_key(device_id))["apple_music"] == TOP["apple_music"]
 
 
-def test_a_failed_top_fetch_is_tried_again_next_cycle(app, store, clock, device):
+def test_a_failed_top_fetch_is_tried_again_next_cycle(provider, store, clock, device):
     """Any failure but a 429 (which waits for Retry-After, see below) is tried again on the next cycle."""
     device_id = device()
-    provider = MusicProvider(app, store, clock=clock)
     failing = FakeSpotify()
     original = failing.get
 
@@ -522,11 +662,12 @@ def test_a_failed_top_fetch_is_tried_again_next_cycle(app, store, clock, device)
     assert _stored(store, top_key(device_id))["spotify"] == TOP["spotify"]
 
 
-def test_redis_down_is_logged_and_tried_next_tick(app, store, device, caplog):
+def test_redis_down_is_logged_and_tried_next_tick(device, broker):
     device_id = device()
     server = fakeredis.FakeServer()
     server.connected = False  # every command raises ConnectionError
-    provider = MusicProvider(app, fakeredis.FakeRedis(server=server, decode_responses=True), clock=lambda: FETCHED_AT)
+    store = fakeredis.FakeRedis(server=server, decode_responses=True)
+    provider = MusicProvider(Flask(__name__), store, clock=lambda: FETCHED_AT, client=broker)
 
     # Patched rather than caplog: other tests (alembic's logging set-up) can leave loggers disabled.
     with (
@@ -544,7 +685,10 @@ def test_redis_down_is_logged_and_tried_next_tick(app, store, device, caplog):
 
 
 def test_main_runs_the_provider_in_the_brokers_own_app(monkeypatch):
-    """Not loop's read-only one: it writes refreshed tokens and Apple Music's plays to the database."""
+    """Still, until Wave 3 drops the data volume's writable mount (docker-compose.yml, tests/test_compose.py).
+
+    The provider itself never reads or writes the database (see below).
+    """
     served = []
     monkeypatch.setattr(loop, "serve", lambda *args: served.append(args))
 
@@ -553,12 +697,27 @@ def test_main_runs_the_provider_in_the_brokers_own_app(monkeypatch):
     assert served == [(MusicProvider, create_app)]
 
 
+def test_the_provider_never_imports_the_database():
+    """Its reads and writes go through the broker's internal API; the database is the broker's alone.
+
+    create_app is only main's, for the app loop.serve starts it in.
+    """
+    tree = ast.parse(Path(music.__file__).read_text())
+    imported = {
+        alias.name if isinstance(node, ast.Import) else f"{node.module}.{alias.name}"
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Import | ast.ImportFrom)
+        for alias in node.names
+    }
+
+    assert not {name for name in imported if name.startswith(("broker.db", "broker.models", "sqlalchemy"))}
+    assert "db" not in vars(music)
+
+
 @pytest.mark.parametrize(("headers", "wait"), [({"Retry-After": "120"}, 120), ({}, music.DEFAULT_BACKOFF_S)])
-def test_a_429_stops_all_spotify_calls_until_retry_after(app, store, device, headers, wait):
+def test_a_429_stops_all_spotify_calls_until_retry_after(provider, clock, device, broker, headers, wait):
     """Spotify's limit is the app's: once it says 429, no device's Spotify is asked again until it said to."""
-    device()
-    now = [FETCHED_AT]
-    provider = MusicProvider(app, store, clock=lambda: now[0])
+    device_id = device()
     throttled = FakeSpotify(top_429=headers)
 
     with patch.object(provider, "logger") as logger:
@@ -569,12 +728,14 @@ def test_a_429_stops_all_spotify_calls_until_retry_after(app, store, device, hea
     logger.exception.assert_not_called()  # a warning, not a stack trace each time
     assert sum("/me/top/" in url for url, _ in throttled.gets) == 1  # it stopped at the first 429
 
-    now[0] += wait - 1
+    clock.advance(wait - 1)
     waiting = FakeSpotify()
+    asked = len(broker.posts("spotify-token", device_id))
     _run(provider, waiting)
     assert waiting.gets == []  # neither the player nor the top lists
+    assert len(broker.posts("spotify-token", device_id)) == asked  # nor a token to call it with
 
-    now[0] += 1
+    clock.advance(1)
     recovered = FakeSpotify()
     _run(provider, recovered)
     assert any("/me/top/" in url for url, _ in recovered.gets)
@@ -586,6 +747,102 @@ def test_other_errors_are_not_treated_as_rate_limits():
     assert retry_after(ValueError("boom")) is None
     unreadable = requests.HTTPError("429", response=_response(None, 429, {"Retry-After": "soon"}))
     assert retry_after(unreadable) == music.DEFAULT_BACKOFF_S
+
+
+# --- when the broker's internal API fails ----------------------------------------------------------
+
+
+def _publish(provider, clock, device):
+    """Run a full cycle with Spotify playing, then move to the next burst cycle; return (device id, its keys)."""
+    device_id = device(apple_music=True)
+    _run(provider)
+    clock.advance(INTERVAL_S)
+    return device_id, {key: provider.store.get(key) for key in (player_key(device_id), top_key(device_id))}
+
+
+@pytest.mark.parametrize(
+    "error",
+    [_error(502), _error(503), InternalApiError("Internal API: GET failed (ReadTimeout)"), _error(401)],
+)
+def test_no_targets_skips_the_cycle_and_keeps_whats_published(provider, clock, store, device, broker, error):
+    """The broker restarting behind a deploy, say: the keys stay (they lapse on their own), and so does the burst."""
+    device_id, published = _publish(provider, clock, device)
+    broker.failing["targets"] = error
+    fake = FakeSpotify()
+
+    with patch.object(provider, "logger") as logger:
+        assert _run(provider, fake) == 0
+
+    assert fake.gets == []
+    assert {key: store.get(key) for key in published} == published
+    assert store.get(pace_key(device_id)) == str(PACE_S)
+    assert provider.interval_s() == BURST_INTERVAL_S
+    assert "trying again next tick" in logger.warning.call_args.args[0]
+    logger.exception.assert_not_called()
+    # And the next cycle goes on from where it was: the minute's full fetch.
+    del broker.failing["targets"]
+    clock.advance(INTERVAL_S)
+    _run(provider)
+    assert _stored(store, player_key(device_id))["fetched_at"] == datetime.fromtimestamp(clock(), UTC).isoformat()
+
+
+@pytest.mark.parametrize("route", ["spotify-token", "apple-music-token", "apple-music-plays"])
+@pytest.mark.parametrize(
+    "error",
+    [
+        _error(500),
+        _error(503),
+        InternalApiError("Internal API: POST failed (ReadTimeout)"),
+        # No such route: a broker older than the provider, which isn't "not linked".
+        _error(404),
+    ],
+)
+def test_a_screen_the_broker_cant_answer_for_is_skipped_and_keeps_its_keys(
+    provider, clock, store, device, broker, route, error
+):
+    """Only that screen, and only this cycle: nothing of its is written or deleted, and the others carry on."""
+    device_id, published = _publish(provider, clock, device)
+    other = device()
+    broker.failing[route] = error
+
+    with patch.object(provider, "logger") as logger:
+        _run(provider)
+
+    assert {key: store.get(key) for key in published} == published
+    assert store.get(pace_key(device_id)) == str(PACE_S)
+    assert "skipping" in logger.warning.call_args.args[0]
+    if route != "spotify-token":
+        assert _stored(store, player_key(other))["spotify"] == PLAYER["spotify"]
+    del broker.failing[route]
+    clock.advance(INTERVAL_S)
+    _run(provider)
+    assert _stored(store, player_key(device_id))["fetched_at"] == datetime.fromtimestamp(clock(), UTC).isoformat()
+
+
+def test_the_logs_carry_no_tokens_or_listening(provider, device, broker, caplog):
+    """Not the tokens the broker hands over, nor what anyone played, nor what any of them answered."""
+    caplog.set_level("DEBUG")
+    refused = device()  # Spotify won't renew its token
+    broker.spotify_refused.add(refused)
+    retried = device()  # Spotify refuses its token once
+    skipped = device(spotify=False, apple_music=True)  # the broker can't take its plays
+    broker.failing["apple-music-plays"] = _error(500)
+
+    _run(provider, FakeSpotify(refused={ACCESS}))
+    del broker.failing["apple-music-plays"]
+    with (
+        patch("broker.clients.spotify.requests.get", side_effect=FakeSpotify().get),
+        patch("broker.clients.apple_music.recently_played", side_effect=apple_music.AppleMusicRefusedError),
+    ):
+        provider.run_cycle()
+
+    assert f"couldn't fetch device {refused}'s spotify" in caplog.text
+    assert "SpotifyRefreshError" in caplog.text
+    assert f"skipping device {skipped}" in caplog.text
+    assert broker.posts("spotify-token", retried)[1] == {"force_refresh": True}
+    assert ("DELETE", f"{API}/devices/{skipped}/apple-music-token", None) in broker.calls
+    for secret in (ACCESS, REFRESHED, USER_TOKEN, DEVELOPER_TOKEN, "Efecto", "Tití", "Bad Bunny", "Espresso"):
+        assert secret not in caplog.text
 
 
 # --- while Spotify plays: the position, every BURST_INTERVAL_S ---------------------------------------------------
@@ -755,13 +1012,11 @@ def test_an_episode_has_no_position_to_show(provider, store, device):
     assert store.get(pace_key(device_id)) is None
 
 
-def test_a_device_no_longer_wanted_stops_the_burst(app, provider, clock, store, device):
+def test_a_device_no_longer_wanted_stops_the_burst(provider, clock, device, broker):
     device_id = device()
     _run(provider)
     assert provider.interval_s() == BURST_INTERVAL_S
-    with app.app_context():
-        db.session.get_one(DeviceConfig, device_id).spotify_enabled = False
-        db.session.commit()
+    broker.want(device_id)
     clock.advance(BURST_INTERVAL_S)
 
     _run(provider)
@@ -769,7 +1024,7 @@ def test_a_device_no_longer_wanted_stops_the_burst(app, provider, clock, store, 
     assert provider.interval_s() == INTERVAL_S
 
 
-def test_apple_music_alone_never_bursts_and_is_fetched_once_a_minute(provider, clock, store, device, musickit):
+def test_apple_music_alone_never_bursts_and_is_fetched_once_a_minute(provider, clock, store, device):
     device_id = device(spotify=False, apple_music=True)
     _run(provider)
     clock.advance(BURST_INTERVAL_S)
