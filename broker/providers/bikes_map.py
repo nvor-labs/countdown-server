@@ -4,8 +4,8 @@
 
 It runs on providers/loop.py's loop. Every INTERVAL_S, and at once when a config is saved (`v1:sub:changed`), it asks
 the broker's internal API for the positions the paired touchscreens with bike share on are around (POSITIONS_PATH,
-bike_share.members() there: what the broker writes to v1:sub:bikes) and, in BIKES_MAP_ROOT (the volume the broker
-serves getBikesMap from):
+bike_share_members.members() there: what the broker writes to v1:sub:bikes) and, in BIKES_MAP_ROOT (the volume the
+broker serves getBikesMap from):
 
 - cuts the map of each position that has none yet, so a new position's map follows a few minutes after its save;
 - cuts again each map older than RECUT_S, from Protomaps' newest build (services/bikes_map.py);
@@ -33,7 +33,6 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     import redis
-    from flask import Flask
 
     from broker.providers.internal_client import InternalClient
 
@@ -55,7 +54,6 @@ class BikesMapProvider(ProviderLoop):
 
     def __init__(  # noqa: PLR0913 -- the clock, the build list and the cut are there for the tests
         self,
-        app: Flask,
         store: redis.Redis,
         *,
         root: Path | None = None,
@@ -67,7 +65,7 @@ class BikesMapProvider(ProviderLoop):
         client: InternalClient | None = None,
     ) -> None:
         """`root` is where the maps are kept (BIKES_MAP_ROOT); the rest are parameters for the tests."""
-        super().__init__(app, store, clock=clock, client=client)
+        super().__init__(store, clock=clock, client=client)
         self.root = root or Path(os.environ.get("BIKES_MAP_ROOT", DEFAULT_ROOT))
         self._interval_s = interval_s
         self._latest_build = latest_build

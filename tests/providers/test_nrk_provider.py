@@ -18,9 +18,7 @@ import responses
 from countdown_api import fixtures
 from countdown_api import keys as store_keys
 from countdown_api.models import StoredPodcasts
-from flask import Flask
 
-from broker import create_app
 from broker.clients import nrk as client
 from broker.db import db
 from broker.models import Device, DeviceConfig, NrkSession
@@ -99,7 +97,7 @@ def broker():
 @pytest.fixture
 def provider(store, fake, broker):
     # A bare app: the provider reads nothing from the database.
-    return NrkProvider(Flask(__name__), store, clock=NOW.timestamp, client=broker)
+    return NrkProvider(store, clock=NOW.timestamp, client=broker)
 
 
 def stored(store, device_id=DEVICE):
@@ -374,15 +372,14 @@ def test_reads_nothing_from_the_database():
         assert module not in source
 
 
-def test_runs_in_the_brokers_app_until_its_container_drops_the_database():
-    """create_app only for docker-compose.yml's writable mount, which tests/test_compose.py ties to it (Wave 3)."""
+def test_main_runs_the_provider_in_the_loop(monkeypatch):
+    """With no app of its own: its owners' sessions are the broker's alone."""
     served = []
+    monkeypatch.setattr(nrk.loop, "serve", lambda *args: served.append(args))
 
-    with pytest.MonkeyPatch.context() as monkeypatch:
-        monkeypatch.setattr(nrk.loop, "serve", lambda *args: served.append(args))
-        nrk.main()
+    nrk.main()
 
-    assert served == [(NrkProvider, create_app)]
+    assert served == [(NrkProvider,)]
 
 
 BROKER = "http://countdown-server:5000"
@@ -419,7 +416,7 @@ def through_the_broker(app, store, fake):
     with responses.RequestsMock(assert_all_requests_are_fired=False) as mock:
         _answered_by(app, mock)
         internal = InternalClient(BROKER, "internal-token", sleep=lambda _seconds: None)
-        yield NrkProvider(Flask(__name__), store, clock=NOW.timestamp, client=internal)
+        yield NrkProvider(store, clock=NOW.timestamp, client=internal)
 
 
 def test_through_the_brokers_routes_it_writes_the_contracts_example(through_the_broker, store):

@@ -10,7 +10,6 @@ from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
 from alembic.script import ScriptDirectory
-from flask import Flask
 from flask_migrate import downgrade, upgrade
 from sqlalchemy import inspect, select, text
 
@@ -359,18 +358,8 @@ def _pragmas(app):
 
 
 def test_every_connection_enforces_foreign_keys_and_waits_for_a_lock(app):
-    """The broker's connections and the providers' read-only ones alike.
-
-    They share the file, so one that finds it locked waits up to 5s for the lock rather than failing at once.
-    """
-    provider_app = Flask(__name__)
-    db_module.init_read_only_app(provider_app)
-    try:
-        assert _pragmas(app) == {"foreign_keys": 1, "busy_timeout": 5000}
-        assert _pragmas(provider_app) == {"foreign_keys": 1, "busy_timeout": 5000}
-    finally:
-        with provider_app.app_context():
-            db.engine.dispose()
+    """The broker's threads share the file, so one that finds it locked waits up to 5s for the lock."""
+    assert _pragmas(app) == {"foreign_keys": 1, "busy_timeout": 5000}
 
 
 def test_the_busy_timeout_is_set_whatever_the_drivers_default(tmp_path):
@@ -384,10 +373,10 @@ def test_the_busy_timeout_is_set_whatever_the_drivers_default(tmp_path):
 
 
 def test_the_database_stays_in_rollback_journal_mode(app):
-    """The providers read it with ./data mounted read-only, where a WAL database can't be read.
+    """The db-viewer reads it with ./data mounted read-only, where a WAL database can't be read.
 
     Every reader of a WAL database needs its -shm file, and can't create one on a read-only mount; in rollback-journal
-    mode a reader only takes shared locks on the file (see db.init_read_only_app).
+    mode a reader only takes shared locks on the file.
     """
     with app.app_context():
         assert db.session.execute(text("PRAGMA journal_mode")).scalar() == "delete"

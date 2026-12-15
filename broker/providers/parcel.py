@@ -46,7 +46,6 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     import redis
-    from flask import Flask
 
     from broker.providers.internal_client import InternalClient
 
@@ -258,7 +257,6 @@ class ParcelProvider(ProviderLoop):
 
     def __init__(  # noqa: PLR0913 -- the clocks and both clients are there for the tests
         self,
-        app: Flask,
         store: redis.Redis,
         *,
         interval_s: int = INTERVAL_S,
@@ -268,7 +266,7 @@ class ParcelProvider(ProviderLoop):
         carrier_names: Callable[[], dict[str, str]] = parcel_client.carrier_names,
     ) -> None:
         """See ProviderLoop; `deliveries` and `carrier_names` ask Parcel."""
-        super().__init__(app, store, clock, client=client)
+        super().__init__(store, clock, client=client)
         self._interval_s = interval_s
         self._deliveries = deliveries
         self._carrier_names = carrier_names

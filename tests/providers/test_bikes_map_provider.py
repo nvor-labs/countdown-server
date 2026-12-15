@@ -15,7 +15,6 @@ import pytest
 import requests
 import responses
 from countdown_api import fixtures
-from flask import Flask
 
 from broker.db import db
 from broker.models import Device, DeviceConfig
@@ -115,9 +114,7 @@ def client():
 
 
 def _provider(root, clock, cut, builds, client, **kwargs) -> BikesMapProvider:
-    # A bare app: the provider has no database to read.
     return BikesMapProvider(
-        Flask("bikes-map-test"),
         FakeStore(decode_responses=True),
         root=root,
         clock=clock,
@@ -270,7 +267,7 @@ def test_the_logs_never_say_where(provider, client, root, cut, caplog):
 def test_it_starts_with_the_default_root_and_hourly(monkeypatch):
     monkeypatch.delenv("BIKES_MAP_ROOT", raising=False)
 
-    provider = BikesMapProvider(Flask("bikes-map-test"), FakeStore())
+    provider = BikesMapProvider(FakeStore())
 
     assert provider.root == Path(provider_module.DEFAULT_ROOT)
     assert provider.interval_s() == 60 * 60
@@ -554,7 +551,7 @@ def test_a_cli_that_cant_be_run_is_an_error_in_the_log(root, caplog):
         msg = "the pmtiles CLI can't be run (FileNotFoundError)"
         raise bikes_map.CutError(msg)
 
-    provider = BikesMapProvider(Flask("bikes-map-test"), FakeStore(), root=root, cli_version=missing)
+    provider = BikesMapProvider(FakeStore(), root=root, cli_version=missing)
 
     assert provider.check_cli() is False
     assert [record.levelname for record in caplog.records] == ["ERROR"]

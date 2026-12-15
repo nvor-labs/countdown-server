@@ -31,8 +31,6 @@ from broker.providers.loop import ProviderLoop
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from flask import Flask
-
     from broker.providers.internal_client import InternalClient
 
 # The name ProviderLoop gives the provider's own logger, so the module's lines and the loop's go under one name.
@@ -110,7 +108,6 @@ class GlowProvider(ProviderLoop):
 
     def __init__(  # noqa: PLR0913 -- the clocks and the Glowmarkt client are there for the tests
         self,
-        app: Flask,
         store: redis.Redis,
         *,
         interval_s: int = INTERVAL_S,
@@ -121,7 +118,7 @@ class GlowProvider(ProviderLoop):
         client: InternalClient | None = None,
     ) -> None:
         """See ProviderLoop; `now` dates the data, and `new_account` signs in to Glowmarkt."""
-        super().__init__(app, store, clock, client=client)
+        super().__init__(store, clock, client=client)
         self._interval_s = interval_s
         self.ttl_s = ttl_s
         self.now = now

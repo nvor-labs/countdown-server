@@ -2,14 +2,14 @@
 
 The broker subscribes each paired touchscreen with bike share on to `v1:sub:bikes` (routes/pages.py), and answers it
 `v1:bikes:<position>` (getBikes, services/panels.py), both by member(), so the position subscribed and the key read
-can't drift apart. A position says where someone lives: nothing here logs one.
+can't drift apart. A position says where someone lives: nothing here logs one. Which positions the touchscreens are
+around is read from the database (bike_share_members.py), apart from this, which the providers import without it.
 """
 
-from countdown_api.models import TouchscreenBikes
-from sqlalchemy import select
+from typing import TYPE_CHECKING
 
-from broker.db import db
-from broker.models import Device, DeviceConfig
+if TYPE_CHECKING:
+    from countdown_api.models import TouchscreenBikes
 
 
 def member(latitude: float, longitude: float) -> str:
@@ -31,19 +31,3 @@ def position_member(bikes: TouchscreenBikes | None) -> str | None:
     if bikes is None or not bikes.enabled or bikes.position is None:
         return None
     return member(bikes.position.latitude, bikes.position.longitude)
-
-
-def members() -> set[str]:
-    """Return v1:sub:bikes: the positions the paired touchscreens with bike share on are around, by member()."""
-    saved = db.session.scalars(
-        select(DeviceConfig.bikes)
-        .join(Device, Device.device_id == DeviceConfig.device_id)
-        .where(
-            Device.type == "touchscreen",
-            Device.paired_at.is_not(None),
-            Device.display_secret_hash.is_not(None),
-            DeviceConfig.bikes.is_not(None),
-        )
-    )
-    found = {position_member(TouchscreenBikes.model_validate(bikes)) for bikes in saved}
-    return {position for position in found if position is not None}

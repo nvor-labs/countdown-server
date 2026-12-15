@@ -212,11 +212,13 @@ erDiagram
   `renderer_assignments` rely on the ORM alone, so a Core `delete(Device)` would fail on them.
 - **Resetting.** `flask devices unpair --config` replaces `device_config`, so its width and height go back to the column
   defaults (480x800), not the size the screen registered with. Registering again doesn't update them.
-- **Read-only readers.** The glow and developer providers open the file with SQLite's `mode=ro` on a read-only mount.
-  That works because the database uses the default rollback journal, not WAL (`tests/test_db.py` checks).
-- **Locks.** The broker's threads and the providers share the file. Every connection, read-only ones too, sets
-  `PRAGMA busy_timeout = 5000` (`db._configure_sqlite`), so one that finds the file locked waits up to 5s for the lock
-  before it fails with "database is locked". The journal stays rollback, not WAL, so a writer still waits for readers
-  to finish.
+- **One owner.** Only the broker opens the file. The providers ask it over its internal API (`/internal/providers/*`,
+  `broker/routes/internal`) for what they need from it, and send back what they'd write; none mounts the data volume
+  (`tests/test_compose.py` checks) or imports the database code (`tests/providers/test_no_database.py`).
+- **Read-only readers.** The dev db-viewer opens the file with SQLite's `mode=ro` on a read-only mount. That works
+  because the database uses the default rollback journal, not WAL (`tests/test_db.py` checks).
+- **Locks.** The broker's threads share the file. Every connection sets `PRAGMA busy_timeout = 5000`
+  (`db._configure_sqlite`), so one that finds the file locked waits up to 5s for the lock before it fails with
+  "database is locked". The journal stays rollback, not WAL, so a writer still waits for readers to finish.
 - **Rate limits** for `/pair` codes and `/api/devices/register` are in memory, per IP, and reset on restart. They
   assume a single gunicorn worker.

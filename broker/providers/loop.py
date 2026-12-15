@@ -1,11 +1,13 @@
-"""The loop a provider runs in, and the read-only app, Redis client and logging it runs with.
+"""The loop a provider runs in, and the Redis client and logging it runs with.
 
 A cycle runs at once on start, then on every epoch-aligned tick of the provider's interval (which may change between
 cycles), or early on a `v1:sub:changed` message (a config was saved). SIGINT and SIGTERM stop it between devices. A
 failed cycle is logged and the next tick tries again; while Redis is unreachable the subscription is retried every
 RESUBSCRIBE_S, so a missed message only delays a change until the next tick.
 
-Every provider in the broker runs in it: the developer, music, glow, parcel, NRK and bikes map providers.
+Every provider in the broker runs in it: the developer, music, glow, parcel, NRK and bikes map providers. None of them
+has the broker's database, its app or its secrets: what they read and write of the database, they ask the broker for
+over its internal API (InternalClient, broker/routes/internal), so the broker is the only process that opens the file.
 """
 
 import logging
@@ -20,10 +22,8 @@ from typing import TYPE_CHECKING
 
 import redis
 from countdown_api import keys as store_keys
-from flask import Flask
 from redis.exceptions import RedisError
 
-from broker.db import init_read_only_app
 from broker.providers.internal_client import InternalClient
 
 if TYPE_CHECKING:
@@ -42,7 +42,7 @@ def next_tick(now: float, interval_s: float) -> float:
 
 
 class ProviderLoop(ABC):
-    """Runs cycles against `store`, in `app`'s context, until stop().
+    """Runs cycles against `store` until stop().
 
     A provider says what a cycle does (run_cycle) and how far apart the ticks are (interval_s). A cycle can tell from
     `nudged` whether a `v1:sub:changed` message started it early, rather than a tick.
@@ -53,7 +53,6 @@ class ProviderLoop(ABC):
 
     def __init__(
         self,
-        app: Flask,
         store: redis.Redis,
         clock: Callable[[], float] = time.time,
         *,
@@ -64,7 +63,6 @@ class ProviderLoop(ABC):
         `client` calls the broker's internal API; unset, it's made from the environment (InternalClient.from_env),
         which needn't have its token for a provider that doesn't call it.
         """
-        self.app = app
         self.store = store
         self.clock = clock
         self.client = client if client is not None else InternalClient.from_env()
@@ -109,7 +107,7 @@ class ProviderLoop(ABC):
             # The error's type, not its text: a failed pipeline's text quotes its keys and values.
             self.logger.warning("%s: couldn't reach Redis (%s); trying again next tick", self.label, type(e).__name__)
         except Exception:
-            # The database, say.
+            # The internal API or a service it calls, say.
             self.logger.exception("%s: the cycle failed; trying again next tick", self.label)
 
     def _wait_for_next_cycle(self) -> bool:
@@ -165,19 +163,6 @@ class ProviderLoop(ABC):
             self._pubsub = None
 
 
-def read_only_app() -> Flask:
-    """Return an app that can only read the broker's database and decrypt what's in it: the one a provider runs in.
-
-    Not broker.create_app(), which migrates the database (taking a lock file next to it) and needs all the broker's
-    secrets. This needs only CREDENTIAL_ENCRYPTION_KEY and opens the database read-only (see db.init_read_only_app),
-    so a provider can't write to it or hold its write lock.
-    """
-    app = Flask(__name__)
-    app.config["CREDENTIAL_ENCRYPTION_KEY"] = os.environ["CREDENTIAL_ENCRYPTION_KEY"]
-    init_read_only_app(app)
-    return app
-
-
 def connect() -> redis.Redis:
     """Return a client for the store, from REDIS_URL and REDIS_PASSWORD."""
     return redis.Redis.from_url(
@@ -198,16 +183,10 @@ def configure_logging() -> None:
     logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO").upper(), handlers=[handler], force=True)
 
 
-def serve(
-    make_provider: Callable[[Flask, redis.Redis], ProviderLoop],
-    make_app: Callable[[], Flask] = read_only_app,
-) -> None:
-    """Run the provider `make_provider` makes, in the app `make_app` makes, until SIGINT or SIGTERM.
-
-    The app is made once logging is set up, so its own start is logged too.
-    """
+def serve(make_provider: Callable[[redis.Redis], ProviderLoop]) -> None:
+    """Run the provider `make_provider` makes until SIGINT or SIGTERM, once logging is set up."""
     configure_logging()
-    provider = make_provider(make_app(), connect())
+    provider = make_provider(connect())
     # As a container's PID 1 nothing handles SIGTERM unless we do, and docker stop would have to kill us.
     for signum in (signal.SIGINT, signal.SIGTERM):
         signal.signal(signum, lambda *_: provider.stop())

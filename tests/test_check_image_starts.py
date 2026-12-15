@@ -31,7 +31,7 @@ def _on_broker_image() -> dict[str, dict]:
 def test_it_knows_how_every_service_on_the_broker_image_shows_it_has_started():
     """Else the image job fails on the new service: each needs its line in STARTED."""
     assert set(check_image_starts.STARTED) == set(_on_broker_image())
-    # First: it migrates the database the others read.
+    # First: it migrates the database, and the providers ask it for what's in it.
     assert next(iter(check_image_starts.STARTED)) == "countdown-server"
 
 
@@ -42,15 +42,19 @@ def test_a_service_is_started_with_compose_s_command_network_environment_and_mou
 
     assert options[:3] == ["--detach", "--name", "check-glow-provider"]
     assert options[options.index("--network") + 1] == "host"
-    assert options[options.index("--volume") + 1] == f"{tmp_path / 'data'}:/app/data:ro"
+    # No database and none of the broker's secrets: only Redis and the internal API.
+    assert "--volume" not in options
     env = dict(option.removeprefix("--env=").split("=", 1) for option in options if option.startswith("--env="))
-    assert env.keys() == check_image_starts.ENV_FILES["broker.env"].keys() | {
-        "REDIS_PASSWORD",
-        "REDIS_URL",
-        "INTERNAL_API_TOKEN",
-        "BROKER_INTERNAL_URL",
-    }
+    assert env.keys() == {"REDIS_PASSWORD", "REDIS_URL", "INTERNAL_API_TOKEN", "BROKER_INTERNAL_URL"}
     assert check_image_starts.command(service) == ["python", "-m", "broker.providers.glow"]
+
+
+def test_a_service_s_volumes_are_mounted_as_compose_mounts_them(tmp_path):
+    service = _on_broker_image()["bikes-map-provider"]
+
+    options = check_image_starts.run_options("bikes-map-provider", service, tmp_path)
+
+    assert options[options.index("--volume") + 1] == f"{tmp_path / 'bikes-map'}:/srv/bikes-map"
 
 
 def test_the_broker_gets_its_compose_environment_too(tmp_path):

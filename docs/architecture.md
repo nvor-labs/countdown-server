@@ -11,7 +11,7 @@ it; [the database](database.md) has the tables.
 | **Render pool** | [countdown](https://github.com/nvorkinn/countdown), on the same host | Workers and a ticker. Draws every screen in `v1:render:screens` from its config and panel data in Redis, and writes the frame back to Redis. It never calls the broker. |
 | **countdown's providers** | countdown, on the same host | Fetch TfL, Entur, weather and notice data for the stops and places in the broker's subscriptions, into Redis. |
 | **countdown-server** (the broker) | this repository | Device identities, pairing, settings, linked accounts, the configs and subscriptions in Redis, and serving frames. State is one SQLite file. |
-| **The broker's providers** | this repository, the broker's image | glow (energy), spotify (Spotify and Apple Music), developer (GitHub), parcel (Parcel), nrk (NRK podcasts) and bikes map (the Bikes tab's maps, cut from Protomaps' planet build into a volume the broker serves). They need credentials or data only the broker holds, so they run here. |
+| **The broker's providers** | this repository, the broker's image | glow (energy), spotify (Spotify and Apple Music), developer (GitHub), parcel (Parcel), nrk (NRK podcasts) and bikes map (the Bikes tab's maps, cut from Protomaps' planet build into a volume the broker serves). They need credentials or data only the broker holds, so they run here, and ask the broker for them over its internal API (`/internal/providers/*`, `broker/routes/internal`): none has the database, its key or the broker's other secrets. |
 | **Caddy** | this repository (prod) or home-stack (dev) | caddy-docker-proxy: TLS and routing, from the Docker labels on each service, and the sign-in gate for browser pages. |
 | **Tinyauth** | this repository (prod) or home-stack (dev) | Answers Caddy's forward auth: checks the visitor's Pocket ID login and group against each app's `tinyauth.apps.*` labels, and passes the user on in `Remote-*` headers. |
 | **Pocket ID** | this repository (prod) or home-stack (dev) | The passkey-only identity provider, at `id.<domain>`. Users sign up and in here; the broker adds sign-ups to the `countdown` group through its API. |
@@ -34,7 +34,7 @@ flowchart TB
     subgraph broker["countdown-server"]
         BR["Flask app"]
         DB[("SQLite")]
-        BP["Providers: glow, spotify,<br/>developer, parcel, nrk"]
+        BP["Providers: glow, spotify, developer,<br/>parcel, nrk, bikes map"]
     end
     RD[("Redis")]
     subgraph pid["countdown"]
@@ -51,7 +51,7 @@ flowchart TB
     CD -- "settings, polls" --> BR
     BR -- "frame" --> CD
     BR -- "settings" --> DB
-    DB -- "linked accounts" --> BP
+    BR -- "linked accounts (/internal)" --> BP
     BR -- "configs, subscriptions, render jobs" --> RD
     RD -- "frame" --> BR
     BP -- "energy, music, developer" --> RD
@@ -65,8 +65,10 @@ flowchart TB
     linkStyle 3,5,9,14 stroke:#2f81f7,stroke-width:3px
 ```
 
-Services reach each other by name on the compose network (`redis`), and Caddy reaches the ones it routes to over the
-Docker network `edge`, which is created here in production and is home-stack's in dev. Redis is also published on the
+Services reach each other by name on the compose network (`redis`, `countdown-server`), and Caddy reaches the ones it
+routes to over the Docker network `edge`, which is created here in production and is home-stack's in dev. The broker
+and Redis are also on `countdown_internal`, a network with that fixed name for countdown's providers to join (as an
+external network) once the broker's providers move there (Wave 4 of `docs/internal-token-api-plan.md`). Redis is also published on the
 host's `127.0.0.1:6379`, for countdown; so are VictoriaLogs and VictoriaMetrics (9428, 8428), for Fluent Bit on the
 host's network. Nothing is published on a public address except Caddy's 80 and 443.
 
@@ -89,7 +91,7 @@ broker to trust them. The broker has no user table: the Pocket ID user id is sto
 | **Pairing code** | `flask devices code` / `unpair` | `pairing_codes`, and `v1:pairing:<device id>` for the pool to draw | 6 characters, 10 minutes, one use. |
 | **Spotify tokens** | Spotify OAuth, `/auth/spotify/callback` | `spotify_tokens`, plaintext, with the scopes granted | Refreshed only in the broker, one refresh at a time for each account (`clients/spotify.py`), so no two rotate the same refresh token. Short-lived access tokens go out to the music provider (`POST /internal/providers/music/devices/<id>/spotify-token`) and to a touchscreen (`GET /api/devices/spotify/token`). The refresh token never does. |
 | **Apple Music user token** | MusicKit JS on the account page | `apple_music_tokens`, encrypted | Lasts about six months, can't be refreshed: cleared when Apple refuses it. The music provider gets it, with a developer token the broker signs, from `POST /internal/providers/music/devices/<id>/apple-music-token`. It asks the broker to clear the token (`DELETE` on that path) when Apple refuses it. It posts the plays it reads back for the broker to log (`apple_music_plays`). |
-| **Glowmarkt password** | the owner, on the account page | `glowmarkt_credentials`, encrypted | Never leaves the broker's image: the glow provider signs in with it. |
+| **Glowmarkt password** | the owner, on the account page | `glowmarkt_credentials`, encrypted | Never leaves the broker's image: the broker decrypts it for the glow provider (`GET /internal/providers/glow/targets`), which signs in with it. |
 | **NRK session** | radio.nrk.no's cookies (the `Cookie` request header), which the owner copies from a browser signed in there and pastes on `/account/nrk` | `nrk_sessions`, encrypted | NRK has no sign-in for other apps, and its own asks a Turnstile check only its page passes. Keeps the cookies and the access token they renew (`_auth/web/session/token/refresh`), used by the touchscreen's podcast routes and handed to the NRK provider through the internal API (`POST /internal/providers/nrk/owners/<owner>/token`, `routes/internal/nrk.py`), which renews it in the broker one owner at a time. The cookies never leave the broker, nor go to a device, the browser or a log. |
 | **Parcel API key** | the owner, on the account page | `parcel_keys`, encrypted | From the owner's own Parcel Premium account (web.parcelapp.net). Read through `services/parcel_key.get_parcel_api_key`; never sent to the browser or logged. |
 | **Soloist API key** | a touchscreen's owner, in the phone wizard's key step (`POST /device/<id>/setup/api/soloist-key`) | `soloist_keys`, encrypted, one for each touchscreen | The owner's own, from their Spotify for Developers dashboard; the touchscreen's Soloist plays with it for each of its people. The one saved key that leaves the broker: `GET /api/devices/soloist/key` sends it (`no-store`, never to a web page) to the touchscreen it was saved for, which starts Spotify Soloist with it. A new one replaces it. Never shown on the site or logged. Dropped when the touchscreen changes hands; only revoking it in the dashboard ends it. |
@@ -99,7 +101,7 @@ broker to trust them. The broker has no user table: the Pocket ID user id is sto
 | **Tailscale auth key** | `POST /api/devices/tailscale/key`, by a paired touchscreen | nowhere: made by Tailscale and sent on | One use, 10 minutes, tagged, and not approved beforehand unless `TAILSCALE_PREAUTHORIZED` is set, so the touchscreen waits for the admin's approval in the tailnet. Sent (`no-store`, never to a web page) to the touchscreen, whose root service passes it to `tailscale up`. Never logged. A new key takes the place of the touchscreen's last one, which is revoked, so a touchscreen has one that works at most. |
 | **`TELEGRAM_BOT_TOKEN`** | operator, from BotFather | OpenBao (`broker.env`), with `TELEGRAM_ADMIN_CHAT_ID` | The bot that tells the admin a touchscreen was handed a Tailscale auth key (`broker/clients/telegram.py`). Part of Telegram's URL, so neither it nor the URL is ever logged. Unset, no one is told. |
 | **GitHub token** | the owner, on the account page | `github_tokens`, encrypted | A read-only fine-grained PAT, used only by the developer provider. |
-| **`CREDENTIAL_ENCRYPTION_KEY`** | operator | OpenBao (`broker.env`) | The Fernet key for the encrypted columns. Changing it makes them unreadable. |
+| **`CREDENTIAL_ENCRYPTION_KEY`** | operator | OpenBao (`broker.env`) | The Fernet key for the encrypted columns. Changing it makes them unreadable. The broker's alone: no provider has `broker.env`. |
 | **App keys** | operator | OpenBao (`broker.env`) | Spotify client id and secret, the MusicKit key (signs Apple developer tokens), `TFL_APP_KEY` (only for the settings page's stop search). |
 | **`FLASK_SECRET_KEY`** | operator | OpenBao (`broker.env`) | Signs the session cookie, which holds only the Spotify OAuth state. |
 | **`STATUS_TOKEN`** | operator | OpenBao (`broker.env`) | Bearer for `GET /api/status/devices`. |

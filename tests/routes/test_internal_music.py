@@ -16,7 +16,6 @@ import pytest
 import requests
 import responses
 from countdown_api import fixtures
-from flask import Flask
 
 from broker.clients import apple_music, spotify
 from broker.db import db
@@ -525,14 +524,14 @@ def test_the_provider_writes_the_store_contracts_keys_through_these_routes(app, 
     device_id = device(apple_music=True, apple_linked=True, expires_in=10)
     store = FakeStore(server=fakeredis.FakeServer(), decode_responses=True)
     client = InternalClient("http://countdown-server:5000", TOKEN, session=_ThroughTheApp(app))
-    provider = MusicProvider(Flask(__name__), store, clock=lambda: FETCHED_AT, client=client)
+    provider = MusicProvider(store, clock=lambda: FETCHED_AT, client=client)
     spotify_api = FakeSpotify()
 
     with (
         responses.RequestsMock(assert_all_requests_are_fired=False) as covers,
         patch("broker.clients.spotify.requests.get", side_effect=spotify_api.get),
         patch("broker.clients.spotify.requests.post", return_value=_renewed()) as renew,
-        patch("broker.clients.apple_music.recently_played", return_value=APPLE_SONGS) as played,
+        patch("broker.clients.apple_music_api.recently_played", return_value=APPLE_SONGS) as played,
     ):
         for cover in COVERS.values():
             covers.add(responses.GET, cover["url"], body=ART, content_type="image/jpeg")

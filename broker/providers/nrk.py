@@ -34,7 +34,6 @@ from urllib.parse import quote
 from countdown_api import keys as store_keys
 from countdown_api.models import PodcastProgress, StoredPodcasts
 
-from broker import create_app
 from broker.clients import nrk
 from broker.providers import loop
 from broker.providers.internal_client import InternalApiError
@@ -45,7 +44,6 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     import redis
-    from flask import Flask
 
     from broker.providers.internal_client import InternalClient
 
@@ -93,7 +91,6 @@ class NrkProvider(ProviderLoop):
 
     def __init__(
         self,
-        app: Flask,
         store: redis.Redis,
         *,
         interval_s: int = INTERVAL_S,
@@ -101,7 +98,7 @@ class NrkProvider(ProviderLoop):
         client: InternalClient | None = None,
     ) -> None:
         """See ProviderLoop."""
-        super().__init__(app, store, clock, client=client)
+        super().__init__(store, clock, client=client)
         self._interval_s = interval_s
         # By device id: what it was last read for, so a nudge reads only the devices that changed.
         self._read_for: dict[str, Wanted] = {}
@@ -297,13 +294,8 @@ def _text(value: object) -> str:
 
 
 def main() -> None:
-    """Run the provider until SIGINT or SIGTERM.
-
-    Still in the broker's full app, though it reads and writes nothing in the database: docker-compose.yml mounts the
-    data volume writable for it, which tests/test_compose.py allows only a provider that starts create_app. Wave 3 of
-    docs/internal-token-api-plan.md drops the mount, and this with it.
-    """
-    loop.serve(NrkProvider, create_app)
+    """Run the provider until SIGINT or SIGTERM."""
+    loop.serve(NrkProvider)
 
 
 if __name__ == "__main__":
