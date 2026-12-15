@@ -5,6 +5,9 @@ login and ?device_id=. Every save is one section whole, checked against the devi
 version the change was made to: a stale one is a 409, and nothing is saved.
 """
 
+import contextlib
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 import pytest
@@ -16,6 +19,7 @@ from pydantic import TypeAdapter
 from broker.clients import weather
 from broker.db import db
 from broker.models import DeviceConfig
+from broker.routes import devices
 from broker.services import config_sections, household_address, pairing
 from tests.conftest import name_screen
 
@@ -396,6 +400,47 @@ def test_a_save_needs_the_version_it_was_made_to(app, client, touchscreen):
     assert (stale.status_code, missing.status_code) == (409, 428)
     with app.app_context():
         assert db.session.get_one(DeviceConfig, touchscreen).theme != "night"
+
+
+@pytest.mark.parametrize(
+    ("saved_by", "hook"),
+    [
+        ("the touchscreen, a section", "_set_section"),
+        ("the settings site, a section", "_set_section"),
+        ("the touchscreen, whole", "_save_own"),
+    ],
+)
+def test_two_saves_at_once_of_one_version_save_only_one(app, client, touchscreen, saved_by, hook):
+    """The broker's threads (gunicorn.conf.py) take both at once: the second waits, then is a 409, not saved over."""
+    etag = _version(client, headers=_auth())
+    whole = client.get(CONFIG_URL, headers=_auth()).get_json()
+    # Each save waits here, past its If-Match check, until the other gets here too or a second has gone by: so two
+    # saves that both pass the check save over each other, and one that waits for the other to commit is a 409.
+    both_checked = threading.Barrier(2, timeout=1)
+    real = getattr(devices, hook)
+
+    def checked_then_saved(*args, **kwargs):
+        with contextlib.suppress(threading.BrokenBarrierError):
+            both_checked.wait()
+        return real(*args, **kwargs)
+
+    def save(colour):
+        style = {"skin": "night", "colour": colour, "dynamic": False}
+        saver = app.test_client()
+        saver.environ_base.update(client.environ_base)
+        if saved_by == "the touchscreen, whole":
+            return saver.put(CONFIG_URL, json={**whole, "style": style}, headers={**_auth(), "If-Match": etag})
+        if saved_by == "the settings site, a section":
+            return _save(saver, "style", style, etag, query_string={"device_id": touchscreen})
+        return _save(saver, "style", style, etag, headers=_auth())
+
+    with patch.object(devices, hook, side_effect=checked_then_saved), ThreadPoolExecutor(2) as pool:
+        plum, navy = pool.map(save, ["plum", "navy"])
+
+    assert sorted([plum.status_code, navy.status_code]) == [200, 409]
+    saved = (plum if plum.status_code == 200 else navy).get_json()["style"]["colour"]
+    with app.app_context():
+        assert db.session.get_one(DeviceConfig, touchscreen).theme_colour == saved
 
 
 @pytest.mark.parametrize(
