@@ -2,9 +2,11 @@
 
     python -m broker.providers.developer
 
-It runs on providers/loop.py's loop, in read_only_app(): GitHub's tokens aren't refreshed, so there is nothing to write
-back. For every device with the developer panel on it polls the owner's GitHub and AI plans and writes them to
-`v1:developer:<device id>`.
+It runs on providers/loop.py's loop. Each cycle it asks the broker's internal API which devices have the developer panel
+on, with their owners' GitHub tokens (GET /internal/providers/developer/targets, broker/routes/internal/developer.py),
+and reads no database itself. GitHub's tokens aren't refreshed, so there is nothing to write back. For every device it
+polls the owner's GitHub and AI plans and writes them to `v1:developer:<device id>`. A cycle the broker can't answer
+(restarting behind a deploy, say) is skipped: what's published is left as it is until the next, or its TTL.
 
 While the panel shows a release (running, or finished within github.SHOWN_AFTER), its jobs change by the minute, so
 the provider polls every BURST_INTERVAL_S, asks for the screen to refresh as fast with
@@ -24,12 +26,10 @@ from typing import TYPE_CHECKING
 
 import requests
 from countdown_api import keys as store_keys
-from sqlalchemy import select
 
 from broker.clients import github
-from broker.db import db
-from broker.models import Device, DeviceConfig, GitHubToken
 from broker.providers import loop
+from broker.providers.internal_client import InternalApiError
 from broker.providers.loop import ProviderLoop
 from broker.services import developer, render_jobs
 
@@ -38,6 +38,8 @@ if TYPE_CHECKING:
 
     import redis
     from flask import Flask
+
+    from broker.providers.internal_client import InternalClient
 
 # Pull requests and builds change slowly, but a release that starts is worth catching soon. A full poll makes about
 # 25 GitHub calls, but through the store's ETag cache only those whose answer changed count against the token's 5,000
@@ -52,6 +54,8 @@ PACE_TTL_S = store_keys.PACE_TTL_S
 # Short enough that a provider down for a while shows as missing data, not stale. The store contract's, as are the
 # keys.
 TTL_S = store_keys.DEVELOPER_TTL_S
+# Where the broker lists the devices to poll.
+TARGETS_PATH = "/internal/providers/developer/targets"
 
 
 def stored_key(device_id: str) -> str:
@@ -72,19 +76,13 @@ class Wanted:
     token: str | None
 
 
-def wanted_devices() -> list[Wanted]:
-    """Return the devices with the developer panel on, with the token each one's owner gave (decrypted).
+def wanted_devices(answer: dict) -> list[Wanted]:
+    """Return the devices in the broker's answer from TARGETS_PATH, each with its owner's token (None for none).
 
-    One without a token is still fetched: the plans don't need it.
+    One without a token is still fetched: the plans don't need it. Raises KeyError or TypeError if the answer isn't
+    the list the broker sends.
     """
-    rows = db.session.execute(
-        select(DeviceConfig.device_id, GitHubToken)
-        .join(Device, Device.device_id == DeviceConfig.device_id)
-        .outerjoin(GitHubToken, GitHubToken.user_id == Device.owner)
-        .where(DeviceConfig.developer_enabled)
-        .order_by(DeviceConfig.device_id)
-    ).all()
-    return [Wanted(device_id, token.token if token else None) for device_id, token in rows]
+    return [Wanted(target["device_id"], target["github_token"]) for target in answer["targets"]]
 
 
 def release_shown(snapshot: dict) -> bool:
@@ -105,9 +103,16 @@ class DeveloperProvider(ProviderLoop):
 
     label = "Developer"
 
-    def __init__(self, app: Flask, store: redis.Redis, clock: Callable[[], float] = time.time) -> None:
+    def __init__(
+        self,
+        app: Flask,
+        store: redis.Redis,
+        clock: Callable[[], float] = time.time,
+        *,
+        client: InternalClient | None = None,
+    ) -> None:
         """See ProviderLoop."""
-        super().__init__(app, store, clock)
+        super().__init__(app, store, clock, client=client)
         # The devices whose last poll saw a release to show. A device whose poll fails stays as it was, so one
         # hiccup from GitHub doesn't slow the screen in the middle of a release.
         self._running: set[str] = set()
@@ -121,12 +126,17 @@ class DeveloperProvider(ProviderLoop):
 
     def run_cycle(self) -> int:
         """Poll every wanted device and write what came back (and its pace); return how many keys were written."""
-        with self.app.app_context():
-            try:
-                wanted = wanted_devices()
-            finally:
-                # Short transactions: the web app writes to the same SQLite file, and the polls take a while.
-                db.session.remove()
+        try:
+            wanted = wanted_devices(self.client.get_json(TARGETS_PATH))
+        except InternalApiError as e:
+            # Nothing is written or deleted, and the burst goes on: a broker restarting behind a deploy mustn't blank
+            # the panels. The message has only the method and the status, never the tokens.
+            self.logger.warning("Developer: couldn't get the devices to poll (%s); trying again next tick", e)
+            return 0
+        except KeyError, TypeError:
+            # Not the answer's text: it would have the tokens.
+            self.logger.warning("Developer: the broker's list of devices to poll wasn't one; trying again next tick")
+            return 0
         self._running &= {w.device_id for w in wanted}
         now = self.clock()
         self._backoff_until = {d: until for d, until in self._backoff_until.items() if until > now}

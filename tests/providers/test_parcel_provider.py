@@ -1,7 +1,8 @@
-"""The parcel provider (broker/providers/parcel.py): Parcel faked, Redis faked (fakeredis), the database a real one.
+"""The parcel provider (broker/providers/parcel.py): Parcel faked, Redis faked (fakeredis), the broker faked.
 
 The store contract's parcels.json (countdown_api.fixtures) is the stored shape. Parcel's own API is never called: the
-provider is given a fake for it, and the client is tested against `responses`.
+provider is given a fake for it, and the client is tested against `responses`. Nor is the broker's internal API, which
+lists the devices to poll (its route is tested in tests/routes/test_internal_parcel.py), and there is no database.
 """
 
 import json
@@ -13,12 +14,12 @@ import requests
 import responses
 from countdown_api import fixtures
 from countdown_api import models as store_models
+from flask import Flask
 
 from broker.clients import parcel as client
-from broker.db import db
-from broker.models import Device, DeviceConfig
 from broker.providers import parcel
-from broker.providers.loop import SUB_CHANGED, read_only_app
+from broker.providers.internal_client import InternalApiError
+from broker.providers.loop import SUB_CHANGED
 from broker.providers.parcel import (
     DELIVERED_KEPT_S,
     MIN_GAP_S,
@@ -65,17 +66,49 @@ class FakeParcel:
         return self.answer
 
 
+class FakeBroker:
+    """The broker's internal API, as the provider's `client`: a target for each device in `keys`.
+
+    `windows` has a device's (days_ahead, kept_hours) if not (None, 4). `error` is raised instead of answering, and
+    `answer`, if set, is answered instead of the targets.
+    """
+
+    def __init__(self, keys):
+        self.keys = keys
+        self.windows = {}
+        self.error = None
+        self.answer = None
+        self.paths = []
+
+    def get_json(self, path):
+        self.paths.append(path)
+        if self.error is not None:
+            raise self.error
+        if self.answer is not None:
+            return self.answer
+        return {
+            "targets": [
+                {
+                    "device_id": device_id,
+                    "api_key": api_key,
+                    "timezone": "Europe/London",
+                    "days_ahead": self.windows.get(device_id, (None, 4))[0],
+                    "kept_hours": self.windows.get(device_id, (None, 4))[1],
+                }
+                for device_id, api_key in sorted(self.keys.items())
+            ]
+        }
+
+
 @pytest.fixture
 def store():
     return FakeStore(decode_responses=True)
 
 
 @pytest.fixture
-def provider_app(app):
-    provider_app = read_only_app()
-    yield provider_app
-    with provider_app.app_context():
-        db.engine.dispose()
+def provider_app():
+    # The provider runs in no app context: the broker reads the database for it.
+    return Flask(__name__)
 
 
 @pytest.fixture
@@ -90,11 +123,14 @@ def clock():
 
 
 @pytest.fixture
-def keys(monkeypatch):
-    """Return the decrypted Parcel keys by device id, as services/parcel_key.get_parcel_api_key gives them."""
-    keys = {DEVICE: KEY}
-    monkeypatch.setattr(parcel, "get_parcel_api_key", lambda _db, device_id: keys.get(device_id))
-    return keys
+def keys():
+    """Return the decrypted Parcel keys by device id: the devices the broker lists, each with its owner's key."""
+    return {DEVICE: KEY}
+
+
+@pytest.fixture
+def broker(keys):
+    return FakeBroker(keys)
 
 
 @pytest.fixture
@@ -102,18 +138,13 @@ def fake():
     return FakeParcel()
 
 
+def make_provider(provider_app, store, clock, broker, fake, carrier_names=lambda: CARRIERS):
+    return ParcelProvider(provider_app, store, clock=clock, client=broker, deliveries=fake, carrier_names=carrier_names)
+
+
 @pytest.fixture
-def provider(provider_app, store, clock, fake, keys):
-    store.sadd("v1:sub:parcel", *keys)
-    return ParcelProvider(provider_app, store, clock=clock, deliveries=fake, carrier_names=lambda: CARRIERS)
-
-
-@pytest.fixture(autouse=True)
-def device(app):
-    with app.app_context():
-        db.session.add(Device(device_id=DEVICE, created_at=NOW))
-        db.session.add(DeviceConfig(device_id=DEVICE, postcode=""))
-        db.session.commit()
+def provider(provider_app, store, clock, broker, fake):
+    return make_provider(provider_app, store, clock, broker, fake)
 
 
 def stored(store, key=None):
@@ -343,11 +374,13 @@ def test_a_changed_key_is_asked_on_the_nudge(provider, keys, fake, clock):
     assert fake.keys == [KEY, "another-key-0987654321"]
 
 
-def test_devices_without_a_key_or_not_subscribed_are_skipped(provider, store, keys, fake):
-    store.sadd("v1:sub:parcel", "nokey000000")
+def test_only_the_devices_the_broker_lists_are_asked(provider, store, broker, fake):
+    # Subscribed, but the broker leaves it out: its parcels are off now, or its owner's key is gone or won't decrypt.
+    store.sadd("v1:sub:parcel", DEVICE, "nokey000000")
 
     provider.run_cycle()
 
+    assert broker.paths == ["/internal/providers/parcel/targets"]
     assert fake.keys == [KEY]
 
 
@@ -357,7 +390,7 @@ def test_the_cycle_is_a_provider_loop_tick(provider):
     assert SUB_CHANGED == "v1:sub:changed"
 
 
-def test_carriers_fall_back_to_the_code_and_are_asked_once_a_day(provider_app, store, keys, clock, fake):
+def test_carriers_fall_back_to_the_code_and_are_asked_once_a_day(provider_app, store, broker, clock, fake):
     calls = []
 
     def names():
@@ -365,8 +398,7 @@ def test_carriers_fall_back_to_the_code_and_are_asked_once_a_day(provider_app, s
         msg = "down"
         raise client.ParcelError(msg)
 
-    store.sadd("v1:sub:parcel", DEVICE)
-    provider = ParcelProvider(provider_app, store, clock=clock, deliveries=fake, carrier_names=names)
+    provider = make_provider(provider_app, store, clock, broker, fake, carrier_names=names)
     provider.run_cycle()
     clock.now += parcel.INTERVAL_S
     provider.run_cycle()
@@ -424,15 +456,9 @@ def test_the_client_reads_carrier_names():
     assert client.carrier_names() == {"dhl": "DHL"}
 
 
-def test_screens_of_one_account_share_one_ask_each_tick(app, provider_app, store, clock, fake, keys):
+def test_screens_of_one_account_share_one_ask_each_tick(provider, store, clock, fake, keys):
     """The key is the account's, so a second screen of the same owner reuses the first one's answer."""
-    with app.app_context():
-        db.session.add(Device(device_id="second", created_at=NOW))
-        db.session.add(DeviceConfig(device_id="second", postcode=""))
-        db.session.commit()
     keys["second"] = KEY
-    store.sadd("v1:sub:parcel", *keys)
-    provider = ParcelProvider(provider_app, store, clock=clock, deliveries=fake, carrier_names=lambda: CARRIERS)
 
     provider.run_cycle()
 
@@ -448,15 +474,11 @@ def test_screens_of_one_account_share_one_ask_each_tick(app, provider_app, store
     assert len(fake.keys) == 2
 
 
-def _window(app, days_ahead, kept_hours=4):
-    with app.app_context():
-        config = db.session.get_one(DeviceConfig, DEVICE)
-        config.parcels_days_ahead = days_ahead
-        config.parcels_kept_hours = kept_hours
-        db.session.commit()
+def _window(broker, days_ahead, kept_hours=4):
+    broker.windows[DEVICE] = (days_ahead, kept_hours)
 
 
-def test_a_window_shows_only_the_parcels_expected_by_then(app, provider, store, fake):
+def test_a_window_shows_only_the_parcels_expected_by_then(broker, provider, store, fake):
     # NOW is the 17th; London.
     fake.answer = [
         delivery("LATE", date_expected="2026-10-16"),
@@ -467,7 +489,7 @@ def test_a_window_shows_only_the_parcels_expected_by_then(app, provider, store, 
         delivery("OUT", status_code=4, date_expected="2026-10-25"),
         delivery("HELD", status_code=3),
     ]
-    _window(app, 1)
+    _window(broker, 1)
 
     provider.run_cycle()
 
@@ -475,20 +497,20 @@ def test_a_window_shows_only_the_parcels_expected_by_then(app, provider, store, 
     assert shown == {"LATE", "TODAY", "TOMORROW", "OUT", "HELD"}
 
 
-def test_any_day_shows_every_parcel(app, provider, store, fake):
+def test_any_day_shows_every_parcel(broker, provider, store, fake):
     fake.answer = [delivery("LATER", date_expected="2026-11-20"), delivery("UNDATED")]
-    _window(app, None)
+    _window(broker, None)
 
     provider.run_cycle()
 
     assert len(stored(store)["parcels"]) == 2
 
 
-def test_the_window_goes_by_the_screens_day(app, provider, store, fake, clock):
+def test_the_window_goes_by_the_screens_day(broker, provider, store, fake, clock):
     # 23:30 UTC on the 17th is 00:30 on the 18th in London: tomorrow's parcel is today's. (A nudge asks overnight.)
     clock.now = datetime(2026, 10, 17, 23, 30, tzinfo=UTC).timestamp()
     fake.answer = [delivery("D", date_expected="2026-10-18")]
-    _window(app, 0)
+    _window(broker, 0)
 
     provider.nudged = True
     provider.run_cycle()
@@ -497,8 +519,8 @@ def test_the_window_goes_by_the_screens_day(app, provider, store, fake, clock):
 
 
 @pytest.mark.parametrize("kept_hours", [0, 1, 24])
-def test_a_delivered_parcel_stays_as_long_as_the_screen_says(app, provider, store, fake, clock, kept_hours):
-    _window(app, None, kept_hours)
+def test_a_delivered_parcel_stays_as_long_as_the_screen_says(broker, provider, store, fake, clock, kept_hours):
+    _window(broker, None, kept_hours)
     provider.run_cycle()
     fake.answer = []
 
@@ -511,15 +533,100 @@ def test_a_delivered_parcel_stays_as_long_as_the_screen_says(app, provider, stor
     assert stored(store)["parcels"] == []
 
 
-def test_a_changed_window_is_redrawn_on_the_nudge_from_the_last_answer(app, provider, store, fake, clock):
+def test_a_changed_window_is_redrawn_on_the_nudge_from_the_last_answer(broker, provider, store, fake, clock):
     fake.answer = [delivery("TODAY", date_expected="2026-10-17"), delivery("LATER", date_expected="2026-10-20")]
     provider.run_cycle()
     assert len(stored(store)["parcels"]) == 2
 
-    _window(app, 0)
+    _window(broker, 0)
     clock.now += 30
     provider.nudged = True
     provider.run_cycle()
 
     assert [p["tracking_number"] for p in stored(store)["parcels"]] == ["TODAY"]
     assert len(fake.keys) == 1
+
+
+# When the broker can't say which devices to poll.
+
+BROKER_FAILURES = [
+    pytest.param(InternalApiError("Internal API: GET answered 502", status=502, error="bad_gateway"), id="502"),
+    pytest.param(InternalApiError("Internal API: GET failed (ReadTimeout)"), id="timeout"),
+    pytest.param(InternalApiError("Internal API: GET couldn't connect (ConnectionError)"), id="unreachable"),
+]
+
+
+@pytest.mark.parametrize("error", BROKER_FAILURES)
+def test_a_broker_failure_skips_the_cycle_and_leaves_the_stored_parcels(provider, store, broker, fake, clock, error):
+    provider.run_cycle()
+    before = (stored(store), store.get(status_key(DEVICE)))
+
+    broker.error = error
+    clock.now += parcel.INTERVAL_S
+    assert provider.run_cycle() == 0
+
+    assert len(fake.keys) == 1
+    assert (stored(store), store.get(status_key(DEVICE))) == before
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        pytest.param({}, id="no targets"),
+        pytest.param({"targets": None}, id="targets not a list"),
+        pytest.param({"targets": [{"device_id": DEVICE}]}, id="no key"),
+        pytest.param({"targets": [{"device_id": DEVICE, "api_key": KEY, "timezone": "Europe/London",
+                                   "days_ahead": None, "kept_hours": "4"}]}, id="hours not a number"),
+        pytest.param({"targets": ["device"]}, id="target not an object"),
+    ],
+)  # fmt: skip
+def test_an_answer_not_in_the_expected_shape_skips_the_cycle(provider, store, broker, fake, clock, caplog, answer):
+    provider.run_cycle()
+    before = stored(store)
+
+    broker.answer = answer
+    clock.now += parcel.INTERVAL_S
+    assert provider.run_cycle() == 0
+
+    assert len(fake.keys) == 1
+    assert stored(store) == before
+    assert KEY not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("refusal", "status"),
+    [
+        (client.InvalidKeyError("Parcel refused the key"), "invalid_key"),
+        (client.RateLimitedError(None), "rate_limited"),
+    ],
+)
+def test_a_broker_failure_forgets_no_refused_or_backed_off_key(provider, store, broker, fake, clock, refusal, status):
+    """An empty cycle must not forget them, or the next tick asks Parcel with a key it refused or rate-limited."""
+    fake.answer = refusal
+    provider.run_cycle()
+    assert store.get(status_key(DEVICE)) == status
+
+    broker.error = InternalApiError("Internal API: GET answered 503", status=503)
+    clock.now += parcel.INTERVAL_S
+    provider.run_cycle()
+
+    broker.error = None
+    fake.answer = [delivery()]
+    clock.now += parcel.INTERVAL_S
+    provider.run_cycle()
+    assert len(fake.keys) == 1
+    assert store.get(status_key(DEVICE)) == status
+
+
+def test_a_broker_failure_is_logged_without_the_key_or_the_answer(provider, broker, caplog):
+    caplog.set_level("DEBUG")
+    provider.run_cycle()
+    broker.error = InternalApiError("Internal API: GET answered 502", status=502)
+    provider.clock.now += parcel.INTERVAL_S
+
+    provider.run_cycle()
+
+    [warning] = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert "502" in warning.getMessage()
+    assert KEY not in caplog.text
+    assert "/internal/" not in caplog.text
