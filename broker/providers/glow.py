@@ -2,12 +2,13 @@
 
     python -m broker.providers.glow
 
-It runs on providers/loop.py's loop, in read_only_app(), and decrypts the Glowmarkt passwords itself, so they
-never leave the broker. Each device's readings go to `v1:energy:<device id>`: Glowmarkt's own answers in a thin wrapper
-(countdown-api's StoredEnergy).
+It runs on providers/loop.py's loop. The accounts, their passwords decrypted, come from the broker's internal API
+(broker/routes/internal/glow.py), so the provider reads no database. Each device's readings go to
+`v1:energy:<device id>`: Glowmarkt's own answers in a thin wrapper (countdown-api's StoredEnergy).
 
 A cycle runs every INTERVAL_S; one started early by `v1:sub:changed` only fetches the accounts new or changed since the
-last tick. A device that fails is logged and skipped (its key expires if it keeps failing).
+last tick. A device that fails is logged and skipped (its key expires if it keeps failing). A cycle the internal API
+can't answer (the broker restarting, say) is skipped whole: what's in Redis stays, and so do the Glowmarkt sign-ins.
 """
 
 import json
@@ -20,21 +21,19 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import redis
 from countdown_api import keys as store_keys
-from cryptography.fernet import InvalidToken
-from sqlalchemy import select
 
 from broker.clients.glowmarkt import DAILY, HOURLY, MONTHLY, PERIODS, GlowmarktAccount, local_now, utc_offset_param
 from broker.clients.glowmarkt import window_start as page_window_start
-from broker.db import db
-from broker.models import Device, DeviceConfig, GlowmarktCredentials
 from broker.providers import loop
+from broker.providers.internal_client import InternalApiError
 from broker.providers.loop import ProviderLoop
-from broker.services.renderer_config import timezone
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
     from flask import Flask
+
+    from broker.providers.internal_client import InternalClient
 
 # The name ProviderLoop gives the provider's own logger, so the module's lines and the loop's go under one name.
 logger = logging.getLogger("broker.glow_provider")
@@ -48,6 +47,8 @@ INTERVAL_S = 15 * 60
 TTL_S = store_keys.ENERGY_TTL_S
 # The renderer's default zone when its config has none (the countdown-api contract's).
 DEFAULT_ZONE = "Europe/London"
+# The internal API's list of the accounts to fetch with (broker/routes/internal/glow.py).
+TARGETS_PATH = "/internal/providers/glow/targets"
 
 
 def energy_key(device_id: str) -> str:
@@ -65,36 +66,18 @@ class Account:
     zone: str
 
 
-def accounts() -> list[Account]:
-    """Return the devices showing energy whose owner has a usable Glowmarkt account (blank username or password isn't).
+def accounts(client: InternalClient) -> list[Account]:
+    """Return the devices showing energy whose owner has a usable Glowmarkt account, from the broker's internal API.
 
-    One short read, so the broker's writes don't wait on it. Needs an app context. A password that won't decrypt
-    (CREDENTIAL_ENCRYPTION_KEY changed) is logged and skipped.
+    Raises InternalApiError if the broker can't answer, or answers with something that isn't a list of accounts.
     """
+    answer = client.get_json(TARGETS_PATH)
     try:
-        rows = db.session.execute(
-            select(GlowmarktCredentials, DeviceConfig)
-            .select_from(DeviceConfig)
-            .join(Device, Device.device_id == DeviceConfig.device_id)
-            .join(GlowmarktCredentials, GlowmarktCredentials.user_id == Device.owner)
-            .where(GlowmarktCredentials.password_encrypted.is_not(None), DeviceConfig.energy_enabled)
-            .order_by(DeviceConfig.device_id)
-        ).all()
-        found = []
-        for creds, config in rows:
-            # The same rule as the config's glowmarkt.enabled, which turns the renderer's panel on.
-            try:
-                sign_in = creds.sign_in()
-            except InvalidToken:
-                logger.warning("Can't decrypt the Glowmarkt password of device %s's owner", config.device_id)
-                continue
-            if sign_in is None:
-                continue
-            zone = timezone(config.postcode, config.tfl_stop_ids)
-            found.append(Account(config.device_id, *sign_in, zone))
-        return found
-    finally:
-        db.session.remove()
+        return [Account(t["device_id"], t["username"], t["password"], t["timezone"]) for t in answer["targets"]]
+    except KeyError, TypeError:
+        # Not the error's text, which could quote what was answered.
+        msg = "Internal API: GET answered accounts of the wrong shape"
+        raise InternalApiError(msg) from None
 
 
 def stored_value(account: Account, glow: GlowmarktAccount, now: datetime) -> dict[str, Any]:
@@ -135,9 +118,10 @@ class GlowProvider(ProviderLoop):
         clock: Callable[[], float] = time.time,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
         new_account: Callable[[str, str], GlowmarktAccount] = GlowmarktAccount,
+        client: InternalClient | None = None,
     ) -> None:
         """See ProviderLoop; `now` dates the data, and `new_account` signs in to Glowmarkt."""
-        super().__init__(app, store, clock)
+        super().__init__(app, store, clock, client=client)
         self._interval_s = interval_s
         self.ttl_s = ttl_s
         self.now = now
@@ -158,13 +142,37 @@ class GlowProvider(ProviderLoop):
         """
         if not self.nudged:
             self._written.clear()
-        # A database that can't be read fails the cycle, which the loop logs.
-        with self.app.app_context():
-            wanted = accounts()
+        try:
+            wanted = accounts(self.client)
+        except InternalApiError as e:
+            # Before the sign-ins and what's written are pruned below: a broker restarting forgets nothing. The keys
+            # in Redis stay until their TTL. The error's text has only the method and status.
+            logger.warning("Couldn't read the Glowmarkt accounts (%s); trying again next tick", e)
+            return 0
         # Forget devices that are gone, and accounts whose credentials changed.
         self._glow = {a.device_id: self._glow[a.device_id] for a in wanted if self._is_current(a)}
         self._written &= set(wanted)
 
+        values, written = self._fetch(wanted)
+        if not values:
+            return 0
+        try:
+            with self.store.pipeline(transaction=False) as pipe:
+                for key, value in values.items():
+                    pipe.set(key, value, ex=self.ttl_s)
+                pipe.execute()
+        except redis.RedisError:
+            logger.warning("Couldn't write %d devices' energy to Redis; trying again next tick", len(values))
+            return 0
+        self._written.update(written)
+        logger.info("Wrote the energy of %d of %d devices", len(values), len(wanted))
+        return len(values)
+
+    def _fetch(self, wanted: list[Account]) -> tuple[dict[str, str], list[Account]]:
+        """Fetch the readings of the accounts this cycle wants; return them by key, and the accounts they're of.
+
+        Stops at stop(). A nudged cycle skips the accounts written since the last tick.
+        """
         values = {}
         written = []
         for account in wanted:
@@ -181,19 +189,7 @@ class GlowProvider(ProviderLoop):
                 logger.warning("Couldn't fetch the energy readings of device %s", account.device_id, exc_info=True)
                 continue
             written.append(account)
-        if not values:
-            return 0
-        try:
-            with self.store.pipeline(transaction=False) as pipe:
-                for key, value in values.items():
-                    pipe.set(key, value, ex=self.ttl_s)
-                pipe.execute()
-        except redis.RedisError:
-            logger.warning("Couldn't write %d devices' energy to Redis; trying again next tick", len(values))
-            return 0
-        self._written.update(written)
-        logger.info("Wrote the energy of %d of %d devices", len(values), len(wanted))
-        return len(values)
+        return values, written
 
     def _is_current(self, account: Account) -> bool:
         glow = self._glow.get(account.device_id)
