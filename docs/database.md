@@ -1,6 +1,7 @@
 # The database
 
-One SQLite file, `data/broker.db` (`/app/data/broker.db` in the container), owned by the broker. The schema is
+One SQLite file, `data/broker.db` (`/app/data/broker.db` in the container), owned by the broker: no other container
+opens it, so it runs in WAL mode (see [One owner, in WAL mode](#one-owner-in-wal-mode)). The schema is
 `broker/models.py`; Alembic migrations (`broker/migrations/`) run under a file lock when the app starts. Timestamps are
 UTC. Frames aren't here: the render pool keeps them in Redis.
 
@@ -212,13 +213,58 @@ erDiagram
   `renderer_assignments` rely on the ORM alone, so a Core `delete(Device)` would fail on them.
 - **Resetting.** `flask devices unpair --config` replaces `device_config`, so its width and height go back to the column
   defaults (480x800), not the size the screen registered with. Registering again doesn't update them.
-- **One owner.** Only the broker opens the file. The providers ask it over its internal API (`/internal/providers/*`,
-  `broker/routes/internal`) for what they need from it, and send back what they'd write; none mounts the data volume
-  (`tests/test_compose.py` checks) or imports the database code (`tests/providers/test_no_database.py`).
-- **Read-only readers.** The dev db-viewer opens the file with SQLite's `mode=ro` on a read-only mount. That works
-  because the database uses the default rollback journal, not WAL (`tests/test_db.py` checks).
-- **Locks.** The broker's threads share the file. Every connection sets `PRAGMA busy_timeout = 5000`
-  (`db._configure_sqlite`), so one that finds the file locked waits up to 5s for the lock before it fails with
-  "database is locked". The journal stays rollback, not WAL, so a writer still waits for readers to finish.
 - **Rate limits** for `/pair` codes and `/api/devices/register` are in memory, per IP, and reset on restart. They
   assume a single gunicorn worker.
+
+## One owner, in WAL mode
+
+Only the broker opens `broker.db`. The six providers ask it over its internal API (`/internal/providers/*`,
+`broker/routes/internal`) for what they need from the database, and post back what they'd write; none mounts the data
+volume (`tests/test_compose.py` checks) or imports the database code (`tests/providers/test_no_database.py` checks).
+The credentials stay in the broker too: the providers have neither `broker.env` nor `CREDENTIAL_ENCRYPTION_KEY`.
+
+With one process on the file, it runs in SQLite's write-ahead log mode. Every connection sets, in
+`db._configure_sqlite` (`tests/test_db.py` checks):
+
+| Pragma | Value | Why |
+|---|---|---|
+| `foreign_keys` | `ON` | SQLite doesn't enforce them otherwise. |
+| `busy_timeout` | `5000` | A write that finds another under way waits up to 5s for it, then fails with "database is locked". |
+| `journal_mode` | `WAL` | Readers don't block the writer, nor the writer readers: a reader sees the database as it was when its transaction began. Kept in the file itself, so the first connection after an upgrade converts it. |
+| `synchronous` | `NORMAL` | WAL's usual setting: commits are synced at checkpoints, not each one. A power cut can lose the last commits, never corrupt the file. |
+
+Beside `broker.db` there are now `broker.db-wal` (commits not yet checkpointed into the file) and `broker.db-shm` (the
+WAL's index, which every reader writes). Hence:
+
+- **No reader on a read-only mount.** A WAL reader has to write `-shm`, so the read-only mounts the providers had are
+  gone. The dev db-viewer reads a copy instead: the broker writes one every minute (`services/db_viewer.py`, started
+  by `gunicorn.conf.py`) into the `db_viewer_snapshot` volume, which the viewer mounts read-only.
+- **Copies use the backup API.** `broker.db` alone can be missing the latest commits, which may still be in `-wal`. A
+  copy is made with SQLite's backup API, which reads both as one transaction, and is then switched out of WAL mode so
+  it is a single file (`db.copy_to`): the pre-migration copies (`broker.db.bak-<revision>`) and the db-viewer's are made
+  that way. To take one by hand while the broker runs:
+
+  ```sh
+  docker exec countdown-server python -c 'from pathlib import Path; from broker import db; db.copy_to(Path("/app/data/broker.db.copy"))'
+  ```
+
+  A host backup of `/opt/countdown-server/data` should take such a copy, or stop the broker first (its last connection
+  closing checkpoints the WAL into `broker.db` and removes `-wal` and `-shm`).
+- **Restoring.** Stop the broker, delete `broker.db-wal` and `broker.db-shm` if they're there, then copy the backup over
+  `broker.db`. A `-wal` left beside a restored file would be replayed onto it.
+
+### Going back to the rollback journal
+
+An image from before the providers left the database (before Wave 3 of `docs/internal-token-api-plan.md`) mounts the
+data volume read-only in four providers, which can't read a WAL database, and gives all six `broker.env`; its
+`docker-compose.yml` does both. To deploy one, convert the database back first, with the broker stopped so nothing
+holds it open:
+
+```sh
+docker compose stop countdown-server
+docker run --rm -v broker_data:/app/data ghcr.io/nvorkinn/countdown-server:<current tag> \
+  python -c 'import sqlite3; c = sqlite3.connect("/app/data/broker.db"); print(c.execute("PRAGMA journal_mode = DELETE").fetchone()); c.close()'
+```
+
+It prints `('delete',)`, and `-wal` and `-shm` are gone. Then deploy the older tag. The image has no `sqlite3` command,
+hence Python's. A newer image converts it back to WAL on its first connection.

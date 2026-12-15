@@ -25,7 +25,7 @@ Routes and access rules are Docker labels on the service they belong to, not a s
 
 | Service | What it does |
 |---|---|
-| `countdown-server` | The Flask app (gunicorn on port 5000 of the `edge` network). State is one SQLite file, `data/broker.db`. |
+| `countdown-server` | The Flask app (gunicorn on port 5000 of the `edge` network). State is one SQLite file, `data/broker.db`, in WAL mode, which only the broker opens (see [docs/database.md](docs/database.md)). |
 | `glow-provider` | Fetches each screen's electricity readings from Glowmarkt every 15 minutes into `v1:energy:<device id>`. |
 | `spotify-provider` | Fetches what each screen's Spotify and Apple Music are playing (every minute), their top lists (every 30 minutes) and the playing tracks' covers. |
 | `developer-provider` | Polls each screen's GitHub and AI plans for the developer panel (every 2 minutes, every 20 seconds while a release runs). |
@@ -35,7 +35,7 @@ Routes and access rules are Docker labels on the service they belong to, not a s
 | `caddy`, `tinyauth`, `pocket-id`, `socket-proxy` | The edge, in the compose profile `edge` (prod only): [caddy-docker-proxy](https://github.com/lucaslorentz/caddy-docker-proxy), the login in front of protected routes, the passkey-only identity provider behind it, and the read-only Docker socket proxy the first two use. |
 | `redis` | The store shared with countdown. A cache only: nothing on disk. On the compose network as `redis`, and on the host's `127.0.0.1:6379` for countdown. |
 | `fluent-bit`, `victoria-logs`, `victoria-metrics` | Logs and metrics from every container, the render pool and the screens. |
-| `db-viewer` | [sqlite-web](https://github.com/coleifer/sqlite-web) on the broker's database, read-only, in the compose profile `db-viewer` (dev/QA only; see [Database](#database)). |
+| `db-viewer` | [sqlite-web](https://github.com/coleifer/sqlite-web) on a copy of the broker's database made every minute, read-only, in the compose profile `db-viewer` (dev/QA only; see [Database](#database)). |
 | `redis-viewer` | [Redis Insight](https://redis.io/insight/) on the store, in the compose profile `redis-viewer` (dev/QA only; see [Redis](#redis)). |
 
 The six providers run the broker's own image with another command, but none of the broker's secrets and no database:
@@ -674,14 +674,19 @@ Spotify app. A test fails if the environments' files don't set the same things.
 ### Backups
 
 The `broker_data` volume (the SQLite database, bound to `/opt/countdown-server/data/` on the host) and the `pocket_id_data` volume
-(every user and passkey) are the only state worth backing up. The `countdown_wizard` and `countdown_bikes_map` volumes
+(every user and passkey) are the only state worth backing up. The database is in WAL mode, so `broker.db` by itself
+can be missing the latest commits (they may still be in `broker.db-wal`): copy it with SQLite's backup API, or with the
+broker stopped ([docs/database.md](docs/database.md#one-owner-in-wal-mode) has the command). The `countdown_wizard` and `countdown_bikes_map` volumes
 are fetched and cut again whenever something in them is missing.
 
 The broker copies its database to `data/broker.db.bak-<revision>` (SQLite's backup API) whenever it starts with a migration
 to run, and not otherwise, so a release that changes the schema leaves the database as it was. That is the only copy: the
 next migration replaces it, and a start that fails and is restarted keeps the copy from before the first try. It is
 on the same disk, so it guards against a bad migration, not a lost one. To go back after one, redeploy the older tag with that
-copy restored over `data/broker.db` (an older image can't read a newer schema).
+copy restored over `data/broker.db` (an older image can't read a newer schema): with the broker stopped, and
+`broker.db-wal` and `broker.db-shm` deleted first, or the old WAL would be replayed onto the restored file. The copy is
+a single file, not in WAL mode. To an image from before the database went to WAL, convert it back first
+([docs/database.md](docs/database.md#going-back-to-the-rollback-journal)).
 
 `deploy-context.sh` tars Pocket ID's volume into `/opt/countdown-server/backups/` before each
 deploy (the newest 5 are kept); copy that folder off the host, since one disk failure takes both. To restore, stop
@@ -708,10 +713,12 @@ pool); try a query in vmui before changing one, as CI checks every query parses.
 
 ### Database
 
-Where `DB_VIEWER=true` (dev/QA), [sqlite-web](https://github.com/coleifer/sqlite-web) shows the live database at
+Where `DB_VIEWER=true` (dev/QA), [sqlite-web](https://github.com/coleifer/sqlite-web) shows the database at
 `https://db.countdown.build` (Pocket ID group `admins` only): browse the tables, or run SQL in a table's Query tab. It
-can't change anything: the volume is mounted read-only and sqlite-web opens the file with `mode=ro`, so a write fails
-with "readonly database". The linked accounts' credentials are stored encrypted, so they show as ciphertext.
+shows a copy, up to a minute old, which the broker makes every minute (`broker/services/db_viewer.py`) into the
+`db_viewer_snapshot` volume: the live database is in WAL mode, which sqlite-web can't read on a read-only mount. It
+can't change anything, not even the copy: the volume is mounted read-only and sqlite-web opens the file with `mode=ro`,
+so a write fails with "readonly database". The linked accounts' credentials are stored encrypted, so they show as ciphertext.
 Production doesn't run it (`DB_VIEWER=false`, and there's no DNS record).
 
 ### Redis

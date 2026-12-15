@@ -113,6 +113,8 @@ Files this single worker creates/edits:
 
 Launch up to 4 worktrees off `main` (after PR 0B merges).
 
+> **Done (2026-12-15).** #771 (developer), #772 (bikes map), #773 (parcel) and #774 (glow), with the endpoints as below. Where it differs, the code is right. The providers dropped their own `broker.db` and `broker.models` imports, but they still loaded the database: `broker/__init__.py` imported the whole app, so any `import broker.<anything>` loaded it too. Wave 3 fixed that.
+
 > **Strict rule for Waves 1 & 2:** Do **NOT** edit `docker-compose.yml`, `broker/__init__.py`, `broker/config.py`, `broker/db.py`, `broker/providers/loop.py`, `secrets-map.json`, or `tests/test_compose.py`.
 
 #### Worker 1A: `bikes_map`
@@ -140,6 +142,8 @@ Launch up to 4 worktrees off `main` (after PR 0B merges).
 
 ### Wave 2 — Migrate the 2 Stateful Write-Back Providers (**2 Concurrent Claude Workers**)
 
+> **Done (2026-12-15).** #776 (nrk), and music as two stacked PRs: #775 (the broker's routes and the Spotify refresh lock) and #777 (the provider). The endpoints are as below. Where it differs, the code is right. Neither provider's `main()` dropped `create_app` as planned: `tests/test_compose.py` allowed the writable data mount only to a provider that started `create_app`, and that test belonged to Wave 3, so both kept it until then. The pure Spotify and Apple Music HTTP calls stayed in `broker/clients/spotify.py` and `apple_music.py`, beside the broker's token code, which imports the database. Wave 3 split them out. Since #777, a broker with no MusicKit key shows empty Apple Music top lists, rather than counting them from an older log.
+
 #### Worker 2A: `nrk`
 - **Owned files:** `broker/routes/internal/nrk.py`, `broker/providers/nrk.py`, `broker/services/nrk_session.py` (add per-`user_id` refresh lock if needed), `tests/routes/test_internal_nrk.py`, `tests/providers/test_nrk_provider.py`
 - **Endpoints (delegating to `broker/services/nrk_session.py`):**
@@ -164,6 +168,15 @@ Launch up to 4 worktrees off `main` (after PR 0B merges).
 ### Wave 3 — Cutover: Drop DB Mounts, Strip Flask from Providers & Enable SQLite WAL (**1 Claude Worker**)
 
 Start Wave 3 only after **all** Wave 1 + Wave 2 PRs are merged to `main`.
+
+> **Done (2026-12-15)**, as a stack of two PRs. Where the text below differs, the code is right. The verification gate below still has to be done on dev.
+> - **#778** takes the providers off the database. `loop.py` loses `read_only_app()`, and `db.init_read_only_app()` goes. `broker/__init__.py` stops importing the app: `create_app` is now in `broker/app.py`, and `from broker import create_app` imports it lazily. The Web API calls move to `clients/spotify_api.py` and `clients/apple_music_api.py`. `bike_share.members()` moves to `bike_share_members.py`. Dead code goes: `services/music.apple_music_queue`/`apple_music_top` and `apple_music.recent_tracks`.
+> - **#778, compose:** the providers lose `broker_data`, `broker.env` and `settings.env` (none read anything from them). They gain `depends_on` on the broker and on Redis, both `service_healthy`. A `countdown_internal` network with a fixed name joins the broker and Redis; Redis stays on `default` as well. `tests/providers/test_no_database.py` imports each provider in a fresh interpreter and checks that no database module loads.
+> - **The PR stacked on #778** turns on WAL and fixes the db-viewer:
+>   - *WAL:* the pragmas as below.
+>   - *Backups:* `_back_up` copies with `db.copy_to`, which switches the copy out of WAL mode, so `broker.db.bak-*` is one file that can be restored on its own. A backup of a WAL database is itself in WAL mode, which the plan didn't foresee.
+>   - *db-viewer:* Option A. The broker itself writes the copy every minute (`services/db_viewer.py`, started in `gunicorn.conf.py` where `DB_VIEWER=true`) into a new `db_viewer_snapshot` volume, which the viewer mounts `:ro`. A copy loop inside the viewer would have had to read the live WAL file on a read-only mount, which is the very problem being fixed.
+>   - *Docs:* `docs/database.md` says how to go back to the rollback journal, and that a restore must delete `broker.db-wal` and `broker.db-shm` first. The image has no `sqlite3` CLI, so the commands use Python.
 
 1. **Simplify `broker/providers/loop.py`:**
    - Delete `read_only_app()` and remove all `Flask` / `broker.db` imports.

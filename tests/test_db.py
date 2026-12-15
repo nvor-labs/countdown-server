@@ -1,5 +1,6 @@
 import logging
 import sqlite3
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from threading import Event, Lock
@@ -265,6 +266,8 @@ def test_starting_on_a_db_behind_head_first_backs_it_up_at_the_revision_it_was_a
     copy = sqlite3.connect(backup)
     assert copy.execute("SELECT version_num FROM alembic_version").fetchall() == [("0023",)]
     assert copy.execute("SELECT count(*) FROM devices").fetchone() == (1,)
+    # One file, not in WAL mode like the database: it can be copied back over broker.db by itself.
+    assert copy.execute("PRAGMA journal_mode").fetchone() == ("delete",)
     copy.close()
     assert _current_revision(again) == _head_revision(again)
     with again.app_context():
@@ -352,14 +355,20 @@ def test_foreign_keys_are_enforced_after_migrating(app):
             db.session.commit()
 
 
+PRAGMAS = ("foreign_keys", "busy_timeout", "journal_mode", "synchronous")
+# synchronous = NORMAL: in WAL mode a commit is durable once the WAL is synced at a checkpoint, not at every commit. A
+# power cut can lose the last commits, never corrupt the file.
+CONFIGURED = {"foreign_keys": 1, "busy_timeout": 5000, "journal_mode": "wal", "synchronous": 1}
+
+
 def _pragmas(app):
     with app.app_context(), db.engine.connect() as conn:
-        return {name: conn.exec_driver_sql(f"PRAGMA {name}").scalar() for name in ("foreign_keys", "busy_timeout")}
+        return {name: conn.exec_driver_sql(f"PRAGMA {name}").scalar() for name in PRAGMAS}
 
 
-def test_every_connection_enforces_foreign_keys_and_waits_for_a_lock(app):
+def test_every_connection_enforces_foreign_keys_waits_for_a_lock_and_uses_the_wal(app):
     """The broker's threads share the file, so one that finds it locked waits up to 5s for the lock."""
-    assert _pragmas(app) == {"foreign_keys": 1, "busy_timeout": 5000}
+    assert _pragmas(app) == CONFIGURED
 
 
 def test_the_busy_timeout_is_set_whatever_the_drivers_default(tmp_path):
@@ -367,19 +376,29 @@ def test_the_busy_timeout_is_set_whatever_the_drivers_default(tmp_path):
     conn = sqlite3.connect(tmp_path / "x.db", timeout=0)
     try:
         db_module._configure_sqlite(conn, cast("ConnectionPoolEntry", None))
-        assert conn.execute("PRAGMA busy_timeout").fetchone() == (5000,)
+        assert {name: conn.execute(f"PRAGMA {name}").fetchone()[0] for name in PRAGMAS} == CONFIGURED
     finally:
         conn.close()
 
 
-def test_the_database_stays_in_rollback_journal_mode(app):
-    """The db-viewer reads it with ./data mounted read-only, where a WAL database can't be read.
+def test_a_write_does_not_wait_for_a_reader(app, register_device):
+    """WAL: a reader reads the database as it was when it began, while a writer appends to the -wal file.
 
-    Every reader of a WAL database needs its -shm file, and can't create one on a read-only mount; in rollback-journal
-    mode a reader only takes shared locks on the file.
+    In rollback-journal mode the commit would wait for the reader's shared lock to go (busy_timeout), then fail with
+    "database is locked".
     """
-    with app.app_context():
-        assert db.session.execute(text("PRAGMA journal_mode")).scalar() == "delete"
+    reader = sqlite3.connect(db_module._db_path(), timeout=0)
+    try:
+        reader.execute("BEGIN")
+        assert reader.execute("SELECT count(*) FROM devices").fetchone() == (0,)
+
+        started = time.monotonic()
+        register_device()
+
+        assert time.monotonic() - started < 1
+        assert reader.execute("SELECT count(*) FROM devices").fetchone() == (0,)  # its snapshot, still
+    finally:
+        reader.close()
 
 
 def test_session_is_reused_within_app_context(app):

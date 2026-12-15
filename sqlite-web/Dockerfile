@@ -17,8 +17,9 @@ RUN apt-get update && apt-get upgrade -y --no-install-recommends && rm -rf /var/
     && python -m pip uninstall --yes pip \
     && useradd --system --no-create-home --uid 10001 --user-group sqlite-web
 
-# Not root. The broker (root, default umask) leaves broker.db readable by everyone; the directory it is in, on the host
-# (the broker_data volume), has to let everyone in too, or sqlite-web can't open the file and says it doesn't exist.
+# Not root. /app/data/broker.db is the copy of the database the broker makes for it (broker/services/db_viewer.py, the
+# db_viewer_snapshot volume), readable by everyone: the live database is in WAL mode, which this user couldn't read on
+# a read-only mount, as it can't write the -shm file every WAL reader needs.
 USER 10001:10001
 
 EXPOSE 8080

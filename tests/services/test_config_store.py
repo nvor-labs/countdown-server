@@ -15,7 +15,7 @@ from pydantic import TypeAdapter
 
 from broker.db import db
 from broker.models import Device, DeviceConfig, GitHubToken, GlowmarktCredentials, ParcelKey, SpotifyToken
-from broker.services import clips, config_store, pairing, render_jobs
+from broker.services import clips, config_store, db_viewer, pairing, render_jobs
 from tests.conftest import account_of
 from tests.fake_store import FakeStore
 
@@ -392,11 +392,16 @@ def test_the_broker_writes_the_store_as_it_starts(app, store, paired_client):
     store.flushall()  # Redis restarted, or the broker is the first to write the configs
     hooks = runpy.run_path(str(ROOT / "gunicorn.conf.py"))
 
-    with patch.object(config_store, "start_resync") as start_resync, patch.object(clips, "start_purge") as start_purge:
+    with (
+        patch.object(config_store, "start_resync") as start_resync,
+        patch.object(clips, "start_purge") as start_purge,
+        patch.object(db_viewer, "start_snapshots") as start_snapshots,
+    ):
         hooks["post_worker_init"](SimpleNamespace(wsgi=app))  # the app gunicorn loaded
 
     start_resync.assert_called_once_with(app)  # and every minute from then on
     start_purge.assert_called_once_with(app)  # the clips' clean-up, every quarter of an hour
+    start_snapshots.assert_called_once_with(app)  # the dev db-viewer's copy of the database, where it runs
     assert _stored(store, device_id)["arrivals"]["stops"] == [{"source": "tfl", "id": "940GZZLUEUS"}]
     assert store.smembers("v1:sub:tfl") == {"940GZZLUEUS"}
 
