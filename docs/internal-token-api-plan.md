@@ -56,14 +56,17 @@ flowchart TB
 
 ### Wave 0 — Foundation & Urgent Hardening (**1 Claude Worker**, 2 small PRs)
 
+> **Done (2026-12-15).** It landed as six PRs: #764 (Spotify callback XSS), #765 (`busy_timeout` and the read-only engine's pragma hook), #766 (`pending_pairings` cascade, migration 0057), #767 (Caddy `caddy.env` and the session cookie settings), #768 (a per-device lock on config saves) and #769 (the internal API skeleton). `gunicorn.conf.py` keeps `threads = 32`, because nothing showed a bump was needed. Where the text below differs from what merged, the code is right. The corrections are noted inline.
+
 #### PR 0A: Urgent Production Fixes (Pre-Requisite)
 Fix high-priority issues before changing DB/provider plumbing:
 
 - **`docker-compose.yml` (lines 529–559):** Add `env_file: [caddy.env]` to the `caddy` service so `{env.LOGS_INGEST_TOKEN}` is populated in prod; add an assertion in `tests/test_caddyfile.py`.
 - **`broker/routes/spotify_oauth.py` (lines 29–31):** Escape `error` with `markupsafe.escape(error)` (or return `Response(..., mimetype="text/plain")`) to close reflected XSS on `APP_HOST`.
 - **`broker/config.py` (lines 12–19):** Read `SESSION_COOKIE_SECURE` (`os.environ.get("SESSION_COOKIE_SECURE", "").lower() == "true"`) and `SESSION_COOKIE_SAMESITE` (`os.environ.get("SESSION_COOKIE_SAMESITE") or "Lax"`).
-- **`broker/models.py` (line 142) + Alembic migration:** Add `ondelete="CASCADE"` to `PendingPairing.device_id` and add `pending_pairings` cascade relationship on `Device` so `_drop_stale_screens()` and `forget()` never crash with `IntegrityError`. Add regression test in `tests/services/test_registration.py`.
+- **`broker/models.py` (line 142) + Alembic migration:** Add `ondelete="CASCADE"` to `PendingPairing.device_id` and add `pending_pairings` cascade relationship on `Device` so `_drop_stale_screens()` and `forget()` never crash with `IntegrityError`. Add regression test in `tests/services/test_registration.py` (*correction:* that file doesn't exist; the tests are in `tests/routes/test_registration.py`).
 - **`broker/db.py` (lines 64–65):** Add `dbapi_conn.execute("PRAGMA busy_timeout = 5000")` inside `_enable_foreign_keys` (rename to `_configure_sqlite`).
+  *Correction:* Python's `sqlite3.connect` already defaults to `timeout=5.0`, which is `busy_timeout = 5000`, so this only made the existing value explicit. The read-only engine, by contrast, had no connect hook at all and wasn't enforcing foreign keys. Under the rollback journal, a transaction that read first and then tries to write gets `SQLITE_BUSY` at once when another connection holds the write lock, because SQLite skips the busy handler to avoid a deadlock. Only WAL (Wave 3) or `BEGIN IMMEDIATE` fixes that.
 - **`broker/routes/devices.py` (lines 448–459):** Protect `_locked_config()` / `PUT /api/devices/config*` against 32-thread `gthread` races (per-`device_id` `threading.Lock` or `BEGIN IMMEDIATE` on config save transactions).
 - **`gunicorn.conf.py` (line 17):** Consider bumping `threads = 64` for extra headroom alongside touchscreen SSE feeds and `/internal/*` calls.
 
@@ -78,20 +81,24 @@ Files this single worker creates/edits:
      - Reads `current_app.config["INTERNAL_API_TOKEN"]`; if empty/unset, fail closed with `503`.
      - Extracts `Authorization: Bearer <token>`, verifies with `hmac.compare_digest`. Returns `401` on mismatch.
      - Sets `Cache-Control: no-store` on all responses via blueprint `after_request`.
+       *Correction:* a blueprint's `after_request` doesn't run for a path under `/internal` that matches no route. An app-wide hook (`internal_auth.no_store`) checks the path prefix instead.
      - Never reads or trusts `Remote-*` / `X-Authentik-*` headers.
 4. **`broker/routes/internal/` (new package — pre-register modular blueprints so Wave 1/2 workers NEVER collide):**
    - `broker/routes/internal/__init__.py` registers 6 sub-blueprints under `/internal/providers`:
      - `bikes_map.py`, `developer.py`, `parcel.py`, `glow.py`, `nrk.py`, `music.py` (initially empty stub blueprints).
    - Register the parent blueprint in `broker/__init__.py` (outside `/api/*` so `tests/test_api_contract.py` stays green, and outside `broker/cors.py` so browsers receive zero CORS headers).
 5. **`docker-compose.yml` + `tests/test_caddyfile.py`:**
-   - Add explicit Caddy block on `APP_HOST` **before** `handle_3`:
+   - Add an explicit Caddy block on `APP_HOST` that answers 404 for `/internal`. As merged:
      ```yaml
-     caddy_0.@internal.path: /internal/*
-     caddy_0.handle_internal: "@internal"
-     caddy_0.handle_internal.respond: "404"
+     caddy_0.@internal.path: /internal /internal/*
+     caddy_0.handle_3: "@internal"
+     caddy_0.handle_3.respond: "404"
+     caddy_0.handle_4.import: countdown_auth
+     caddy_0.handle_4.reverse_proxy: "{{upstreams 5000}}"
      ```
-     *(Adjust `handle_N` ordering so Caddy evaluates `@internal` before the catch-all `reverse_proxy`.)*
+     *Corrections:* caddy-docker-proxy only reads numeric `_N` suffixes as ordering, so a `handle_internal` label would become an unknown directive and break the whole Caddyfile. The label number doesn't set the order either: Caddy sorts a `handle` with no matcher (the catch-all) after every `handle` that has one. `/internal/*` alone misses a bare `/internal`.
    - Add tests in `tests/test_caddyfile.py` proving `/internal/providers/developer/targets` returns `404` on `APP_HOST`, `API_HOST`, and `LEGACY_HOST`.
+     *Correction:* LEGACY_HOST redirects anything that isn't the screens' API to APP_HOST, which then answers 404. API_HOST already answered 404.
    - **Keep `broker_data` mounts and `loop.py` working** during Waves 1–2 so every provider migrates incrementally without breaking the others.
 6. **`broker/providers/internal_client.py` (new):**
    - Thin, typed `requests.Session` wrapper used by all 6 migrated providers:
@@ -109,18 +116,18 @@ Launch up to 4 worktrees off `main` (after PR 0B merges).
 > **Strict rule for Waves 1 & 2:** Do **NOT** edit `docker-compose.yml`, `broker/__init__.py`, `broker/config.py`, `broker/db.py`, `broker/providers/loop.py`, `secrets-map.json`, or `tests/test_compose.py`.
 
 #### Worker 1A: `bikes_map`
-- **Owned files:** `broker/routes/internal/bikes_map.py`, `broker/providers/bikes_map.py`, `tests/routes/test_internal_bikes_map.py`, `tests/providers/test_bikes_map.py`
+- **Owned files:** `broker/routes/internal/bikes_map.py`, `broker/providers/bikes_map.py`, `tests/routes/test_internal_bikes_map.py`, `tests/providers/test_bikes_map_provider.py`
 - **Endpoint:** `GET /internal/providers/bikes-map/positions` → `{"positions": sorted(bike_share.members())}`
 - **Provider change:** Replace `with self.app.app_context(): bike_share.members()` with `self.client.get_json("/internal/providers/bikes-map/positions")["positions"]`. Remove `broker.db` and `broker.services.bike_share` imports from `bikes_map.py`. Keep `self.root` (`/srv/bikes-map`) untouched.
 - **Safety invariant:** If the internal API returns 5xx or times out, **abort the cycle and do NOT call `bikes_map.sweep()`** so a transient broker restart never deletes `.pmtiles` maps.
 
 #### Worker 1B: `developer`
-- **Owned files:** `broker/routes/internal/developer.py`, `broker/providers/developer.py`, `tests/routes/test_internal_developer.py`, `tests/providers/test_developer.py`
+- **Owned files:** `broker/routes/internal/developer.py`, `broker/providers/developer.py`, `tests/routes/test_internal_developer.py`, `tests/providers/test_developer_provider.py`
 - **Endpoint:** `GET /internal/providers/developer/targets` → `{"targets": [{"device_id": ..., "github_token": ... | null}]}` (reusing the query in `developer.py:75-87`, logging and skipping/nulling on `InvalidToken`).
 - **Provider change:** Replace `wanted_devices()` DB query with `InternalClient.get_json(...)`. Remove `broker.db` and `broker.models` imports.
 
 #### Worker 1C: `parcel`
-- **Owned files:** `broker/routes/internal/parcel.py`, `broker/providers/parcel.py`, `tests/routes/test_internal_parcel.py`, `tests/providers/test_parcel.py`
+- **Owned files:** `broker/routes/internal/parcel.py`, `broker/providers/parcel.py`, `tests/routes/test_internal_parcel.py`, `tests/providers/test_parcel_provider.py`
 - **Endpoint:** `GET /internal/providers/parcel/targets` → `{"targets": [{"device_id": ..., "api_key": ..., "timezone": ..., "kept_hours": ..., "days_ahead": ...}]}` (for paired devices with `parcels_enabled` and a valid decrypted `ParcelKey`, preserving `InvalidToken` handling).
 - **Provider change:** Replace `DeviceConfig` + `get_parcel_api_key` SQLite reads with the internal API response. Remove `broker.db`, `broker.models`, and `broker.services.parcel_key` imports.
 
@@ -134,7 +141,7 @@ Launch up to 4 worktrees off `main` (after PR 0B merges).
 ### Wave 2 — Migrate the 2 Stateful Write-Back Providers (**2 Concurrent Claude Workers**)
 
 #### Worker 2A: `nrk`
-- **Owned files:** `broker/routes/internal/nrk.py`, `broker/providers/nrk.py`, `broker/services/nrk_session.py` (add per-`user_id` refresh lock if needed), `tests/routes/test_internal_nrk.py`, `tests/providers/test_nrk.py`
+- **Owned files:** `broker/routes/internal/nrk.py`, `broker/providers/nrk.py`, `broker/services/nrk_session.py` (add per-`user_id` refresh lock if needed), `tests/routes/test_internal_nrk.py`, `tests/providers/test_nrk_provider.py`
 - **Endpoints (delegating to `broker/services/nrk_session.py`):**
   1. `GET /internal/providers/nrk/targets` → `{"targets": [{"device_id": ..., "owner_id": ..., "pinned": [...]}]}`
   2. `POST /internal/providers/nrk/owners/<owner_id>/token` (JSON `{"renew": false}`) → calls `nrk_session.access(owner_id, renew=renew)` inside broker:
@@ -144,7 +151,7 @@ Launch up to 4 worktrees off `main` (after PR 0B merges).
 - **Provider change:** Fetch targets & short-lived access token per `owner_id` via `InternalClient`; on `SessionRefusedError` (401), call `/token` once with `{"renew": true}` and retry. **NRK `Cookie` header never leaves `countdown-server`.** Remove `create_app`, `broker.db`, `broker.models`, and `broker.services.nrk_session` from `broker/providers/nrk.py`.
 
 #### Worker 2B: `music` (Spotify + Apple Music)
-- **Owned files:** `broker/routes/internal/music.py`, `broker/providers/music.py`, `broker/clients/spotify.py`, `broker/clients/apple_music.py`, `tests/routes/test_internal_music.py`, `tests/providers/test_music.py`
+- **Owned files:** `broker/routes/internal/music.py`, `broker/providers/music.py`, `broker/clients/spotify.py`, `broker/clients/apple_music.py`, `tests/routes/test_internal_music.py`, `tests/providers/test_music_provider.py`
 - **Endpoints:**
   1. `GET /internal/providers/music/targets` → `{"targets": [{"device_id": ..., "services": ["spotify", "apple_music"]}]}`
   2. `POST /internal/providers/music/devices/<device_id>/spotify-token` (`{"force_refresh": false}`) → broker refreshes `SpotifyToken` under a per-`owner_id` `threading.Lock` (preventing concurrent refresh races with touchscreen `GET /api/devices/spotify/token`) and returns `200 {"access_token": ...}` or `404`.
@@ -237,7 +244,7 @@ You may ONLY create or modify these files:
 - `broker/routes/internal/developer.py`
 - `broker/providers/developer.py`
 - `tests/routes/test_internal_developer.py`
-- `tests/providers/test_developer.py`
+- `tests/providers/test_developer_provider.py`
 
 DO NOT edit `docker-compose.yml`, `broker/__init__.py`, `broker/config.py`, `broker/db.py`, `broker/providers/loop.py`, `secrets-map.json`, or `tests/test_compose.py`. Another wave owns those files.
 
@@ -248,7 +255,7 @@ DO NOT edit `docker-compose.yml`, `broker/__init__.py`, `broker/config.py`, `bro
 4. Remove direct SQLite (`broker.db` / `broker.models`) imports from your provider module and fetch via `InternalClient`.
 5. Add unit tests covering: auth required (401/503), happy path, invalid/missing credentials, and provider resilience when the internal API returns 502 or times out.
 6. Run targeted checks only (do not run the full sharded suite):
-   - `uv run pytest tests/routes/test_internal_developer.py tests/providers/test_developer.py`
+   - `uv run python -m pytest tests/routes/test_internal_developer.py tests/providers/test_developer_provider.py`
    - `uv run ruff check` and `uv run ty check` on your modified files.
 ```
 
