@@ -50,9 +50,10 @@ def test_only_the_broker_mounts_the_database():
     """The broker is the database's only owner: the providers ask it over its internal API (broker/routes/internal).
 
     So SQLite can run in WAL mode, which a reader on a read-only mount can't read, and no provider holds a lock the
-    broker's writes wait for. The db-viewer reads it read-only (dev/QA only).
+    broker's writes wait for. Nor does the db-viewer: it reads the broker's copy (below).
     """
-    assert _mounts_of("broker_data") == {"countdown-server", "db-viewer"}
+    assert _mounts_of("broker_data") == {"countdown-server"}
+    assert "broker_data:/app/data" in COMPOSE["services"]["countdown-server"]["volumes"]
 
 
 def test_no_provider_has_the_brokers_secrets_or_settings():
@@ -110,10 +111,20 @@ def test_the_broker_stops_by_itself_before_docker_would_kill_it():
 
 
 def test_the_database_viewer_runs_only_in_its_profile_and_cannot_write():
-    """Off unless deploy-context.sh turns its profile on (DB_VIEWER), and read-only twice: the mount and the flag."""
+    """Off unless deploy-context.sh turns its profile on (DB_VIEWER), and read-only twice: the mount and the flag.
+
+    It reads the copy the broker makes for it (services/db_viewer.py), in a volume of its own, at the path the image's
+    command opens (/app/data/broker.db): a WAL database can't be read on a read-only mount, and the live one is the
+    broker's alone. It starts once the broker is healthy, which has made the first copy by then.
+    """
     viewer = COMPOSE["services"]["db-viewer"]
     assert viewer["profiles"] == ["db-viewer"]
-    assert viewer["volumes"] == ["broker_data:/app/data:ro"]
+    assert viewer["volumes"] == ["db_viewer_snapshot:/app/data:ro"]
+    assert "db_viewer_snapshot:/app/db-viewer" in COMPOSE["services"]["countdown-server"]["volumes"]
+    assert _mounts_of("db_viewer_snapshot") == {"countdown-server", "db-viewer"}
+    assert COMPOSE["volumes"]["db_viewer_snapshot"]["name"] == "db_viewer_snapshot"
+    assert viewer["depends_on"] == {"countdown-server": {"condition": "service_healthy"}}
+    assert "/app/data/broker.db" in (ROOT / "sqlite-web" / "Dockerfile").read_text()
     assert viewer["labels"]["caddy.import"] == "countdown_auth"
     assert viewer["labels"]["tinyauth.apps.db.oauth.groups"] == "admins"
     assert "--read-only" in (ROOT / "sqlite-web" / "Dockerfile").read_text()

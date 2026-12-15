@@ -115,5 +115,13 @@ def load(app: Flask) -> None:
     environment = os.environ.get("ENVIRONMENT", "prod").strip().lower()
     app.config["ENVIRONMENT_LABEL"] = "" if environment in ("", "prod") else environment.upper()
 
+    # Where the broker keeps a copy of its database for the dev db-viewer (services/db_viewer.py): the viewer can't read
+    # the database itself, which is in WAL mode. Only where DB_VIEWER (settings.env) turns the viewer on; empty
+    # elsewhere, as in production, where no copy is made. docker-compose.yml mounts the copy's volume at /app/db-viewer.
+    db_viewer = os.environ.get("DB_VIEWER") == "true"
+    app.config["DB_VIEWER_SNAPSHOT"] = (
+        os.environ.get("DB_VIEWER_SNAPSHOT", "/app/db-viewer/broker.db") if db_viewer else ""
+    )
+
     # For debugging sign-in redirects only (request_log.py).
     app.config["LOG_REQUEST_HEADERS"] = os.environ.get("LOG_REQUEST_HEADERS", "").lower() in ("1", "true")

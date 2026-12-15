@@ -100,7 +100,12 @@ def compose_services(image: str) -> dict[str, dict]:
 
 # The compose file's named volumes this can start a service with, each as a directory in the deploy directory (a bind
 # on the host, like the real one).
-VOLUME_DIRECTORIES = {"broker_data": "./data", "countdown_wizard": "./wizard", "countdown_bikes_map": "./bikes-map"}
+VOLUME_DIRECTORIES = {
+    "broker_data": "./data",
+    "db_viewer_snapshot": "./db-viewer",
+    "countdown_wizard": "./wizard",
+    "countdown_bikes_map": "./bikes-map",
+}
 
 
 def run_options(name: str, service: dict, deploy_dir: Path) -> list[str]:
