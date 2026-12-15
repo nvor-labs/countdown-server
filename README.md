@@ -621,7 +621,8 @@ Nothing is installed on the host but Docker.
   the same name, so a repository-level copy is only a fallback, and best deleted once every target has its own):
   `DEPLOY_HOST`, `DEPLOY_USER` (in the `docker` group, owning `/opt/countdown-server/`), `ORACLE_SSH_TOKEN` (a
   private key for that user) and `DEPLOY_SSH_KNOWN_HOSTS` (`ssh-keyscan <host>`), plus the DNS ones in
-  [infra/cloudflare/README.md](infra/cloudflare/README.md#setup) and `CODECOV_TOKEN`.
+  [infra/cloudflare/README.md](infra/cloudflare/README.md#setup). Codecov needs no token: the tests upload coverage
+  with the job's GitHub OIDC token.
   - **`dev` is the home server,** `nikolai-server` (`DEPLOY_HOST=nikolai-server.tail7c722e.ts.net`, `DEPLOY_USER=ansible`),
     reachable only over Tailscale. Its deploy jobs first join the tailnet as `tag:ci` (the `tailscale/github-action` step,
     skipped where the variable `TAILSCALE_CLIENT_ID` is empty, as in `prod`), so `dev` also needs the variables
