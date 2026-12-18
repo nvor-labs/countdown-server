@@ -299,6 +299,15 @@ jobs:
           base="${base//\$\{UV_PYTHON\}/$UV_PYTHON}"
           echo "upgrades=$(docker run --rm "$base" sh -c 'apt-get update -qq && apt list --upgradable 2>/dev/null' | sha256sum | cut -c1-16)" | tee -a "$GITHUB_OUTPUT"
 
+      # The same for the Alpine images (APK_UPGRADES), whose base is the Dockerfile's last FROM.
+      - name: Pending Alpine upgrades
+        id: apk
+        if: matrix.image == 'caddy' || matrix.image == 'victoria-metrics'
+        run: |
+          base="$(awk '$1 == "FROM" && NF == 2 { b = $2 } END { print b }' "$CONTEXT/Dockerfile")"
+          pending="$(docker run --rm --entrypoint sh "$base" -c 'apk update -q && apk list --upgradable')"
+          echo "upgrades=$(sha256sum <<< "$pending" | cut -c1-16)" | tee -a "$GITHUB_OUTPUT"
+
       # Into the runner's Docker, for the steps below. Each image's layers are kept in the Actions cache (its own
       # scope, every stage's: mode=max), so an image whose inputs haven't changed builds in seconds: without it every
       # run compiled Caddy with xcaddy again (~60s of Go), though its versions are pinned and change only on a bump.
@@ -321,6 +330,7 @@ jobs:
             MTA_VERSION=${{ steps.geodata.outputs.mta }}
             LAMETRO_VERSION=${{ steps.geodata.outputs.lametro }}
             APT_UPGRADES=${{ steps.apt.outputs.upgrades }}
+            APK_UPGRADES=${{ steps.apk.outputs.upgrades }}
             UV_PYTHON=${{ env.UV_PYTHON }}
             UV_VERSION=${{ steps.uv.outputs.uv-version }}
 
