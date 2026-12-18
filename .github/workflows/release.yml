@@ -130,6 +130,17 @@ jobs:
           base="${base//\$\{UV_PYTHON\}/$UV_PYTHON}"
           echo "upgrades=$(docker run --rm "$base" sh -c 'apt-get update -qq && apt list --upgradable 2>/dev/null' | sha256sum | cut -c1-16)" | tee -a "$GITHUB_OUTPUT"
 
+      # The same for the Alpine images (APK_UPGRADES), whose base is the Dockerfile's last FROM.
+      - name: Pending Alpine upgrades
+        id: apk
+        if: matrix.context == 'caddy' || matrix.context == 'victoria-metrics'
+        env:
+          DOCKERFILE: ${{ matrix.context }}/Dockerfile
+        run: |
+          base="$(awk '$1 == "FROM" && NF == 2 { b = $2 } END { print b }' "$DOCKERFILE")"
+          pending="$(docker run --rm --entrypoint sh "$base" -c 'apk update -q && apk list --upgradable')"
+          echo "upgrades=$(sha256sum <<< "$pending" | cut -c1-16)" | tee -a "$GITHUB_OUTPUT"
+
       # BuildKit's own attestations are pushed beside the image as extra (unknown/unknown platform) manifests in the
       # index of this digest; the join below keeps them, so a pull on either host still picks its own platform's image.
       - name: Build and push by digest
@@ -156,6 +167,7 @@ jobs:
             MTA_VERSION=${{ steps.geodata.outputs.mta }}
             LAMETRO_VERSION=${{ steps.geodata.outputs.lametro }}
             APT_UPGRADES=${{ steps.apt.outputs.upgrades }}
+            APK_UPGRADES=${{ steps.apk.outputs.upgrades }}
             UV_PYTHON=${{ env.UV_PYTHON }}
             UV_VERSION=${{ steps.uv.outputs.uv-version }}
 
