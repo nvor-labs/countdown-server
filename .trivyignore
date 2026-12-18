@@ -30,3 +30,15 @@ CVE-2026-136270 exp:2026-12-23
 # `apk upgrade` then picks it up.
 CVE-2026-124747 exp:2027-01-02
 CVE-2026-38754 exp:2027-01-02
+
+# victoria-metrics: Go's standard library 1.27.4 and golang.org/x/net v0.62.0 in upstream's binary (denial of service
+# through hostnames, trailers, form headers and JSON errors, and HTTPS requests readable by an HTTPS proxy), fixed in Go
+# 1.27.5 and x/net v0.64.0 but not in victoriametrics/victoria-metrics:v1.158.0, the newest release. Through Caddy,
+# only the ingest token or an admin's sign-in reaches it, and it uses no proxy. Goes away with the next release built
+# with the newer Go. The first two would also hide the same finding in caddy and pmtiles, which are built with the fixes.
+CVE-2026-97044 exp:2027-01-02
+CVE-2026-97047 exp:2027-01-02
+CVE-2026-97048 exp:2027-01-02
+CVE-2026-97049 exp:2027-01-02
+CVE-2026-97050 exp:2027-01-02
+CVE-2026-97053 exp:2027-01-02
