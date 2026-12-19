@@ -27,16 +27,22 @@ UK_LATITUDES = (49.9, 58.7)
 UK_LONGITUDES = (-11.05, 1.78)
 
 
-def _params() -> dict[str, str]:
+def _headers() -> dict[str, str]:
     app_key = current_app.config["TFL_APP_KEY"]
     return {"app_key": app_key} if app_key else {}
+
+
+def _failure(error: Exception) -> str:
+    """Describe a failed call by the error's type and HTTP status: its text can quote the URL."""
+    status = getattr(getattr(error, "response", None), "status_code", None)
+    return f"{type(error).__name__} (HTTP {status})" if status else type(error).__name__
 
 
 def _get_stop_point(stop_id: str, http: requests.Session) -> dict[str, Any] | None:
     if not _STOP_ID.fullmatch(stop_id):
         current_app.logger.warning("Ignoring invalid TfL stop ID %r", stop_id)
         return None
-    response = http.get(f"{API_BASE}/StopPoint/{quote(stop_id, safe='')}", params=_params(), timeout=5)
+    response = http.get(f"{API_BASE}/StopPoint/{quote(stop_id, safe='')}", headers=_headers(), timeout=5)
     return response.json() if response.status_code == HTTPStatus.OK else None
 
 
@@ -89,15 +95,15 @@ def resolve_stop(stop_id: str, http: requests.Session) -> dict[str, Any] | None:
             "lines": lines[:8],
             "line_count": len(lines),
         }
-    except Exception:
-        current_app.logger.exception("Error resolving stop %s", stop_id)
+    except Exception as error:  # noqa: BLE001 -- whatever failed, the stop is left unnamed
+        current_app.logger.warning("Couldn't resolve a TfL stop: %s", _failure(error))
         return None
 
 
 def resolve_stops(stop_ids: list[str]) -> list[dict[str, Any]]:
     """resolve_stop for each ID, in order, with a placeholder for any TfL couldn't resolve."""
-    http = requests.Session()
-    return [resolve_stop(stop_id, http) or _unresolved(stop_id) for stop_id in stop_ids]
+    with requests.Session() as http:
+        return [resolve_stop(stop_id, http) or _unresolved(stop_id) for stop_id in stop_ids]
 
 
 def _search_result(node: dict[str, Any]) -> dict[str, Any] | None:
@@ -136,20 +142,20 @@ def search_stops(query: str) -> list[dict[str, Any]]:
     there are none, whatever matches the query as typed. Raises if TfL's search itself fails; a match whose details
     can't be fetched is skipped.
     """
-    http = requests.Session()
-    lettered = _LETTERED_QUERY.fullmatch(query.strip())
-    if lettered:
-        letter = _plain_letter(lettered["letter"])
-        named = _search(lettered["name"], http)
-        with_letter = [result for result in named if result["letter"] and _plain_letter(result["letter"]) == letter]
-        if with_letter:
-            return with_letter
-    return _search(query, http)
+    with requests.Session() as http:
+        lettered = _LETTERED_QUERY.fullmatch(query.strip())
+        if lettered:
+            letter = _plain_letter(lettered["letter"])
+            named = _search(lettered["name"], http)
+            with_letter = [result for result in named if result["letter"] and _plain_letter(result["letter"]) == letter]
+            if with_letter:
+                return with_letter
+        return _search(query, http)
 
 
 def _search(query: str, http: requests.Session) -> list[dict[str, Any]]:
-    params = {"query": query, "modes": "tube,bus", "maxResults": "15", **_params()}
-    response = http.get(f"{API_BASE}/StopPoint/Search", params=params, timeout=6)
+    params = {"query": query, "modes": "tube,bus", "maxResults": "15"}
+    response = http.get(f"{API_BASE}/StopPoint/Search", params=params, headers=_headers(), timeout=6)
     response.raise_for_status()
 
     results = []
@@ -168,8 +174,8 @@ def _search(query: str, http: requests.Session) -> list[dict[str, Any]]:
                 if result is not None:
                     seen.add(node_id)
                     results.append(result)
-        except Exception:
-            current_app.logger.exception("Error parsing search result %s", match_id)
+        except Exception as error:  # noqa: BLE001 -- one bad match is skipped, not the search
+            current_app.logger.warning("Skipping a TfL search result: %s", _failure(error))
     return results
 
 
@@ -188,9 +194,8 @@ def stops_near(latitude: float, longitude: float) -> list[dict[str, Any]]:
         "radius": str(NEAR_RADIUS),
         "modes": "tube,bus",
         "returnLines": "true",
-        **_params(),
     }
-    response = requests.get(f"{API_BASE}/StopPoint", params=params, timeout=6)
+    response = requests.get(f"{API_BASE}/StopPoint", params=params, headers=_headers(), timeout=6)
     response.raise_for_status()
     stop_points = response.json().get("stopPoints") or []
     if not isinstance(stop_points, list):

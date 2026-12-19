@@ -74,9 +74,17 @@ def bbox(member: str) -> tuple[float, float, float, float]:
     """Return the area to cut round a position (bike_share.member()): west, south, east, north, in degrees.
 
     HALF_SIDE_M each way: a degree of latitude is METRES_PER_DEGREE everywhere, one of longitude that times the
-    cosine of the latitude. Clamped to Web Mercator's latitudes and to the antimeridian.
+    cosine of the latitude. Clamped to Web Mercator's latitudes and to the antimeridian. CutError if it isn't a
+    position.
     """
-    latitude, longitude = (float(part) for part in member.split(","))
+    try:
+        latitude, longitude = (float(part) for part in member.split(","))
+    except ValueError:
+        msg = "not a position"
+        raise CutError(msg) from None
+    if not (math.isfinite(latitude) and math.isfinite(longitude)):
+        msg = "not a position"
+        raise CutError(msg)
     latitude = max(-MAX_LATITUDE, min(MAX_LATITUDE, latitude))
     half_lat = HALF_SIDE_M / METRES_PER_DEGREE
     half_lon = half_lat / math.cos(math.radians(latitude))
@@ -171,11 +179,12 @@ def maps(root: Path) -> dict[str, float]:
     """Return the maps kept under `root`, by file name, with when each was cut (its mtime, epoch seconds)."""
     if not root.is_dir():
         return {}
-    kept = {}
-    for entry in os.scandir(root):
-        if entry.name.endswith(SUFFIX) and not entry.name.startswith(".") and entry.is_file():
-            kept[entry.name] = entry.stat().st_mtime
-    return kept
+    with os.scandir(root) as entries:
+        return {
+            entry.name: entry.stat().st_mtime
+            for entry in entries
+            if entry.name.endswith(SUFFIX) and not entry.name.startswith(".") and entry.is_file()
+        }
 
 
 def sweep(root: Path, wanted: set[str], now: float) -> int:
@@ -186,13 +195,14 @@ def sweep(root: Path, wanted: set[str], now: float) -> int:
     if not root.is_dir():
         return 0
     removed = 0
-    for entry in os.scandir(root):
-        if not entry.is_file():
-            continue
-        if entry.name.startswith("."):
-            if now - entry.stat().st_mtime > CUT_TIMEOUT_S:
+    with os.scandir(root) as entries:
+        for entry in entries:
+            if not entry.is_file():
+                continue
+            if entry.name.startswith("."):
+                if now - entry.stat().st_mtime > CUT_TIMEOUT_S:
+                    Path(entry.path).unlink(missing_ok=True)
+            elif entry.name.endswith(SUFFIX) and entry.name not in wanted:
                 Path(entry.path).unlink(missing_ok=True)
-        elif entry.name.endswith(SUFFIX) and entry.name not in wanted:
-            Path(entry.path).unlink(missing_ok=True)
-            removed += 1
+                removed += 1
     return removed

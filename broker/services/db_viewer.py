@@ -20,6 +20,10 @@ logger = logging.getLogger(__name__)
 
 # How often the copy is made again.
 SNAPSHOT_S = 60.0
+# How long stop_snapshots() waits for a copy under way to finish.
+STOP_WAIT_S = 3.0
+
+_running: tuple[threading.Thread, threading.Event] | None = None
 
 
 def snapshot(target: Path) -> None:
@@ -56,8 +60,9 @@ def start_snapshots(app: Flask, stop: threading.Event | None = None) -> threadin
 
     Nothing (None) where the viewer is off (DB_VIEWER_SNAPSHOT empty, as in production). The first copy is made before
     gunicorn.conf.py lets the worker serve: the viewer starts once the broker is healthy, and sqlite-web won't start
-    without the file. `stop` ends the thread (the tests'); unset, it runs until the process ends.
+    without the file. `stop` ends the thread (the tests'); unset, stop_snapshots() does.
     """
+    global _running  # noqa: PLW0603
     if not app.config["DB_VIEWER_SNAPSHOT"]:
         return None
     target = Path(app.config["DB_VIEWER_SNAPSHOT"])
@@ -65,8 +70,19 @@ def start_snapshots(app: Flask, stop: threading.Event | None = None) -> threadin
         snapshot(target)
     except Exception:
         logger.exception("Couldn't copy the database for the db-viewer; trying again in %ss", SNAPSHOT_S)
-    thread = threading.Thread(
-        target=snapshot_forever, args=(target, stop or threading.Event()), name="db-viewer-snapshot", daemon=True
-    )
+    stop = stop or threading.Event()
+    thread = threading.Thread(target=snapshot_forever, args=(target, stop), name="db-viewer-snapshot", daemon=True)
     thread.start()
+    _running = (thread, stop)
     return thread
+
+
+def stop_snapshots() -> None:
+    """End the thread start_snapshots() started, letting a copy under way finish (for up to STOP_WAIT_S)."""
+    global _running  # noqa: PLW0603
+    if _running is None:
+        return
+    thread, stop = _running
+    _running = None
+    stop.set()
+    thread.join(timeout=STOP_WAIT_S)

@@ -1,7 +1,6 @@
-"""NRK faked for the provider's and the routes' tests: answers in psapi's shapes that make podcasts.json's example.
+"""NRK faked for the routes' tests: answers in psapi's shapes that make podcasts.json's example.
 
-The catalogue's are psapi.nrk.no's own shapes (checked against it); the userdata ones (favourites, progress) are the
-shapes the broker reads, which NRK doesn't publish (the favourites' checked against an account, 2026-11-29).
+The manifest is psapi.nrk.no's own shape; the progress is the shape the broker reads, which NRK doesn't publish.
 FakeNrk.install() puts it in place of broker.clients.nrk's calls.
 """
 
@@ -14,89 +13,10 @@ from broker.db import db
 from broker.models import NrkSession
 
 PODCASTS = fixtures.load("podcasts.json")
-SHOWS = {show["id"]: show for show in PODCASTS["value"]["shows"]}
 NRK_USER = "nrk-sub-1"
 TOKEN = "nrk-access-token"
 COOKIE = "nrk.login=1; nrk-auth-v2=session-1"
 
-
-def _sizes(url: str | None) -> list[dict[str, Any]]:
-    """Return a picture's sizes as NRK lists them, the 600 one being `url`."""
-    if url is None:
-        return []
-    return [{"url": url.replace("-600", "-300"), "width": 300}, {"url": url, "width": 600}]
-
-
-def catalogue(podcast_id: str) -> dict[str, Any]:
-    """Return radio/catalog/podcast/<id> for one of the example's shows."""
-    show = SHOWS[podcast_id]
-    return {"series": {"id": podcast_id, "titles": {"title": show["title"]}, "squareImage": _sizes(show["image_url"])}}
-
-
-def episodes(podcast_id: str) -> dict[str, Any]:
-    """Return radio/catalog/podcast/<id>/episodes for one of the example's shows, its dates in Oslo's time."""
-    show = SHOWS[podcast_id]
-    return {
-        "_links": {
-            "progresses": [
-                {"href": f"/radio/userdata/{{userId}}/progress/podcast/{podcast_id}?contentIds=x", "templated": True}
-            ]
-        },
-        "_embedded": {
-            "episodes": [
-                {
-                    "episodeId": episode["id"],
-                    "titles": {"title": episode["title"], "subtitle": "..."},
-                    "date": episode["published_at"].replace("T17:00:00+00:00", "T18:00:00+01:00"),
-                    "durationInSeconds": episode["duration_s"],
-                    "duration": "PT1M",
-                    # An episode without its own picture has the show's.
-                    "squareImage": _sizes(episode["image_url"] or show["image_url"]),
-                }
-                for episode in show["episodes"]
-            ]
-        },
-    }
-
-
-def progresses(podcast_id: str) -> dict[str, Any]:
-    """Return the owner's progress on a show's episodes, as the example has it."""
-    items = []
-    for episode in SHOWS[podcast_id]["episodes"]:
-        progress = episode["progress"]
-        if progress is None:
-            continue
-        item: dict[str, Any] = {"id": f"{podcast_id}|{episode['id']}"}
-        if progress["finished"]:
-            item["progress"] = "finished"
-        else:
-            minutes, seconds = divmod(progress["position_s"], 60)
-            item |= {"progress": "inProgress", "inProgress": {"time": f"PT{minutes}M{seconds}S", "percentage": 29}}
-        items.append(item)
-    return {"progresses": items}
-
-
-FAVOURITES = {
-    "favourites": [
-        # As NRK answers (2026-11-29), trimmed: `id` is NRK's for the favourite, not the show's.
-        {
-            "_links": {
-                "self": {"href": f"/radio/userdata/{NRK_USER}/favourites/podcast/dagsnytt_atten"},
-                "podcasts": {"href": "/radio/catalog/podcast/dagsnytt_atten"},
-            },
-            "id": "a7d81f683cac07298dac2d189409e15f",
-            "favouriteId": "602eb70e-161b-462e-8662-084198aabd09",
-            "favouriteContentId": "dagsnytt_atten",
-            "favouriteContentType": "podcast",
-            "favouriteSource": "manual",
-        },
-        # A radio series, not a podcast: left out.
-        {
-            "favouriteContentType": "series",
-            "_links": {"self": {"href": f"/radio/userdata/{NRK_USER}/favourites/series/lordagsrevyen"}},
-        },
-    ]
-}
 
 MANIFEST = {
     "id": PODCASTS["episode_id"],
@@ -125,28 +45,6 @@ class FakeNrk:
         self.calls.append((name, *args))
         if name in self.fail:
             raise self.fail[name]
-
-    def favourites(self, token: str, user_id: str) -> Any:
-        self._call("favourites", token, user_id)
-        return FAVOURITES
-
-    def podcast(self, podcast_id: str) -> dict[str, Any]:
-        self._call("podcast", podcast_id)
-        if podcast_id not in SHOWS:
-            msg = "no such show"
-            raise nrk.NotFoundError(msg)
-        return catalogue(podcast_id)
-
-    def episodes(self, podcast_id: str, page_size: int) -> dict[str, Any]:
-        self._call("episodes", podcast_id, str(page_size))
-        if podcast_id not in SHOWS:
-            msg = "no such show"
-            raise nrk.NotFoundError(msg)
-        return episodes(podcast_id)
-
-    def progresses(self, token: str, user_id: str, href: str) -> Any:
-        self._call("progresses", token, user_id, href)
-        return progresses(href.split("/progress/podcast/")[1].split("?", 1)[0])
 
     def manifest(self, episode_id: str) -> dict[str, Any]:
         self._call("manifest", episode_id)
@@ -182,10 +80,6 @@ class FakeNrk:
     def install(self, monkeypatch) -> FakeNrk:
         """Put this in place of broker.clients.nrk's NRK calls (renewal stays unfaked)."""
         for name in (
-            "favourites",
-            "podcast",
-            "episodes",
-            "progresses",
             "manifest",
             "episode_progress",
             "put_progress",

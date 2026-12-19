@@ -223,7 +223,6 @@ def test_a_failed_cut_waits_before_another_try_however_many_saves_nudge(provider
     cut.fail = bikes_map.CutError("the CLI exited with 1")
 
     provider.run_cycle()
-    provider.nudged = True
     provider.run_cycle()
     assert len(cut.cuts) == 1
     assert "the CLI exited with 1" in caplog.text
@@ -479,6 +478,16 @@ def test_a_maps_name_is_the_positions_hash_never_the_position():
     assert "40.75" not in name
     assert name == bikes_map.file_name(bike_share.member(40.758031, -73.985469))
     assert name != bikes_map.file_name(LONDON_MEMBER)
+
+
+@pytest.mark.parametrize("member", ["40.7580,east", "40.7580", "40.7580,-73.9855,1", "nan,-73.9855", ""])
+def test_what_isnt_a_position_is_a_cut_error_that_never_says_where(member):
+    with pytest.raises(bikes_map.CutError) as raised:
+        bikes_map.bbox(member)
+
+    assert "40.7" not in str(raised.value)
+    assert raised.value.__cause__ is None
+    assert raised.value.__context__ is None or raised.value.__suppress_context__
 
 
 def test_the_area_reaches_about_1500_m_each_way():

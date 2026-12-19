@@ -1,12 +1,11 @@
 """NRK's client (broker/clients/nrk.py) against `responses`: renewing radio.nrk.no's session, and the psapi calls.
 
 What NRK answers here is made up in the shapes radio.nrk.no's pages read (the session) and psapi.nrk.no answers (the
-catalogue).
+manifests).
 """
 
 import json
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlsplit
 
 import pytest
 import responses
@@ -141,32 +140,18 @@ def test_a_position_is_put_as_radio_nrk_no_puts_it():
 
 @responses.activate
 def test_a_refused_token_is_a_refused_session():
-    responses.get("https://psapi.nrk.no/radio/userdata/nrk-sub-1/favourites", status=401)
+    responses.get("https://psapi.nrk.no/radio/userdata/nrk-sub-1/progress/podcastepisode/show%7Cep", status=401)
 
     with pytest.raises(nrk.SessionRefusedError):
-        nrk.favourites("access-1", "nrk-sub-1")
+        nrk.episode_progress("access-1", "nrk-sub-1", "show", "ep")
 
 
 @responses.activate
-def test_the_progresses_link_is_read_for_the_person():
-    href = "/radio/userdata/{userId}/progress/podcast/dagsnytt_atten?contentIds=abc"
-    responses.get("https://psapi.nrk.no/radio/userdata/nrk-sub-1/progress/podcast/dagsnytt_atten", json=[])
-
-    assert nrk.progresses("access-1", "nrk-sub-1", href) == []
-    assert urlsplit(responses.calls[0].request.url).query == "contentIds=abc"
-
-
-def test_a_progresses_link_elsewhere_is_refused():
-    with pytest.raises(nrk.NrkError):
-        nrk.progresses("access-1", "nrk-sub-1", "https://elsewhere.example/steal")
-
-
-@responses.activate
-def test_a_missing_show_is_not_found():
-    responses.get("https://psapi.nrk.no/radio/catalog/podcast/nope", status=404)
+def test_a_missing_episode_is_not_found():
+    responses.get("https://psapi.nrk.no/playback/manifest/podcast/nope", status=404)
 
     with pytest.raises(nrk.NotFoundError):
-        nrk.podcast("nope")
+        nrk.manifest("nope")
 
 
 RADIO = {"nrk.login": "1", "nrk-auth-v2": "s-1"}

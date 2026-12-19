@@ -7,6 +7,7 @@ import pytest
 from broker.db import db
 from broker.models import Device, DeviceConfig, ParcelKey
 from tests.conftest import account_of
+from tests.query_count import count_queries
 
 TOKEN = "internal-token"
 PATH = "/internal/providers/parcel/targets"
@@ -90,6 +91,18 @@ def test_a_key_that_wont_decrypt_is_left_out_and_not_logged(internal, app, caplo
     assert "broken" in caplog.text
     assert KEY not in caplog.text
     assert "not-a-fernet-token" not in caplog.text
+
+
+def test_the_targets_take_the_same_few_queries_however_many_screens(internal, app):
+    def queries_for(*device_ids):
+        with app.app_context():
+            for device_id in device_ids:
+                add_screen(device_id)
+            with count_queries(db.engine) as statements:
+                assert get(internal).status_code == 200
+        return len(statements)
+
+    assert queries_for("a") == queries_for("b", "c", "d", "e")
 
 
 def test_nothing_to_poll_is_an_empty_list(internal):

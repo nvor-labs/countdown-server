@@ -1,13 +1,13 @@
 """Stand in for a screen (the ESP32) during development.
 
-It registers as a screen would, so you can try /pair and the settings pages without the hardware, against a local
-broker or the deployed one. A screen never asks for a pairing code itself; the script says how to issue one.
+It registers as an e-paper screen would, so you can try /pair and the settings pages without the hardware, against a
+local broker or the deployed one. A screen never asks for a pairing code itself; the script says how to issue one.
 
 With --token it plays a screen that has just finished Wi-Fi setup: it prints the /pair URL its owner's browser would
 be sent to, and registers only once you've opened it, so you can watch the page wait.
 
-/pair needs a signed-in user. Deployed, that's your authentik login; locally there is no login proxy, so send the
-header yourself (e.g. with a ModHeader extension: X-Authentik-Uid: me).
+/pair needs a signed-in user. Deployed, that's your Pocket ID login; locally there is no login proxy, so send the
+header yourself (e.g. with a ModHeader extension: Remote-Sub: me).
 
 Each run is a new screen with a random secret, unless you pass --secret (any random string of 16+ characters, e.g.
 from `openssl rand -hex 16`); pass the same one to be that screen again.
@@ -37,7 +37,9 @@ if args.token:
     input("then press Enter to bring the screen online... ")
 
 register = requests.post(
-    f"{base_url}/api/devices/register", json={"secret": device_secret, "width": 480, "height": 800}, timeout=10
+    f"{base_url}/api/devices/register",
+    json={"secret": device_secret, "width": 480, "height": 800, "format": "mono-1bpp-packed"},
+    timeout=10,
 )
 if register.status_code in (429, 503):
     sys.exit(f"register: {register.status_code}, try again in {register.headers.get('Retry-After')}s")

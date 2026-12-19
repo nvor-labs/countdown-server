@@ -77,6 +77,20 @@ def test_the_answer_is_kept_for_ten_minutes(configured, clock):
         assert get.call_count == 2
 
 
+def test_only_the_most_recently_asked_users_are_remembered(configured, monkeypatch):
+    monkeypatch.setattr(pocket_id, "MAX_KNOWN_GROUPS", 2)
+    first, second, third = (f"{n}e9a3c1d-2b4f-4c6e-8a1b-3d5f7a9c1e2b" for n in range(3))
+    with patch("broker.clients.pocket_id.requests.get", return_value=_user("podcasts")) as get:
+        for user_id in (first, second, first, third):
+            pocket_id.groups_of(user_id)
+        assert get.call_count == 3
+
+        pocket_id.groups_of(first)
+        assert get.call_count == 3
+        pocket_id.groups_of(second)
+        assert get.call_count == 4
+
+
 def test_each_user_is_asked_for_on_their_own(configured):
     with patch("broker.clients.pocket_id.requests.get", side_effect=[_user("podcasts"), _user()]) as get:
         assert pocket_id.groups_of(USER_ID) == {"podcasts"}

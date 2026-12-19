@@ -43,6 +43,6 @@ def search_stops() -> ResponseReturnValue:
 
     try:
         return jsonify(stops.search(query))
-    except Exception:
-        current_app.logger.exception("Stop search error")
+    except Exception as error:  # noqa: BLE001 -- any failure is answered the same
+        current_app.logger.warning("Stop search failed: %s", type(error).__name__)
         return jsonify([]), 502

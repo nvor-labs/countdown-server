@@ -150,6 +150,17 @@ def test_search_stops_searches_as_typed_when_no_stop_has_that_letter(paired_clie
     )
 
 
+def test_a_failed_search_logs_the_error_type_only(paired_client, caplog):
+    client, _, _ = paired_client
+    with patch("broker.routes.stop_search.stops.search", side_effect=RuntimeError("https://x?app_key=secret")):
+        response = client.get("/api/stops/search?q=kings")
+
+    assert response.status_code == 502
+    assert "RuntimeError" in caplog.text
+    assert "secret" not in caplog.text
+    assert "Traceback" not in caplog.text
+
+
 def test_search_stops_returns_502_when_tfl_search_fails(paired_client):
     client, _, _ = paired_client
     with patch("broker.clients.tfl.requests.Session.get", return_value=_mock_get({}, status_code=503)) as get:

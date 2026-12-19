@@ -57,9 +57,24 @@ def test_resolve_stops_names_stations_and_platforms(app):
     }
 
 
-def test_resolve_stops_gives_up_quietly_when_entur_is_down(app):
+def test_resolve_stops_gives_up_quietly_when_entur_is_down(app, caplog):
     with app.app_context(), patch("broker.clients.entur.requests.Session.post", side_effect=ConnectionError("down")):
         assert entur.resolve_stops(["NSR:StopPlace:6505"]) == {}
+
+    assert "ConnectionError" in caplog.text
+    assert "NSR:StopPlace:6505" not in caplog.text
+    assert "Traceback" not in caplog.text
+
+
+def test_resolve_stops_and_search_stops_close_their_sessions(app):
+    with app.app_context(), patch("broker.clients.entur.requests.Session") as session:
+        http = session.return_value.__enter__.return_value
+        http.get.return_value = _response({"features": []})
+        http.post.return_value = _response({"data": {}})
+        assert entur.search_stops("Majorstuen") == []
+        assert entur.resolve_stops(["NSR:StopPlace:6505"]) == {}
+
+    assert session.return_value.__exit__.call_count == 2
 
 
 def test_a_bus_stop_pole_is_a_stop_not_a_platform(app):

@@ -177,6 +177,18 @@ def test_no_body_is_no_force_refresh(internal, device):
     renew.assert_not_called()
 
 
+def test_a_body_that_isnt_json_is_a_400(internal, device):
+    device_id = device()
+
+    with patch("broker.clients.spotify.requests.post") as renew:
+        response = internal.post(
+            f"{PREFIX}/devices/{device_id}/spotify-token", data="{not json", content_type="application/json"
+        )
+
+    assert response.status_code == 400
+    renew.assert_not_called()
+
+
 @pytest.mark.parametrize("body", [{"force_refresh": "yes"}, {"force_refresh": 1}, ["force_refresh"]])
 def test_a_force_refresh_that_isnt_a_bool_is_a_400(internal, device, body):
     device_id = device()

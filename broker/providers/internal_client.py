@@ -6,7 +6,7 @@ end its cycle. Neither its message nor the logs here ever have the URL (a path c
 token or what the broker answered: only the method and the status.
 
 A GET is tried again a few times on a 502, 503 or 504 (the broker restarting behind a deploy) or when the broker can't
-be reached. A POST or DELETE is tried once: it may have happened, and a second could renew a token twice.
+be reached.
 """
 
 import logging
@@ -47,7 +47,7 @@ class InternalApiError(Exception):
 
 
 class InternalClient:
-    """Calls the broker's internal API: get_json, post_json and delete, each with a path under it."""
+    """Calls the broker's internal API: get_json, with a path under it."""
 
     def __init__(
         self,
@@ -67,11 +67,6 @@ class InternalClient:
         """Make the client from BROKER_INTERNAL_URL and INTERNAL_API_TOKEN, neither of which has to be set."""
         return cls(os.environ.get("BROKER_INTERNAL_URL") or DEFAULT_URL, os.environ.get("INTERNAL_API_TOKEN", ""))
 
-    @property
-    def has_token(self) -> bool:
-        """Return whether there's a token to call with."""
-        return bool(self._token)
-
     def get_json(self, path: str) -> dict[str, Any]:
         """GET `path` and return its JSON object, trying again on a gateway error or no connection."""
         for attempt in range(1, GET_ATTEMPTS + 1):
@@ -90,25 +85,7 @@ class InternalClient:
             self._sleep(RETRY_BACKOFF_S * 2 ** (attempt - 1))
         raise AssertionError  # unreachable: the last attempt returns or raises
 
-    def post_json(self, path: str, body: Any) -> dict[str, Any]:  # noqa: ANN401 -- any JSON value
-        """POST `body` as JSON to `path`, once, and return its JSON object."""
-        try:
-            response = self._send("POST", path, json=body)
-        except requests.ConnectionError as e:
-            error = _unreachable("POST", e)
-            raise error from None
-        return _json_object("POST", response)
-
-    def delete(self, path: str) -> None:
-        """DELETE `path`, once."""
-        try:
-            response = self._send("DELETE", path)
-        except requests.ConnectionError as e:
-            error = _unreachable("DELETE", e)
-            raise error from None
-        _check("DELETE", response)
-
-    def _send(self, method: str, path: str, json: Any = None) -> requests.Response:  # noqa: ANN401 -- any JSON value
+    def _send(self, method: str, path: str) -> requests.Response:
         """Send the request; raise InternalApiError for anything but a connection error, which the caller handles."""
         if not path.startswith("/"):
             msg = "the path must be absolute: /internal/..."
@@ -120,7 +97,6 @@ class InternalClient:
             return self._session.request(
                 method,
                 self.base_url + path,
-                json=json,
                 headers={"Authorization": f"Bearer {self._token}"},
                 timeout=TIMEOUT_S,
                 # The token would go with it; the internal API never redirects.

@@ -111,6 +111,20 @@ def test_the_first_copy_is_made_before_the_broker_serves(app, tmp_path):
             thread.join(timeout=5)
 
 
+def test_stopping_the_copies_ends_the_thread(app, tmp_path):
+    app.config["DB_VIEWER_SNAPSHOT"] = str(tmp_path / "viewer" / "broker.db")
+    thread = db_viewer.start_snapshots(app)
+    assert thread is not None
+
+    db_viewer.stop_snapshots()
+
+    assert not thread.is_alive()
+
+
+def test_stopping_the_copies_where_none_run_does_nothing():
+    db_viewer.stop_snapshots()
+
+
 def test_a_failed_copy_is_logged_and_tried_again(app, tmp_path, monkeypatch):
     calls = []
     stop = threading.Event()

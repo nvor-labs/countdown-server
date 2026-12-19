@@ -44,11 +44,10 @@ def next_tick(now: float, interval_s: float) -> float:
 class ProviderLoop(ABC):
     """Runs cycles against `store` until stop().
 
-    A provider says what a cycle does (run_cycle) and how far apart the ticks are (interval_s). A cycle can tell from
-    `nudged` whether a `v1:sub:changed` message started it early, rather than a tick.
+    A provider says what a cycle does (run_cycle) and how far apart the ticks are (interval_s).
     """
 
-    # What the provider is called in its logs: "Developer".
+    # What the provider is called in its logs: "Bikes map".
     label: str
 
     def __init__(
@@ -66,7 +65,6 @@ class ProviderLoop(ABC):
         self.store = store
         self.clock = clock
         self.client = client if client is not None else InternalClient.from_env()
-        self.nudged = False
         self._stopping = threading.Event()
         self._pubsub: redis.client.PubSub | None = None
         # Set while Redis is unreachable: when to try subscribing again.
@@ -94,7 +92,7 @@ class ProviderLoop(ABC):
         try:
             while not self._stopping.is_set():
                 self._try_cycle()
-                self.nudged = self._wait_for_next_cycle()
+                self._wait_for_next_cycle()
         finally:
             self._close_pubsub()
         self.logger.info("Stopped the %s provider", self.label.lower())
@@ -110,16 +108,13 @@ class ProviderLoop(ABC):
             # The internal API or a service it calls, say.
             self.logger.exception("%s: the cycle failed; trying again next tick", self.label)
 
-    def _wait_for_next_cycle(self) -> bool:
-        """Wait for the next tick, or a `v1:sub:changed` message or stop() if sooner; return whether a message came."""
+    def _wait_for_next_cycle(self) -> None:
+        """Wait for the next tick, or a `v1:sub:changed` message or stop() if sooner."""
         due = next_tick(self.clock(), self.interval_s())
         while not self._stopping.is_set():
             remaining = due - self.clock()
-            if remaining <= 0:
-                return False
-            if self._listen(min(remaining, LISTEN_S)):
-                return True
-        return False
+            if remaining <= 0 or self._listen(min(remaining, LISTEN_S)):
+                return
 
     def _listen(self, timeout: float) -> bool:
         """Wait up to `timeout` for a `v1:sub:changed` message; return whether one came.

@@ -154,7 +154,11 @@ def search_stops(query: str) -> list[dict[str, Any]]:
     The platforms are indented under it, and listed only when it has more than one. Raises if Entur's search itself
     fails.
     """
-    http = requests.Session()
+    with requests.Session() as http:
+        return _search_stops(query, http)
+
+
+def _search_stops(query: str, http: requests.Session) -> list[dict[str, Any]]:
     response = http.get(
         GEOCODER_URL,
         params={"text": query, "layers": "venue", "size": 6, "boundary.country": "NOR", "lang": "no"},
@@ -191,21 +195,22 @@ def resolve_stops(stop_ids: list[str]) -> dict[str, dict[str, Any]]:
 
     An id Entur can't say anything about is left out; so are all of them if Entur can't be reached.
     """
-    http = requests.Session()
     resolved: dict[str, dict[str, Any]] = {}
     places = [s for s in stop_ids if s.startswith("NSR:StopPlace:")]
     quays = [s for s in stop_ids if s.startswith("NSR:Quay:")]
     try:
-        if places:
-            for place in _query(_STOP_PLACES_QUERY, {"ids": places}, http).get("stopPlaces") or []:
-                if place:
-                    resolved[place["id"]] = _stop_place_result(place)
-        if quays:
-            for quay in _query(_QUAYS_QUERY, {"ids": quays}, http).get("quays") or []:
-                if quay:
-                    parent = quay.get("stopPlace") or {}
-                    mode = _mode(_modes(parent.get("transportMode")))
-                    resolved[quay["id"]] = _quay_result(quay, parent.get("name") or quay.get("name") or "", mode)
-    except Exception:
-        current_app.logger.exception("Error resolving Entur stops %s", stop_ids)
+        with requests.Session() as http:
+            if places:
+                for place in _query(_STOP_PLACES_QUERY, {"ids": places}, http).get("stopPlaces") or []:
+                    if place:
+                        resolved[place["id"]] = _stop_place_result(place)
+            if quays:
+                for quay in _query(_QUAYS_QUERY, {"ids": quays}, http).get("quays") or []:
+                    if quay:
+                        parent = quay.get("stopPlace") or {}
+                        mode = _mode(_modes(parent.get("transportMode")))
+                        resolved[quay["id"]] = _quay_result(quay, parent.get("name") or quay.get("name") or "", mode)
+    except Exception as error:  # noqa: BLE001 -- whatever failed, the stops are left unnamed
+        status = getattr(getattr(error, "response", None), "status_code", None)
+        current_app.logger.warning("Couldn't resolve Entur stops: %s (HTTP %s)", type(error).__name__, status)
     return resolved
