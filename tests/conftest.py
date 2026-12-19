@@ -8,6 +8,7 @@ import fakeredis
 import pytest
 import redis
 from cryptography.fernet import Fernet
+from flask.testing import FlaskClient
 
 from broker import create_app
 from broker.clients import pocket_id
@@ -68,6 +69,18 @@ def migrated_db(tmp_path_factory):
     return path
 
 
+class SiteClient(FlaskClient):
+    """A test client that, like a browser on the site's own pages, sends the site's Origin.
+
+    A change a signed-in browser makes needs it (app._same_origin_changes_only); a test of where a request came from
+    sets its own, or takes it out of environ_base.
+    """
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.environ_base["HTTP_ORIGIN"] = "http://localhost"
+
+
 @pytest.fixture
 def app(tmp_path, monkeypatch, migrated_db):
     db_path = tmp_path / "broker.db"
@@ -75,6 +88,7 @@ def app(tmp_path, monkeypatch, migrated_db):
     _set_app_env(monkeypatch, db_path)
 
     application = create_app()
+    application.test_client_class = SiteClient
     # The phone wizards' bundles (services/wizard_bundles.py) and the bike maps (services/bikes_map.py) go in folders of
     # the test's own.
     application.config.update(

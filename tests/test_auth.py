@@ -130,3 +130,12 @@ def test_require_user_turns_away_a_request_without_the_login_header(app, headers
 
     with app.test_request_context(headers=headers):
         assert view() == ("Sign in required.", 401)
+
+
+@pytest.mark.parametrize("token", ["é", "wrong-é", "test-status-tokén"])
+def test_a_bearer_token_that_isnt_ascii_is_refused_not_an_error(app, client, token):
+    app.config["STATUS_TOKEN"] = "test-status-token"
+
+    response = client.get("/api/status/devices", headers={"Authorization": f"Bearer {token}"})
+
+    assert response.status_code == 401

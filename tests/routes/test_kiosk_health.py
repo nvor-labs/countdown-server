@@ -10,7 +10,8 @@ import json
 import pytest
 from countdown_api import fixtures
 
-from broker.services import telemetry
+from broker.services import pairing, telemetry
+from tests.conftest import name_screen
 
 REPORT = fixtures.load("kiosk_health.json")["report"]
 TOUCHSCREEN = fixtures.load("touchscreen.json")
@@ -46,11 +47,22 @@ def shipped(monkeypatch):
 
 
 @pytest.fixture
-def kiosk(client):
+def unpaired_kiosk(client):
     """Register the contract's touchscreen; return (its device id, its secret)."""
     response = client.post("/api/devices/register", json=TOUCHSCREEN["registration"])
     assert response.status_code == 201
     return response.get_json()["device_id"], TOUCHSCREEN["registration"]["secret"]
+
+
+@pytest.fixture
+def kiosk(app, client, unpaired_kiosk):
+    """Register the contract's touchscreen and pair the client's user with it; return (its device id, its secret)."""
+    device_id, _ = unpaired_kiosk
+    with app.app_context():
+        name_screen(device_id)
+        code = pairing.issue_code(device_id)
+    assert client.post("/pair/add", data={"code": code}).status_code == 302
+    return unpaired_kiosk
 
 
 def _report(client, secret, body=REPORT):
@@ -140,6 +152,15 @@ def test_a_failure_before_the_kiosk_knew_the_version_leaves_it_out(client, kiosk
 def test_a_report_needs_the_devices_secret(client, kiosk, shipped):
     assert client.post(URL, json=REPORT).status_code == 401
     assert _report(client, "not-a-secret-anyone-registered").status_code == 401
+    assert shipped == []
+
+
+def test_a_kiosk_no_one_has_paired_is_refused(client, unpaired_kiosk, shipped):
+    _, secret = unpaired_kiosk
+
+    response = _report(client, secret)
+
+    assert response.status_code == 403
     assert shipped == []
 
 

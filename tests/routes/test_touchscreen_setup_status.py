@@ -503,7 +503,7 @@ def test_the_wizards_posts_are_json_from_the_sites_own_pages(app, client):
     # A form, a text/plain body that reads as JSON, and JSON another site's script sent: none acts.
     assert client.post(url, data={}).status_code == 400
     assert client.post(url, data="{}", content_type="text/plain").status_code == 400
-    assert client.post(url, json={}, headers={"Sec-Fetch-Site": "cross-site"}).status_code == 400
+    assert client.post(url, json={}, headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403
     with app.app_context():
         assert db.session.get_one(TouchscreenSetup, device_id).location_done_at is None
     # A browser too old to say where a request came from still sends JSON only from this site (the preflight).

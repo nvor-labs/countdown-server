@@ -24,6 +24,10 @@ NO_FRAME_RETRY_S = 10
 # What the screen writes where its device_id goes in its line protocol; it can't know it itself.
 DEVICE_ID_PLACEHOLDER = "{device_id}"
 DEVICE_LOG_SERVICE = "countdown-esp32"
+# The longest a screen can have been up, in ms (ten years): a log's uptime_ms past it, or below 0, isn't one.
+MAX_UPTIME_MS = 10 * 366 * 24 * 60 * 60 * 1000
+# The most log lines a poll forwards: the newest.
+MAX_LOG_LINES = 1000
 
 
 @bp.post("/frame")
@@ -48,11 +52,13 @@ def post_frame(device_id: str) -> ResponseReturnValue:
     body = request.get_json(silent=True)
     if isinstance(body, dict):
         metrics, logs = body.get("metrics"), body.get("logs")
-        if isinstance(metrics, str) and metrics.strip():
+        if isinstance(metrics, str) and (
             # replace, not str.format: braces elsewhere in the text must not be able to raise.
-            telemetry.forward_metrics(metrics.replace(DEVICE_ID_PLACEHOLDER, device_id))
+            lines := telemetry.device_metrics(metrics.replace(DEVICE_ID_PLACEHOLDER, device_id), device_id)
+        ):
+            telemetry.forward_metrics(lines)
         if isinstance(logs, list) and logs:
-            telemetry.forward_logs(_log_records(logs, device_id, datetime.now(UTC)))
+            telemetry.forward_logs(_log_records(logs[-MAX_LOG_LINES:], device_id, datetime.now(UTC)))
     return _frame_response(device_id)
 
 
@@ -63,19 +69,25 @@ def _log_records(logs: list, device_id: str, received_at: datetime) -> list[dict
     report it was written: the report arrived just after its newest line.
     """
     entries = [entry if isinstance(entry, dict) else {"_msg": str(entry)} for entry in logs]
-    uptimes = [uptime for e in entries if _is_number(uptime := e.get("uptime_ms"))]
+    # One that isn't an uptime dates its line as just received, and isn't passed on.
+    entries = [
+        e if "uptime_ms" not in e or _is_uptime(e["uptime_ms"]) else {k: v for k, v in e.items() if k != "uptime_ms"}
+        for e in entries
+    ]
+    uptimes = [uptime for e in entries if _is_uptime(uptime := e.get("uptime_ms"))]
     newest = max(uptimes, default=0)
     records = []
     for entry in entries:
         uptime = entry.get("uptime_ms")
-        age_ms = newest - uptime if _is_number(uptime) else 0
+        age_ms = newest - uptime if _is_uptime(uptime) else 0
         at = received_at - timedelta(milliseconds=age_ms)
         records.append(telemetry.log_record(entry, service=DEVICE_LOG_SERVICE, device_id=device_id, at=at))
     return records
 
 
-def _is_number(value: object) -> TypeGuard[int | float]:
-    return isinstance(value, int | float) and not isinstance(value, bool)
+def _is_uptime(value: object) -> TypeGuard[int | float]:
+    # The range alone, not math.isfinite: NaN and the infinities fail it too, and an int too big for a float raises.
+    return isinstance(value, int | float) and not isinstance(value, bool) and 0 <= value <= MAX_UPTIME_MS
 
 
 def _frame_response(device_id: str) -> ResponseReturnValue:

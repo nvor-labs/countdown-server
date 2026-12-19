@@ -35,16 +35,18 @@ KIOSK_LOG_SERVICE = "countdown-kiosk"
 # The view's return type is spelled out, not ResponseReturnValue: spec.validate resolves its annotations at run time.
 @bp.post("/health")
 @require_device_auth
-@spec.validate(json=KioskHealthReport, resp=Response(HTTP_204=None, HTTP_409=ErrorBody))
+@spec.validate(json=KioskHealthReport, resp=Response(HTTP_204=None, HTTP_403=ErrorBody, HTTP_409=ErrorBody))
 def report_health(device_id: str) -> tuple[FlaskResponse | str, int]:
     """Take a touchscreen kiosk's health report: record the ping, and forward a failed update's logs.
 
     204 once taken, whether or not it could be forwarded: forwarding happens after the answer, best-effort. An
-    e-paper screen reports with its poll (POST /api/frame), so is a 409.
+    e-paper screen reports with its poll (POST /api/frame), so is a 409, and a touchscreen no one has paired a 403.
     """
     device = db.session.get_one(Device, device_id)
     if device.type != "touchscreen":
         return jsonify(error="an e-paper screen reports with its poll, POST /api/frame"), 409
+    if device.paired_at is None:
+        return jsonify(error="the device isn't paired yet"), 403
     report = parsed_json(KioskHealthReport)
     # A device id is hex, so needs no escaping as a tag.
     telemetry.forward_metrics(f"{KIOSK_MEASUREMENT},device_id={device_id} up=1i")
