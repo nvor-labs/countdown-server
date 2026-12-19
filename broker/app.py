@@ -4,14 +4,16 @@ Every route it serves is listed at /apidoc, with the schemas its JSON routes dec
 """
 
 import os
+from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
 
 import redis
-from flask import Flask
+from flask import Flask, Response, current_app, jsonify, request
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 from . import api_docs, cli, config, cors, internal_auth, log_format, request_log
 from . import db as db_module
-from .auth import current_username
+from .auth import current_user, current_username
 from .clients.tailscale import KEY_TTL_SECONDS
 from .routes import (
     account,
@@ -41,6 +43,13 @@ from .services.pair_throttle import (
 )
 from .services.tailscale_keys import LiveKeys
 
+if TYPE_CHECKING:
+    from flask.typing import ResponseReturnValue
+
+CHANGES = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+# Every answer's, unless the route set its own.
+RESPONSE_HEADERS = {"X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY"}
+
 
 def create_app() -> Flask:
     """Build the app: logging, config, database, throttles, blueprints and the CLI."""
@@ -62,6 +71,8 @@ def create_app() -> Flask:
     db_module.init_app(app)
 
     request_log.init_app(app)
+    app.before_request(_same_origin_changes_only)
+    app.after_request(_add_response_headers)
     cors.init_app(app)
     app.context_processor(
         lambda: {"username": current_username(), "environment_label": app.config["ENVIRONMENT_LABEL"]}
@@ -121,3 +132,30 @@ def create_app() -> Flask:
     app.cli.add_command(cli.store)
 
     return app
+
+
+def _same_origin_changes_only() -> ResponseReturnValue | None:
+    """Refuse a change whose login is the browser's cookie unless it came from this site's own pages.
+
+    A browser sends the cookie (and so the login proxy names the user) with another site's form too. A device's or a
+    provider's login is its Authorization header, which another site can't send, and the touchscreen app's calls carry
+    no cookie, so neither is checked. Sec-Fetch-Site says where the request came from; a browser too old to send it
+    sends Origin.
+    """
+    if request.method not in CHANGES or "Authorization" in request.headers:
+        return None
+    if current_user() is None and current_app.config["SESSION_COOKIE_NAME"] not in request.cookies:
+        return None
+    site = request.headers.get("Sec-Fetch-Site")
+    if site is not None:
+        allowed = site == "same-origin"
+    else:
+        origin = request.headers.get("Origin", "")
+        allowed = bool(origin) and urlsplit(origin).netloc == request.host
+    return None if allowed else (jsonify(error="only this site's own pages may"), 403)
+
+
+def _add_response_headers(response: Response) -> Response:
+    for name, value in RESPONSE_HEADERS.items():
+        response.headers.setdefault(name, value)
+    return response

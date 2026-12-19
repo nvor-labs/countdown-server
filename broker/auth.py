@@ -131,7 +131,7 @@ def _require_bearer_token(config_key: str) -> Callable[[View], View]:
 
             auth_header = request.headers.get("Authorization", "")
             secret = auth_header.removeprefix("Bearer ")
-            if not auth_header.startswith("Bearer ") or not hmac.compare_digest(secret, expected):
+            if not auth_header.startswith("Bearer ") or not hmac.compare_digest(secret.encode(), expected.encode()):
                 return jsonify(error="unauthorized"), 401
             return view(*args, **kwargs)
 

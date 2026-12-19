@@ -6,12 +6,14 @@ An e-paper screen reports with its poll (routes/frames.py) and a touchscreen kio
 the device it authenticated, so a device can't claim to be another.
 
 Forwarding never makes a device wait or fail: each POST runs on a small thread pool, and one that fails is logged and
-dropped.
+dropped, as is one that finds MAX_PENDING already waiting.
 """
 
 import json
 import logging
 import os
+import re
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any
 
@@ -35,8 +37,19 @@ RESERVED_KEYS = {"service", "host", "device_id", "level", *MESSAGE_KEYS}
 LEVELS = {"warning": "warn", "critical": "fatal", "err": "error", "trace": "debug"}
 KNOWN_LEVELS = {"debug", "info", "warn", "error", "fatal"}
 
+# A device's metrics as the broker forwards them: at most so many lines a report, each at most so long. A screen
+# reports a few lines a poll.
+MAX_METRIC_LINES = 500
+MAX_METRIC_LINE_LENGTH = 2048
+DEVICE_ID_TAG = "device_id"
+# How many forwards may wait for the pool at once; more are dropped, so a destination that's down can't pile up
+# reports in memory.
+MAX_PENDING = 100
+
 logger = logging.getLogger(__name__)
 _executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="forward")
+_pending = threading.BoundedSemaphore(MAX_PENDING)
+_ESCAPED = re.compile(r"\\(.)")
 
 
 def log_record(entry: dict, *, service: str, device_id: str, at: datetime) -> dict:
@@ -59,6 +72,86 @@ def log_record(entry: dict, *, service: str, device_id: str, at: datetime) -> di
     }
 
 
+def device_metrics(lines: str, device_id: str) -> str:
+    """Return a device's InfluxDB line protocol with each line's device_id tag the device's own.
+
+    Each line is parsed and rebuilt: its device_id tag (or the first, if it has several) set to `device_id`, or added
+    after its other tags if it has none. Lines that aren't line protocol, or are over MAX_METRIC_LINE_LENGTH, are
+    dropped, and only the first MAX_METRIC_LINES are kept.
+    """
+    rebuilt: list[str] = []
+    for line in lines.splitlines():
+        if len(rebuilt) == MAX_METRIC_LINES:
+            break
+        if len(line) <= MAX_METRIC_LINE_LENGTH and (tagged := _tagged_line(line.strip(), device_id)) is not None:
+            rebuilt.append(tagged)
+    return "\n".join(rebuilt)
+
+
+def _tagged_line(line: str, device_id: str) -> str | None:
+    """Return a line of line protocol with its device_id tag set to `device_id`, or None if it isn't one."""
+    if not line or line.startswith("#"):
+        return None
+    # Quotes mean something only in field values, after the measurement and tags.
+    series, *rest = _split(line, " ", first_only=True)
+    after = _split(rest[0], " ", quoted=True) if rest else []
+    if not after or len(after) > 2:  # noqa: PLR2004 -- the fields, and a timestamp
+        return None
+    fields, *timestamp = after
+    measurement, *tags = _split(series, ",")
+    fieldset = _split(fields, ",", quoted=True)
+    if (
+        not measurement
+        or not all(_is_pair(tag) for tag in tags)
+        or not fields
+        or not all(_is_pair(field) for field in fieldset)
+        or (timestamp and not timestamp[0].removeprefix("-").isdigit())
+    ):
+        return None
+    own = f"{DEVICE_ID_TAG}={device_id}"
+    kept = [own if _tag_key(tag) == DEVICE_ID_TAG else tag for tag in tags]
+    kept = [tag for index, tag in enumerate(kept) if tag != own or own not in kept[:index]]
+    if own not in kept:
+        kept.append(own)
+    return " ".join([",".join([measurement, *kept]), fields, *timestamp])
+
+
+def _tag_key(tag: str) -> str:
+    return _ESCAPED.sub(r"\1", _split(tag, "=")[0])
+
+
+def _is_pair(text: str) -> bool:
+    """Whether a tag or field is a key=value, each not empty."""
+    pair = _split(text, "=", first_only=True, quoted=True)
+    return len(pair) == 2 and all(pair)  # noqa: PLR2004 -- a key and a value
+
+
+def _split(text: str, separator: str, *, quoted: bool = False, first_only: bool = False) -> list[str]:
+    """Split `text` at each `separator` that isn't escaped (a backslash before it), or only at the first.
+
+    With `quoted`, not in a quoted field value either, and none at all for a quote left open.
+    """
+    parts, current, in_quotes, escaped = [], [], False, False
+    for index, char in enumerate(text):
+        if escaped:
+            escaped = False
+        elif char == "\\":
+            escaped = True
+        elif quoted and char == '"':
+            in_quotes = not in_quotes
+        elif char == separator and not in_quotes:
+            parts.append("".join(current))
+            if first_only:
+                return [*parts, text[index + 1 :]]
+            current = []
+            continue
+        current.append(char)
+    if in_quotes:
+        return []
+    parts.append("".join(current))
+    return parts
+
+
 def forward_metrics(lines: str) -> None:
     """Send InfluxDB line protocol to VictoriaMetrics, in the background."""
     _forward(
@@ -69,15 +162,28 @@ def forward_metrics(lines: str) -> None:
 
 
 def forward_logs(records: Iterable[dict[str, Any]]) -> None:
-    """Send log records (log_record's) to VictoriaLogs as JSON lines, in the background."""
-    _forward(
-        os.environ.get("VICTORIA_LOGS_URL", LOGS_URL_DEFAULT),
-        data="\n".join(json.dumps(record) for record in records).encode(),
-        headers={"Content-Type": "application/json"},
-    )
+    """Send log records (log_record's) to VictoriaLogs as JSON lines, in the background.
+
+    A record that isn't JSON (a NaN or an infinity in it) is dropped.
+    """
+    lines = []
+    for record in records:
+        try:
+            lines.append(json.dumps(record, allow_nan=False))
+        except ValueError:
+            logger.warning("dropped a log record that isn't JSON")
+    if lines:
+        _forward(
+            os.environ.get("VICTORIA_LOGS_URL", LOGS_URL_DEFAULT),
+            data="\n".join(lines).encode(),
+            headers={"Content-Type": "application/json"},
+        )
 
 
 def _forward(url: str, **request_kwargs: object) -> None:
+    if not _pending.acquire(blocking=False):
+        logger.warning("dropped a report for %s: %d are waiting to be forwarded", url, MAX_PENDING)
+        return
     _executor.submit(_post, url, request_kwargs)
 
 
@@ -87,3 +193,5 @@ def _post(url: str, request_kwargs: dict[str, Any]) -> None:
         requests.post(url, timeout=FORWARD_TIMEOUT, **request_kwargs).raise_for_status()
     except requests.RequestException:
         logger.warning("could not forward to %s", url, exc_info=True)
+    finally:
+        _pending.release()

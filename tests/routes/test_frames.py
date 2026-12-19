@@ -11,6 +11,7 @@ from sqlalchemy import inspect
 
 from broker.db import db
 from broker.models import Device, DeviceConfig
+from broker.routes import frames
 from broker.services import frame_record, pace, telemetry
 from broker.services.frame_record import FRAME_BYTES
 
@@ -393,12 +394,76 @@ def test_post_fills_in_every_placeholder_on_every_line(client, register_device, 
     )
 
 
-def test_post_passes_metrics_without_a_placeholder_through(client, register_device, shipped):
+@pytest.mark.parametrize(
+    "claimed",
+    [
+        "esp,device_id=fixed x=1i",
+        "esp,device_id=fixed,device_id=other x=1i",
+        "esp,device\\_id=fixed x=1i",
+        "esp x=1i",
+    ],
+)
+def test_post_always_tags_metrics_with_the_device_that_sent_them(client, register_device, shipped, claimed):
+    device_id, _ = register_device()
+
+    _post(client, {"metrics": claimed})
+
+    assert _metrics_calls(shipped)[0]["data"] == f"esp,device_id={device_id} x=1i".encode()
+
+
+def test_post_keeps_the_rest_of_a_line_as_it_was_written(client, register_device, shipped):
+    device_id, _ = register_device()
+    line = 'esp\\ 32,room=a\\,b\\ c\\=d,device_id=x free=1i,note="a b,c=d \\"q\\" device_id=y" 1700000000000000000'
+
+    _post(client, {"metrics": line})
+
+    assert (
+        _metrics_calls(shipped)[0]["data"]
+        == (
+            f'esp\\ 32,room=a\\,b\\ c\\=d,device_id={device_id} free=1i,note="a b,c=d \\"q\\" device_id=y" '
+            "1700000000000000000"
+        ).encode()
+    )
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["garbage", "esp", "esp,device_id=x", "# a comment", "esp,=v x=1i", "esp,k x=1i", ",k=v x=1i", 'esp x="open'],
+)
+def test_post_drops_lines_that_are_not_line_protocol(client, register_device, shipped, line):
+    device_id, _ = register_device()
+
+    _post(client, {"metrics": f"{line}\nesp x=1i"})
+
+    assert _metrics_calls(shipped)[0]["data"] == f"esp,device_id={device_id} x=1i".encode()
+
+
+def test_post_forwards_at_most_so_many_lines_of_metrics(client, register_device, shipped):
+    register_device()
+    lines = "\n".join(f"esp x={n}i" for n in range(telemetry.MAX_METRIC_LINES + 10))
+
+    _post(client, {"metrics": lines})
+
+    forwarded = _metrics_calls(shipped)[0]["data"].decode().split("\n")
+    assert len(forwarded) == telemetry.MAX_METRIC_LINES
+    assert forwarded[-1].endswith(f"x={telemetry.MAX_METRIC_LINES - 1}i")
+
+
+def test_post_drops_a_line_of_metrics_too_long_to_be_a_reading(client, register_device, shipped):
+    device_id, _ = register_device()
+    long_line = f'esp note="{"x" * telemetry.MAX_METRIC_LINE_LENGTH}"'
+
+    _post(client, {"metrics": f"{long_line}\nesp x=1i"})
+
+    assert _metrics_calls(shipped)[0]["data"] == f"esp,device_id={device_id} x=1i".encode()
+
+
+def test_post_forwards_no_metrics_when_no_line_is_line_protocol(client, register_device, shipped):
     register_device()
 
-    _post(client, {"metrics": "esp,device_id=fixed x=1i"})
+    assert _post(client, {"metrics": "garbage"}).status_code == 404
 
-    assert _metrics_calls(shipped)[0]["data"] == b"esp,device_id=fixed x=1i"
+    assert shipped == []
 
 
 @pytest.mark.parametrize("stray", ["{0}", "{}", "{other}", "}{", "{device_id.__class__}", "{device_id!r:>9}"])
@@ -488,6 +553,41 @@ def test_post_overrides_what_a_screen_claims_about_where_a_log_came_from(client,
     [record] = _log_records(shipped)
     assert (record["device_id"], record["host"], record["service"]) == (device_id, device_id, "countdown-esp32")
     assert record["_time"] != "2000-01-01"
+
+
+@pytest.mark.parametrize("uptime", ["Infinity", "-Infinity", "NaN", "1e300", "-1", "99999999999999999999999"])
+def test_post_dates_a_log_whose_uptime_is_not_one_as_just_received(client, register_device, shipped, uptime):
+    register_device()
+    before = datetime.now(UTC)
+    body = f'{{"logs": [{{"_msg": "odd", "uptime_ms": {uptime}}}, {{"_msg": "fine", "uptime_ms": 5000}}]}}'
+
+    response = client.post("/api/frame", data=body, content_type="application/json", headers=_auth())
+
+    assert response.status_code == 404
+    odd, fine = _log_records(shipped)
+    assert before <= datetime.fromisoformat(odd["_time"]) <= datetime.now(UTC)
+    assert "uptime_ms" not in odd
+    assert fine["uptime_ms"] == 5000
+
+
+def test_post_drops_a_log_that_is_not_json_and_forwards_the_rest(client, register_device, shipped):
+    register_device()
+    body = '{"logs": [{"_msg": "odd", "rssi": NaN}, {"_msg": "fine", "nested": {"x": Infinity}}, {"_msg": "kept"}]}'
+
+    response = client.post("/api/frame", data=body, content_type="application/json", headers=_auth())
+
+    assert response.status_code == 404
+    assert [record["_msg"] for record in _log_records(shipped)] == ["kept"]
+
+
+def test_post_forwards_at_most_so_many_logs_the_newest(client, register_device, shipped):
+    register_device()
+    count = frames.MAX_LOG_LINES + 5
+
+    _post(client, {"logs": [str(n) for n in range(count)]})
+
+    messages = [record["_msg"] for record in _log_records(shipped)]
+    assert messages == [str(n) for n in range(5, count)]
 
 
 @pytest.mark.parametrize("logs", [None, [], "text", {"log": "x"}, 5])
@@ -882,3 +982,57 @@ def test_a_frame_comes_as_it_did_before_the_answers_were_checked(client, registe
     assert response.headers["ETag"] == f'"{_etag(_frame())}"'
     assert response.headers["Retry-After"].isdigit()
     assert response.data == _frame()
+
+
+# --- the forwarding queue ---------------------------------------------------------------------------
+
+
+class _Held:
+    """Stands in for the executor, keeping what it's handed to run when the test says."""
+
+    def __init__(self):
+        self.jobs = []
+
+    def submit(self, fn, *args):
+        self.jobs.append((fn, args))
+
+
+@pytest.fixture
+def held(monkeypatch):
+    """Hold forwards back instead of running them, with a queue of its own, so none are left waiting after."""
+    held = _Held()
+    monkeypatch.setattr(telemetry, "_executor", held)
+    monkeypatch.setattr(telemetry, "_pending", threading.BoundedSemaphore(telemetry.MAX_PENDING))
+    return held
+
+
+def test_forwarding_keeps_at_most_so_many_waiting_and_drops_the_rest(monkeypatch, caplog, held):
+    monkeypatch.setattr(telemetry.requests, "post", lambda _url, **_kwargs: _Response())
+
+    for _ in range(telemetry.MAX_PENDING + 3):
+        telemetry.forward_metrics("esp,device_id=a x=1i")
+
+    assert len(held.jobs) == telemetry.MAX_PENDING
+    assert "dropped" in caplog.text
+
+    fn, args = held.jobs.pop(0)
+    fn(*args)
+    telemetry.forward_metrics("esp,device_id=a x=1i")
+    assert len(held.jobs) == telemetry.MAX_PENDING
+
+
+def test_a_forward_that_fails_frees_its_place(monkeypatch, held):
+
+    def refused(_url, **_kwargs):
+        raise telemetry.requests.ConnectionError
+
+    monkeypatch.setattr(telemetry.requests, "post", refused)
+    for _ in range(telemetry.MAX_PENDING):
+        telemetry.forward_metrics("esp,device_id=a x=1i")
+    for fn, args in held.jobs:
+        fn(*args)
+    held.jobs.clear()
+
+    telemetry.forward_metrics("esp,device_id=a x=1i")
+
+    assert len(held.jobs) == 1

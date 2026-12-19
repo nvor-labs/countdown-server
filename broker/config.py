@@ -21,6 +21,8 @@ def load(app: Flask) -> None:
     # unless set: Spotify's callback is a top-level GET, which Lax still sends the cookie on.
     app.config["SESSION_COOKIE_SECURE"] = os.environ.get("SESSION_COOKIE_SECURE", "").lower() == "true"
     app.config["SESSION_COOKIE_SAMESITE"] = os.environ.get("SESSION_COOKIE_SAMESITE") or "Lax"
+    # The most any request may send: a 413 past it. A clip (routes/clips.py) sets a bigger limit of its own.
+    app.config["MAX_CONTENT_LENGTH"] = 2 * 1024 * 1024
 
     # The request header the login proxy (Caddy forward auth to Tinyauth) puts the signed-in user's id in: Tinyauth's
     # Remote-Sub, the OIDC `sub` of Pocket ID, which is the user's Pocket ID id. Caddy overwrites it on every
