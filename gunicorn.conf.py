@@ -21,6 +21,9 @@ threads = 32
 # docker-compose.yml, so gunicorn exits by itself before Docker would kill it.
 graceful_timeout = 5
 
+# No control socket (gunicornc): nothing here uses it, and the image's user has no home directory to keep it in.
+control_socket_disable = True
+
 logger_class = "broker.log_format.GunicornLogger"
 logconfig_dict = {
     "version": 1,

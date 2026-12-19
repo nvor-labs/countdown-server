@@ -173,7 +173,7 @@ def test_every_provider_reaches_the_broker_by_its_name_on_a_shared_network():
     assert broker["container_name"] == "countdown-server"
     assert "0.0.0.0:5000" in broker["command"]
     for name, service in _all_providers().items():
-        assert service["environment"]["BROKER_INTERNAL_URL"] == "http://countdown-server:5000", name
+        assert service["environment"]["BROKER_INTERNAL_URL"] == f"http://countdown-server:{INTERNAL_PORT}", name
         assert service["environment"]["REDIS_URL"] == "redis://redis:6379/0", name
         assert _networks(service) & _networks(broker), name
 
@@ -196,7 +196,7 @@ def test_the_broker_listens_on_its_main_port_and_on_the_internal_one():
 
 
 def test_the_broker_publishes_only_its_internal_port_and_only_on_the_hosts_loopback():
-    """For countdown's providers, on the host's network. Port 5000 trusts the login's headers, so it's never published.
+    """For countdown's providers on the host's network. Port 5000 trusts the login's headers, so it's never published.
 
     The internal port answers /internal/* only, which takes the token, so a process on the host can't pass for a
     signed-in user there; on a public address it would be open to anyone who has the token.
@@ -215,3 +215,50 @@ def test_no_other_service_publishes_the_brokers_ports():
 
 def test_the_brokers_healthcheck_asks_its_main_port():
     assert "http://127.0.0.1:5000/" in COMPOSE["services"]["countdown-server"]["healthcheck"]["test"][-1]
+
+
+def test_countdowns_containers_reach_redis_the_broker_and_fluent_bit_by_name():
+    """They join countdown_internal, which this project creates under a fixed name, and nothing else of it is there."""
+    network = COMPOSE["networks"]["countdown_internal"]
+    assert network == {"name": "countdown_internal"}
+    shared = {name for name, service in COMPOSE["services"].items() if "countdown_internal" in _networks(service)}
+    assert shared == {"redis", "countdown-server", "fluent-bit-otlp"}
+    for name in shared:
+        assert COMPOSE["services"][name]["container_name"] == name
+        # Also on the project's own network, where the rest of it, and VictoriaMetrics, are.
+        assert "default" in _networks(COMPOSE["services"][name]), name
+
+
+def test_the_render_pools_metrics_go_to_victoriametrics_by_name():
+    """fluent-bit-otlp's config is in the image it shares with fluent-bit, and takes OTLP off loopback."""
+    service = COMPOSE["services"]["fluent-bit-otlp"]
+    assert service["image"] == COMPOSE["services"]["fluent-bit"]["image"]
+    assert service["command"] == ["--config=/fluent-bit/etc/otlp.yaml"]
+    assert "otlp.yaml" in (ROOT / "fluent-bit" / "Dockerfile").read_text()
+    pipeline = yaml.safe_load((ROOT / "fluent-bit" / "otlp.yaml").read_text())["pipeline"]
+    assert [(i["name"], i["listen"], i["port"]) for i in pipeline["inputs"]] == [("opentelemetry", "0.0.0.0", 4318)]  # noqa: S104
+    assert [(o["host"], o["port"]) for o in pipeline["outputs"]] == [("victoria-metrics", 8428)]
+
+
+def test_fluent_bits_place_in_each_log_keeps_its_volume():
+    """The name Docker Compose gave it after the project, now fixed: another would start every log over."""
+    assert COMPOSE["volumes"]["fluent-bit-state"] == {"name": "countdown-server_fluent-bit-state"}
+
+
+def test_a_deploy_hands_the_brokers_volumes_to_the_images_user():
+    """The image isn't root's, so everything the broker and its provider write has to be its user's."""
+    dockerfile = (ROOT / "Dockerfile").read_text()
+    user = re.search(r"^USER (\d+:\d+)$", dockerfile, re.MULTILINE)
+    assert user
+    script = (ROOT / "scripts" / "deploy-context.sh").read_text()
+    assert f"\nBROKER_USER={user[1]}\n" in script
+    mounts = [
+        mount.split(":")
+        for name in ("countdown-server", "bikes-map-provider")
+        for mount in COMPOSE["services"][name]["volumes"]
+    ]
+    made = re.search(r"install -d -o broker -g broker (.+)", dockerfile)
+    assert made
+    assert {f"/app/{path}" if path[0] != "/" else path for path in made[1].split()} == {path for _, path, *_ in mounts}
+    for volume, *_ in mounts:
+        assert volume in script.split("broker_volumes=", 1)[1], volume

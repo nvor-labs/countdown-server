@@ -35,7 +35,7 @@ BUILDS = [
     {"key": "20261210.pmtiles", "version": "4.15.2"},
 ]
 TOKEN = "internal-token"
-BROKER_URL = "http://countdown-server:5000"
+BROKER_URL = "http://countdown-server:5001"
 
 
 class Clock:
