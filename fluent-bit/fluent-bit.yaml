@@ -13,14 +13,8 @@ pipeline:
       mem_buf_limit: 16MB
       skip_long_lines: on
       refresh_interval: 10
-    # OTLP/HTTP (the render pool's). With no tag set, the URI path becomes the tag (/v1/logs,
-    # /v1/metrics), which the outputs below match on.
     # Each input's mem_buf_limit caps what it holds while an output retries (retry_limit: false, below): past it, the
     # input pauses and drops until the backlog is sent, rather than growing without bound while a store is down.
-    - name: opentelemetry
-      listen: 127.0.0.1
-      port: 4318
-      mem_buf_limit: 8MB
     - name: fluentbit_metrics
       tag: telemetry
       scrape_interval: 30
@@ -51,18 +45,14 @@ pipeline:
     - name: modify
       match: docker_logs
       rename: tag service
-    # OTLP senders that name no service of their own.
-    - name: modify
-      match_regex: '.*v1.logs$'
-      add: service otlp
     # The machine, as the other stream field. Fluent Bit runs on the host network, so this is the host's name.
     - name: modify
-      match_regex: '.*logs$'
+      match: docker_logs
       add: host ${HOSTNAME}
 
   outputs:
     - name: http
-      match: '*logs'
+      match: docker_logs
       host: 127.0.0.1
       port: 9428
       uri: /insert/jsonline?_stream_fields=service,host&_msg_field=_msg,msg,event,log&_time_field=date
@@ -72,7 +62,7 @@ pipeline:
       compress: gzip
       retry_limit: false
     - name: prometheus_remote_write
-      match_regex: '.*(telemetry|metrics)$'
+      match: telemetry
       host: 127.0.0.1
       port: 8428
       uri: /api/v1/write

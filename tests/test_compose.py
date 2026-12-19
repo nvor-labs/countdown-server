@@ -195,22 +195,21 @@ def test_the_broker_listens_on_its_main_port_and_on_the_internal_one():
     assert binds == ["0.0.0.0:5000", f"0.0.0.0:{INTERNAL_PORT}"]
 
 
-def test_the_broker_publishes_only_its_internal_port_and_only_on_the_hosts_loopback():
-    """For countdown's providers on the host's network. Port 5000 trusts the login's headers, so it's never published.
+def test_only_caddy_and_the_victorias_publish_ports():
+    """Caddy's are the site's, and the Victorias' are on loopback for the Fluent Bit on the host's network.
 
-    The internal port answers /internal/* only, which takes the token, so a process on the host can't pass for a
-    signed-in user there; on a public address it would be open to anyone who has the token.
+    The broker's, Redis's and fluent-bit-otlp's are reached by name, over the networks their callers share with them.
     """
-    assert COMPOSE["services"]["countdown-server"]["ports"] == [f"127.0.0.1:{INTERNAL_PORT}:{INTERNAL_PORT}"]
-
-
-def test_no_other_service_publishes_the_brokers_ports():
-    brokers_ports = {"5000", INTERNAL_PORT}
-    for name, service in COMPOSE["services"].items():
-        if name == "countdown-server":
-            continue
-        for _, host_port, container_port in _published_ports(service):
-            assert not {host_port, container_port} & brokers_ports, name
+    published = {
+        name: {(address, container_port) for address, _, container_port in _published_ports(service)}
+        for name, service in COMPOSE["services"].items()
+        if service.get("ports")
+    }
+    assert published == {
+        "caddy": {("", "80"), ("", "443")},
+        "victoria-logs": {("127.0.0.1", "9428")},
+        "victoria-metrics": {("127.0.0.1", "8428")},
+    }
 
 
 def test_the_brokers_healthcheck_asks_its_main_port():

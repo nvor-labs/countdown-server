@@ -58,8 +58,8 @@ ENV_FILES = {
 # And the real settings, which aren't secret: dev's, as the other environments' have the same keys.
 SETTINGS_ENV = ROOT / "config" / "dev.env"
 
-# The broker's internal port, published on the host's loopback for countdown's providers: the internal API answers
-# there (with internal.env's stand-in token), and nothing else does, whatever the Host header says.
+# The broker's internal port, for the providers (on loopback, as this runs them on the host's network): the internal API
+# answers there (with internal.env's stand-in token), and nothing else does, whatever the Host header says.
 INTERNAL_LISTENER = {
     "http://127.0.0.1:5001/internal/providers/developer/targets": (
         {"Authorization": "Bearer ci"},

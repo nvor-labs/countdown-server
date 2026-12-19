@@ -1,8 +1,8 @@
 """The internal listener (broker/internal_auth.py): gunicorn's second port, which serves /internal/* and nothing else.
 
-It's published on the host's loopback for countdown's providers, which run on the host's network. Nothing there goes
-through Caddy, which is what strips and sets the login's Remote-* headers, so no other route may answer on it. The
-port is the socket's (gunicorn's SERVER_PORT), never the Host header's.
+The providers reach it by name over the Docker networks they share with the broker. Nothing there goes through Caddy,
+which is what strips and sets the login's Remote-* headers, so no other route may answer on it. The port is the
+socket's (gunicorn's SERVER_PORT), never the Host header's.
 """
 
 import pytest

@@ -62,11 +62,11 @@ def create_app() -> Flask:
     # files are found beside it.
     app = Flask("broker")
 
-    # Caddy is the only thing that reaches the app's routes (gunicorn's main port is not published; only the reverse
-    # proxy shares its network), so trust the one X-Forwarded-For hop it adds: request.remote_addr is then the
-    # visitor's IP rather than Caddy's, which the /pair and /register throttles depend on. On the internal port,
-    # published on the host's loopback, a caller can set the header as it likes, but nothing there reads remote_addr:
-    # that port answers /internal/* and nothing else, which the wrapper outside this one enforces.
+    # Caddy is the only thing that calls the app's routes (gunicorn's main port is not published, and only trusted
+    # services share its networks), so trust the one X-Forwarded-For hop it adds: request.remote_addr is then the
+    # visitor's IP rather than Caddy's, which the /pair and /register throttles depend on. On the internal port
+    # a caller can set the header as it likes, but nothing there reads remote_addr: that port answers /internal/* and
+    # nothing else, which the wrapper outside this one enforces.
     app.wsgi_app = internal_auth.OnlyInternalOnItsPort(ProxyFix(app.wsgi_app, x_for=1))
 
     config.load(app)

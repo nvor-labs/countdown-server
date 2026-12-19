@@ -234,7 +234,7 @@ def test_the_docker_socket_is_only_mounted_in_the_proxy():
     assert SERVICES["socket-proxy"]["environment"]["POST"] == "0"
 
 
-# A route of the broker's internal API, which only the providers call: over the compose network or the loopback port.
+# A route of the broker's internal API, which only the providers call, over the Docker networks they share with it.
 INTERNAL_ROUTE = "/internal/providers/developer/targets"
 
 
