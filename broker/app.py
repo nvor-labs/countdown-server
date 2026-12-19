@@ -47,8 +47,10 @@ if TYPE_CHECKING:
     from flask.typing import ResponseReturnValue
 
 CHANGES = frozenset({"POST", "PUT", "PATCH", "DELETE"})
-# Every answer's, unless the route set its own.
-RESPONSE_HEADERS = {"X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY"}
+# Every answer's, unless the route set its own. The referrer is kept within the site, not no-referrer: under that a
+# browser sends a form's POST to its own site with `Origin: null`, which the same-origin check refuses where the
+# browser doesn't send Sec-Fetch-Site.
+RESPONSE_HEADERS = {"X-Content-Type-Options": "nosniff", "Referrer-Policy": "same-origin", "X-Frame-Options": "DENY"}
 
 
 def create_app() -> Flask:

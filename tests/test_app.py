@@ -164,11 +164,11 @@ def test_an_internal_change_is_never_refused_for_where_it_is_from(app):
 
 
 @pytest.mark.parametrize("path", ["/about", "/pair", "/api/status/health"])
-def test_every_answer_says_not_to_sniff_frame_or_refer(client, path):
+def test_every_answer_says_not_to_sniff_frame_or_refer_elsewhere(client, path):
     response = client.get(path)
 
     assert response.headers["X-Content-Type-Options"] == "nosniff"
-    assert response.headers["Referrer-Policy"] == "no-referrer"
+    assert response.headers["Referrer-Policy"] == "same-origin"
     assert response.headers["X-Frame-Options"] == "DENY"
 
 
@@ -177,12 +177,12 @@ def test_a_routes_own_header_is_kept(app):
 
     @bp.get("/own-header-test")
     def own():
-        return "", 200, {"Referrer-Policy": "same-origin", "X-Frame-Options": "SAMEORIGIN"}
+        return "", 200, {"Referrer-Policy": "no-referrer", "X-Frame-Options": "SAMEORIGIN"}
 
     app.register_blueprint(bp)
 
     response = app.test_client().get("/own-header-test")
 
-    assert response.headers["Referrer-Policy"] == "same-origin"
+    assert response.headers["Referrer-Policy"] == "no-referrer"
     assert response.headers["X-Frame-Options"] == "SAMEORIGIN"
     assert response.headers["X-Content-Type-Options"] == "nosniff"
