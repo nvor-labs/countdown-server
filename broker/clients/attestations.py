@@ -52,7 +52,8 @@ MOST_ATTESTATIONS = 10
 _BUILD_CONFIG_URI = ObjectIdentifier("1.3.6.1.4.1.57264.1.18")
 # The certificate's identity (its SAN): the workflow that asked for it, one of the repository's own, at any ref.
 _SIGNER = re.compile(rf"^{re.escape(REPOSITORY_URL)}/\.github/workflows/[A-Za-z0-9._-]+\.ya?ml@refs/.+$")
-_RELEASE = re.compile(rf"^{re.escape(REPOSITORY_URL)}/{re.escape(RELEASE_WORKFLOW)}@refs/.+$")
+# The run's workflow, the release, as a tag's push runs it or as it is run by hand from main.
+_RELEASE = re.compile(rf"^{re.escape(REPOSITORY_URL)}/{re.escape(RELEASE_WORKFLOW)}@refs/(tags/.+|heads/main)$")
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 
 
@@ -161,9 +162,12 @@ def _bundle(entry: dict[str, Any]) -> dict[str, Any] | None:
     if not isinstance(url, str) or not url.startswith("https://"):
         return None
     try:
-        response = requests.get(url, timeout=TIMEOUT, stream=True)
-        response.raise_for_status()
-        packed = response.raw.read(MAX_BUNDLE + 1, decode_content=True)
+        # The address is GitHub's own blob store's, which answers itself.
+        with requests.get(url, timeout=TIMEOUT, stream=True, allow_redirects=False) as response:
+            if response.status_code != requests.codes.ok:
+                msg = f"GitHub answered {response.status_code} for a bundle"
+                raise AttestationsUnavailableError(msg)
+            packed = response.raw.read(MAX_BUNDLE + 1, decode_content=True)
     except requests.RequestException as error:
         raise AttestationsUnavailableError(type(error).__name__) from error
     if len(packed) > MAX_BUNDLE:

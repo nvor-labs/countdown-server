@@ -120,6 +120,13 @@ if TYPE_CHECKING:
 
 bp = Blueprint("devices", __name__, url_prefix="/api/devices")
 
+
+@bp.errorhandler(device_locks.DeviceGoneError)
+def _gone(_error: device_locks.DeviceGoneError) -> ResponseReturnValue:
+    """Answer 404 for a device deleted while its config was being saved."""
+    return jsonify(error="not found"), 404
+
+
 # Where the admin approves a touchscreen that joined the tailnet with a key from here (issue_tailscale_key).
 TAILSCALE_MACHINES_URL = "https://login.tailscale.com/admin/machines"
 # ConfigResponse's members, by their tag, `type`.
@@ -339,31 +346,43 @@ def put_config(device_id: str) -> ResponseReturnValue:
         return jsonify(error="only a paired touchscreen saves its own config; set it up on the settings site"), 409
     if not accounts.approves_device_save(device):
         return jsonify(error="the device's owner hasn't approved this save"), 403
-    with device_locks.saving(device_id) as config:
+    if_match = request.headers.get("If-Match")
+
+    def change(config: DeviceConfig) -> tuple[ResponseReturnValue | None, bool]:
         current = renderer_config.build(config, pairing_code=None)
-        if_match = request.headers.get("If-Match")
         if if_match is not None and config_sections.version_of(current) not in _etags(if_match):
-            return _stale()
-        sent = parsed_json(Config).root
+            return _stale(), False
+        # A copy each time: a save made meanwhile runs the change again.
+        sent = parsed_json(Config).root.model_copy(deep=True)
         _keep_left_out(sent, current)
         changed = sorted(
             name
             for name in type(current).model_fields.keys() - IGNORED_HERE
             if name in sent.model_fields_set and getattr(sent, name) != getattr(current, name)
         )
-        # What the providers fetch for it changes with its podcasts and its bike share.
-        subscribed = bool({"podcasts", "bikes"} & set(changed))
         if reason := _save_own(config, sent, changed):
-            db.session.rollback()
-            return jsonify(error=reason), 400
-        db.session.commit()
-        # Every screen's copy, as a save on the settings site does (the render pool never draws a touchscreen, so
-        # there's nothing to queue). A change to its podcasts is the NRK provider's to read, and to its bike share the
-        # bike-share provider's, from the subscriptions.
-        if subscribed:
-            _write_subscriptions_to_redis()
-        config_store.publish_all()
-        return _saved(config)
+            return (jsonify(error=reason), 400), False
+        # What the providers fetch for it changes with its podcasts and its bike share.
+        return None, bool({"podcasts", "bikes"} & set(changed))
+
+    try:
+        refused, subscribed = device_locks.save(device_id, change, keep=_kept)
+    except device_locks.ChangedError:
+        return _stale()
+    if refused is not None:
+        return refused
+    # Every screen's copy, as a save on the settings site does (the render pool never draws a touchscreen, so
+    # there's nothing to queue). A change to its podcasts is the NRK provider's to read, and to its bike share the
+    # bike-share provider's, from the subscriptions.
+    if subscribed:
+        _write_subscriptions_to_redis()
+    config_store.publish_all()
+    return _saved(db.session.get_one(DeviceConfig, device_id))
+
+
+def _kept(outcome: tuple[ResponseReturnValue | None, bool]) -> bool:
+    """Whether a change (a refusal or None, and a flag) is to be saved: it wasn't refused."""
+    return outcome[0] is None
 
 
 @bp.put("/config/<section>")
@@ -381,7 +400,7 @@ def put_config(device_id: str) -> ResponseReturnValue:
         HTTP_503=ErrorBody,
     )
 )
-def put_config_section(device_id: str, section: str, *, by_device: bool) -> ResponseReturnValue:  # noqa: PLR0911 -- an answer per failure
+def put_config_section(device_id: str, section: str, *, by_device: bool) -> ResponseReturnValue:
     """Replace one section of the device's config whole (config_sections), and answer the config as saved.
 
     Needs If-Match, the version the change was made to (428 without): a stale one is a 409, so the caller reloads
@@ -400,10 +419,11 @@ def put_config_section(device_id: str, section: str, *, by_device: bool) -> Resp
     if_match = request.headers.get("If-Match")
     if if_match is None:
         return jsonify(error="send the config's version (its ETag) as If-Match"), 428
-    with device_locks.saving(device_id) as config:
+
+    def change(config: DeviceConfig) -> tuple[ResponseReturnValue | None, bool]:
         current = renderer_config.build(config, pairing_code=None)
         if config_sections.version_of(current) not in _etags(if_match):
-            return _stale()
+            return _stale(), False
         body = request.get_json(silent=True)
         # A null clears a section that may be none (lights, bikes); for any other, and for a body that isn't JSON, a
         # 400.
@@ -413,14 +433,18 @@ def put_config_section(device_id: str, section: str, *, by_device: bool) -> Resp
                 raise ValueError  # noqa: TRY301 -- the same answer as a section the model refuses
             spliced = model.model_validate({**current.model_dump(mode="json"), section: body})
         except ValueError:  # pydantic's ValidationError is one
-            return jsonify(error=f"not a {section} the contract allows for a {device.type}"), 400
+            return (jsonify(error=f"not a {section} the contract allows for a {device.type}"), 400), False
         turned = isinstance(spliced, EpaperConfig) and spliced.style.orientation != config.orientation
-        if refused := _set_section(config, section, getattr(spliced, section)):
-            db.session.rollback()
-            return refused
-        db.session.commit()
-        _publish_saved(device_id, turned=turned)
-        return _saved(config)
+        return _set_section(config, section, getattr(spliced, section)), turned
+
+    try:
+        refused, turned = device_locks.save(device_id, change, keep=_kept)
+    except device_locks.ChangedError:
+        return _stale()
+    if refused is not None:
+        return refused
+    _publish_saved(device_id, turned=turned)
+    return _saved(db.session.get_one(DeviceConfig, device_id))
 
 
 def _refused_own_save(device: Device) -> ResponseReturnValue | None:

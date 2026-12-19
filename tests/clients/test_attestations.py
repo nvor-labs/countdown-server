@@ -179,6 +179,30 @@ def test_a_bundle_given_only_by_address_is_fetched_and_unpacked(sigstore):
     assert [bundle for bundle, _ in sigstore.seen] == [small]
 
 
+@responses.activate
+def test_a_bundle_too_large_is_let_go_of_unread(sigstore, monkeypatch):
+    responses.get(API_URL, json={"attestations": [{"bundle_url": "https://blobs.example/1.json.sn"}]})
+    responses.get("https://blobs.example/1.json.sn", body=b"x" * (attestations.MAX_BUNDLE + 2))
+    answered = []
+    real = attestations.requests.get
+    monkeypatch.setattr(attestations.requests, "get", lambda *a, **kw: answered.append(real(*a, **kw)) or answered[-1])
+
+    with pytest.raises(attestations.AttestationError, match="no attestation"):
+        attestations.verify(DIGEST)
+
+    assert answered[1].raw.closed
+
+
+@responses.activate
+def test_a_bundle_address_that_redirects_isnt_followed(sigstore):
+    responses.get(API_URL, json={"attestations": [{"bundle_url": "https://blobs.example/1.json.sn"}]})
+    responses.get("https://blobs.example/1.json.sn", status=302, headers={"Location": "https://elsewhere.example/"})
+
+    with pytest.raises(attestations.AttestationsUnavailableError):
+        attestations.verify(DIGEST)
+    assert [call.request.url for call in responses.calls][-1] == "https://blobs.example/1.json.sn"
+
+
 @pytest.mark.parametrize(
     "entry",
     [
@@ -267,6 +291,8 @@ def _certificate(signer=RELEASE, run=RELEASE, repository=REPO, issuer=ISSUER):
         # A reusable workflow the release calls signs as itself, in a run that is the release's.
         {"signer": f"{REPO}/.github/workflows/bundle.yml@refs/heads/main"},
         {"signer": f"{REPO}/.github/workflows/wizard.yaml@refs/tags/v2.54.0", "run": RELEASE},
+        # A release run by a tag's push.
+        {"run": f"{REPO}/.github/workflows/release.yml@refs/tags/v2.54.0-beta"},
     ],
 )
 def test_the_release_workflow_and_what_it_calls_are_the_repositorys_own(claims):
@@ -285,6 +311,10 @@ def test_the_release_workflow_and_what_it_calls_are_the_repositorys_own(claims):
         # One of the repository's workflows, but not in a release's run.
         {"run": f"{REPO}/.github/workflows/e2e.yml@refs/heads/main"},
         {"run": f"{REPO}/.github/workflows/release.yml.evil@refs/heads/main"},
+        # The release workflow, but run from a branch other than main, or a pull request.
+        {"run": f"{REPO}/.github/workflows/release.yml@refs/heads/feature"},
+        {"run": f"{REPO}/.github/workflows/release.yml@refs/heads/main-not"},
+        {"run": f"{REPO}/.github/workflows/release.yml@refs/pull/1/merge"},
         {"run": None},
         {"signer": None},
         {"signer": f"{REPO}/scripts/release.yml@refs/heads/main"},

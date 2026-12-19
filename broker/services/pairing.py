@@ -23,6 +23,7 @@ from broker.models import Device, PairingCode, PendingPairing
 from broker.services import (
     assignments,
     device_keys,
+    device_locks,
     pairing_key,
     render_jobs,
     render_screens,
@@ -55,15 +56,17 @@ def pair_by_token(user: str, token: str, wizard_tag: str | None = None) -> str:
     if someone else owns it. Pairing again as the same user is fine. `wizard_tag` is the release the link said a
     touchscreen runs (wizard_bundles.tag_of), kept for its phone wizard in place of whatever an earlier pairing left.
     """
-    device = db.session.scalar(select(Device).where(Device.pairing_token == token))
-    if device is None:
+    device_id = db.session.scalar(select(Device.device_id).where(Device.pairing_token == token))
+    if device_id is None:
         return "waiting"
-    if device.owner not in (None, user):
-        return "taken"
-    previous = _pair(device, user)
-    _set_wizard(device, wizard_tag)
-    db.session.commit()
-    _after_pairing(device.device_id, previous, user)
+    with device_locks.held(device_id):
+        device = db.session.get_one(Device, device_id)
+        if device.owner not in (None, user):
+            return "taken"
+        previous = _pair(device, user)
+        _set_wizard(device, wizard_tag)
+        db.session.commit()
+    _after_pairing(device_id, previous, user)
     return "paired"
 
 
@@ -189,17 +192,24 @@ def redeem_code(code: str, user: str, wizard_tag: str | None = None) -> str | No
     None if the code is unknown or expired. Each code works once. A code is proof of being at the
     device, so it also hands a device that already has an owner to a new one. `wizard_tag` is as pair_by_token's.
     """
-    pairing_code = db.session.get(PairingCode, code)
-    if pairing_code is None or pairing_code.expires_at < datetime.now(UTC):
+    device_id = db.session.scalar(select(PairingCode.device_id).where(PairingCode.code == code))
+    if device_id is None:
         return None
-
-    device_id = pairing_code.device_id
-    # By itself first, so a second redeem of the same code racing this one fails at the commit rather than pairing too.
-    db.session.delete(pairing_code)
-    device = db.session.get_one(Device, device_id)
-    previous = _pair(device, user)  # and the device's other codes
-    _set_wizard(device, wizard_tag)
-    db.session.commit()
+    # The lock before the first write: a save holding it may be waiting to write too.
+    with device_locks.held(device_id):
+        # Conditional, so of two redeems racing on one code only one gets the device.
+        spent = db.session.scalar(
+            delete(PairingCode)
+            .where(PairingCode.code == code, PairingCode.expires_at >= datetime.now(UTC))
+            .returning(PairingCode.device_id)
+        )
+        if spent is None:
+            db.session.rollback()
+            return None
+        device = db.session.get_one(Device, device_id)
+        previous = _pair(device, user)  # and the device's other codes
+        _set_wizard(device, wizard_tag)
+        db.session.commit()
     _after_pairing(device_id, previous, user)
     return device_id
 
@@ -291,13 +301,15 @@ def claim_pending(user: str) -> str | None:
     pending = db.session.get(PendingPairing, user)
     if pending is None:
         return None
-    db.session.delete(pending)
-    device = db.session.get(Device, pending.device_id)
-    if pending.expires_at < datetime.now(UTC) or device is None or device.owner not in (None, user):
+    device_id = pending.device_id
+    with device_locks.held(device_id):
+        db.session.delete(pending)
+        device = db.session.get(Device, device_id)
+        if pending.expires_at < datetime.now(UTC) or device is None or device.owner not in (None, user):
+            db.session.commit()
+            return None
+        previous = _pair(device, user)
+        _set_wizard(device, pending.wizard_tag)
         db.session.commit()
-        return None
-    previous = _pair(device, user)
-    _set_wizard(device, pending.wizard_tag)
-    db.session.commit()
-    _after_pairing(device.device_id, previous, user)
-    return device.device_id
+    _after_pairing(device_id, previous, user)
+    return device_id

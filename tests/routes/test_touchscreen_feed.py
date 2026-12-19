@@ -32,16 +32,17 @@ class Clock:
         self.now = 1000.0
         self.between = lambda _now: None
 
-    def sleep(self, seconds):
+    def wait(self, replaced, seconds):
         self.now += seconds
         self.between(self.now)
+        return replaced.is_set()
 
 
 @pytest.fixture
 def clock(monkeypatch):
     stand_in = Clock()
     monkeypatch.setattr(feed, "clock", lambda: stand_in.now)
-    monkeypatch.setattr(feed, "sleep", stand_in.sleep)
+    monkeypatch.setattr(feed, "wait", stand_in.wait)
     return stand_in
 
 
@@ -175,3 +176,24 @@ def test_its_podcasts_are_the_ones_getpodcasts_answers(app, client, device, cloc
 
     assert [data for name, data in events if name == "podcasts"] == [podcasts["value"]]
     assert client.get("/api/devices/podcasts", headers=_auth()).get_json() == podcasts["value"]
+
+
+def test_a_device_opening_one_stream_too_many_ends_its_oldest(client, device, clock):
+    streams = [iter(client.get("/api/devices/feed", headers=_auth()).response) for _ in range(feed.MOST_STREAMS + 1)]
+    for stream in streams:
+        next(stream)  # the stream starts: its retry field
+
+    assert feed.open_streams(device) == feed.MOST_STREAMS
+    oldest = b"".join(streams[0]).decode()
+    assert "event: weather" in oldest
+    # It ended at its next read rather than lasting its lifetime.
+    assert clock.now == pytest.approx(1000 + feed.POLL_S)
+    for stream in streams[1:]:
+        stream.close()
+    assert feed.open_streams(device) == 0
+
+
+def test_a_stream_that_ends_lets_go_of_its_place(client, device, clock):
+    _messages(client.get("/api/devices/feed", headers=_auth()))
+
+    assert feed.open_streams(device) == 0

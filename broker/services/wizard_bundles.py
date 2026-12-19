@@ -10,9 +10,10 @@ checked against its attestation (clients/attestations.py: built by the-max-mix's
 a folder beside the others and renamed into place, so Caddy never serves half of one. A bundle that fails any of that
 is never unpacked, and there is no falling back to another version's: the phone is told, and can try again.
 
-The fetch runs on a thread of its own, and the phone's page asks how it stands (`state`). One fetch a tag at a time,
-whichever worker or thread asks: the claim is a key in Redis (FETCHING), which lapses by itself if the fetch dies with
-its process. A failure is kept there too for a while (FAILED), until the phone asks again (`retry`) or it lapses.
+The fetch runs on a thread of its own, at most MOST_FETCHES at once (more is "failed", for the phone to try again), and
+the phone's page asks how it stands (`state`). One fetch a tag at a time, whichever worker or thread asks: the claim is
+a key in Redis (FETCHING), which lapses by itself if the fetch dies with its process. A failure is kept there too for a
+while (FAILED), until it lapses or the phone asks again (`retry`), which fetches again once a RETRY_AFTER_S at most.
 These keys are the broker's own, not the store contract's: countdown never reads them.
 """
 
@@ -24,6 +25,7 @@ import secrets
 import shutil
 import tarfile
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Literal
 
@@ -59,7 +61,15 @@ DOWNLOAD_S = 60
 FETCHING_TTL_S = 180
 # How long a failure is remembered, so every poll of a waiting page isn't another download.
 FAILED_TTL_S = 600
+# How soon after one retry another fetches again, whoever asks.
+RETRY_AFTER_S = 60
+# How many fetches run at once, whichever tags: each holds an archive in memory.
+MOST_FETCHES = 2
 FETCHING, FAILED = "fetching", "failed"
+
+
+_pool = ThreadPoolExecutor(max_workers=MOST_FETCHES, thread_name_prefix="wizard")
+_room = threading.BoundedSemaphore(MOST_FETCHES)
 
 
 class BundleError(Exception):
@@ -110,25 +120,47 @@ def ensure(tag: str) -> State:
     except RedisError:
         return "failed"
     if claimed:
-        # The app itself, not the proxy to it, which is only good on this thread.
-        _start(current_app._get_current_object(), tag)  # noqa: SLF001  # ty: ignore[missing-attribute]
+        try:
+            # The app itself, not the proxy to it, which is only good on this thread.
+            _start(current_app._get_current_object(), tag)  # noqa: SLF001  # ty: ignore[missing-attribute]
+        except _BusyError:
+            _note(tag, failed=False)
+            return "failed"
     return state(tag) or "fetching"
 
 
 def retry(tag: str) -> State:
-    """Forget that the tag's bundle failed, and fetch it again."""
+    """Forget that the tag's bundle failed, and fetch it again, unless that was done in the last RETRY_AFTER_S."""
     try:
         redis = _redis()
-        if redis.get(_key(tag)) == FAILED:
+        # Once a RETRY_AFTER_S at most, whoever asks: until then a failure stands.
+        if redis.get(_key(tag)) == FAILED and redis.set(_retried_key(tag), "1", nx=True, ex=RETRY_AFTER_S):
             redis.delete(_key(tag))
     except RedisError:
         return "failed"
     return ensure(tag)
 
 
+class _BusyError(Exception):
+    """MOST_FETCHES are running already."""
+
+
 def _start(app: Flask, tag: str) -> None:
-    """Run the fetch on a thread of its own (the tests run it in place)."""
-    threading.Thread(target=_run, args=(app, tag), name=f"wizard-{tag}", daemon=True).start()
+    """Run the fetch on a thread of the pool's (the tests run it in place); _BusyError if there's no room for it."""
+    if not _room.acquire(blocking=False):
+        raise _BusyError
+    try:
+        _pool.submit(_run_in_room, app, tag)
+    except BaseException:
+        _room.release()
+        raise
+
+
+def _run_in_room(app: Flask, tag: str) -> None:
+    try:
+        _run(app, tag)
+    finally:
+        _room.release()
 
 
 def _run(app: Flask, tag: str) -> None:
@@ -270,3 +302,7 @@ def _redis() -> Redis:
 
 def _key(tag: str) -> str:
     return f"broker:wizard:{tag}"
+
+
+def _retried_key(tag: str) -> str:
+    return f"broker:wizard-retried:{tag}"

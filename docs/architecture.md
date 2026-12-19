@@ -280,9 +280,9 @@ sequenceDiagram
 - **Unpacking is defensive too**: only files and folders, no links, absolute paths or `..`, capped in size and count,
   into a dot-named folder beside the others (Caddy hides those) which is renamed into place when it is whole.
 - **One fetch a tag.** The claim is a key in Redis (`broker:wizard:<tag>`, the broker's own, not the store
-  contract's), so two phones pairing at once, or two workers, share one download. It runs on a thread of its own; the
-  phone's page asks how it stands. A claim lapses by itself if its process died, and a failure is remembered for ten
-  minutes or until the phone tries again.
+  contract's), so two phones pairing at once, or two workers, share one download. It runs on a thread of its own, two
+  at most at once; the phone's page asks how it stands. A claim lapses by itself if its process died, and a failure is
+  remembered for ten minutes or until the phone tries again, which downloads again once a minute at most.
 - **Caddy serves `/wizard/*`** on the settings site from the `countdown_wizard` volume (`docker-compose.yml`), which
   the broker mounts read-write and Caddy read-only, behind the same login as everything else there. The hashed files
   under a bundle's `assets/` are cached for good; its page is checked every time. In dev the reverse proxy is
