@@ -61,15 +61,15 @@ def test_the_api_name_answers_404_and_the_old_name_redirects_to_the_settings_sit
     assert labels["caddy_4.handle.redir"] == "https://${APP_HOST}{uri}"
 
 
-def test_sign_up_is_public_but_adding_a_screen_is_not():
-    """/pair is where a visitor registers with Pocket ID; /pair/add and /pair/token need the login."""
+def test_pairing_a_screen_needs_the_login():
+    """/pair is where a screen sends its owner's browser, and /pair/add and /pair/token pair it."""
     labels = _labels("countdown-server")
-    public = labels["caddy_0.@pair.path"].split() + labels["caddy_0.@public.path"].split()
-    assert "/pair" in public
-    assert not any(fnmatchcase(route, pattern) for route in ("/pair/add", "/pair/token") for pattern in public)
+    matchers = [value for key, value in labels.items() if re.fullmatch(r"caddy_0\.@\w+\.path", key)]
+    patterns = " ".join(matchers).split()
+    assert not any(fnmatchcase(route, p) for route in ("/pair", "/pair/add", "/pair/token") for p in patterns)
 
 
-def test_only_sign_up_about_the_touchscreens_people_pages_and_static_files_skip_the_login():
+def test_only_about_the_touchscreens_people_pages_and_static_files_skip_the_login():
     labels = _labels("countdown-server")
     # /spotify/sign-in is where one of a touchscreen's people's phone signs them in to Spotify: the household has no
     # accounts, and the code in the link is what lets them in (broker/routes/spotify_sign_in_page.py).
@@ -85,7 +85,7 @@ def test_only_sign_up_about_the_touchscreens_people_pages_and_static_files_skip_
     assert "caddy_0.handle_4" not in labels
     assert labels["caddy_0.handle_4.import"] == "countdown_auth"
     assert labels["caddy_0.handle_4.reverse_proxy"] == "{{upstreams 5000}}"
-    assert not any(key.startswith(f"caddy_0.handle_{n}.import") for key in labels for n in (0, 1, 3))
+    assert not any(key.startswith(f"caddy_0.handle_{n}.import") for key in labels for n in (1, 3))
     assert not any(key.startswith("caddy_0.handle_5") for key in labels)
 
 
@@ -109,7 +109,7 @@ def test_the_phone_wizards_are_served_by_caddy_from_their_volume_behind_the_logi
     assert labels["caddy_0.@wizard_pages.path"] == "/wizard/*"
     assert labels["caddy_0.@wizard_pages.not"] == "path /wizard/*/assets/*"
     # Not public, and nothing the broker serves is under it.
-    public = labels["caddy_0.@pair.path"].split() + labels["caddy_0.@public.path"].split()
+    public = labels["caddy_0.@public.path"].split()
     assert not any(fnmatchcase("/wizard/v1.0.0/index.html", pattern) for pattern in public)
     assert not [rule.rule for rule in app.url_map.iter_rules() if rule.rule.startswith("/wizard")]
 
@@ -171,21 +171,6 @@ def test_the_login_headers_are_stripped_from_every_request():
     for site in ("caddy_0", "caddy_2"):
         stripped = {value for key, value in labels.items() if key.startswith(f"{site}.request_header_")}
         assert {f"-{header}" for header in snippet} <= stripped, site
-
-
-def test_sign_up_asks_the_login_who_is_calling_but_serves_the_page_either_way():
-    """/pair is public, yet a signed-in visitor gets the Remote-* headers (so a second screen needs no form)."""
-    labels = _labels("countdown-server")
-    prefix = "caddy_0.handle_0.forward_auth"
-    assert labels["caddy_0.@pair.path"] == "/pair"
-    assert labels["caddy_0.handle_0"] == "@pair"
-    assert labels[prefix] == "countdown-tinyauth:3000"
-    assert labels[f"{prefix}.uri"] == "/api/auth/caddy"
-    assert set(labels[f"{prefix}.copy_headers"].split()) == LOGIN_HEADERS
-    # Any refusal from the login carries on without headers: the matched response needs a route, or it is sent on.
-    assert labels[f"{prefix}.@anonymous.status"] == "3xx 4xx 5xx"
-    assert labels[f"{prefix}.handle_response"] == "@anonymous"
-    assert f"{prefix}.handle_response.vars" in labels
 
 
 def test_bare_domain_redirects_to_the_settings_site():
@@ -259,7 +244,7 @@ def test_the_settings_site_answers_404_for_the_internal_api(app):
     for route in _internal_routes(app):
         assert _covered(route, internal), route
         # And no handle before it sends it anywhere else.
-        for matcher in ("@pair", "@public", "@wizard"):
+        for matcher in ("@public", "@wizard"):
             assert not _covered(route, labels[f"caddy_0.{matcher}.path"].split()), (route, matcher)
 
 

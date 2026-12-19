@@ -14,7 +14,7 @@ it; [the database](database.md) has the tables.
 | **The bikes map provider** | this repository, the broker's image | The Bikes tab's maps, cut from Protomaps' planet build into a volume the broker serves, so it runs here. It asks the broker for the positions over its internal API (`/internal/providers/*`, `broker/routes/internal`): it has no database, no key and none of the broker's other secrets. |
 | **Caddy** | this repository (prod) or home-stack (dev) | caddy-docker-proxy: TLS and routing, from the Docker labels on each service, and the sign-in gate for browser pages. |
 | **Tinyauth** | this repository (prod) or home-stack (dev) | Answers Caddy's forward auth: checks the visitor's Pocket ID login and group against each app's `tinyauth.apps.*` labels, and passes the user on in `Remote-*` headers. |
-| **Pocket ID** | this repository (prod) or home-stack (dev) | The passkey-only identity provider, at `id.<domain>`. Users sign up and in here; the broker adds sign-ups to the `countdown` group through its API. |
+| **Pocket ID** | this repository (prod) or home-stack (dev) | The passkey-only identity provider, at `id.<domain>`. Users sign in here, with accounts an admin makes beforehand; the broker reads their groups through its API. |
 | **Redis** | this repository | The store between the broker, the providers and the render pool. A cache: nothing on disk. |
 | **Fluent Bit, VictoriaLogs, VictoriaMetrics** | this repository | Logs and metrics from the containers, the render pool and the screens. |
 | **countdown-api** | [countdown-api](https://github.com/nvor-labs/countdown-api), the `vendor/countdown-api` submodule | The store contract: every Redis key shared with countdown, the models of their values, and the fixtures both sides test against. |
@@ -91,7 +91,7 @@ Caddy routes by name first. `api.<domain>` (`API_HOST`) is the screens' API: the
 `/api/devices/*`) and the status endpoint (`/api/status/*`) go straight to the broker, which checks the bearer secret
 itself, and anything else there is a 404. `app.<domain>` (`APP_HOST`) is the settings site: every path asks Tinyauth
 first (group `countdown`), then passes its `Remote-*` headers (`Remote-Sub`, `Remote-Name`, ...) to the broker, except
-the sign-up page `/pair`, the `/about` page and `/static/*`, which are public. `auth.<domain>` (`LEGACY_HOST`) is the
+the Spotify sign-in (`/spotify/sign-in`), the `/about` page and `/static/*`, which are public. `auth.<domain>` (`LEGACY_HOST`) is the
 name both shared before: it still answers the screens' API, for boards flashed then, and redirects everything else to
 `app.<domain>`. Caddy strips those headers from
 every incoming request, and the broker is reachable only over the `edge` network, which is what makes it safe for the
@@ -120,7 +120,7 @@ broker to trust them. The broker has no user table: the Pocket ID user id is sto
 | **`FLASK_SECRET_KEY`** | operator | OpenBao (`broker.env`) | Signs the session cookie, which holds only the Spotify OAuth state. |
 | **`STATUS_TOKEN`** | operator | OpenBao (`broker.env`) | Bearer for `GET /api/status/devices`. |
 | **`INTERNAL_API_TOKEN`** | operator | OpenBao (`internal.env`), given to the broker, the bikes map provider and countdown's providers | Bearer the providers call `/internal/providers/*` with (`broker/internal_auth.py`). Unset, that API answers 503. Never logged; Caddy never sends `/internal/*` to the broker. |
-| **`POCKET_ID_API_KEY`** | operator | OpenBao (`broker.env`) | A Pocket ID admin API key, which the sign-up flow uses to create users and add them to the `countdown` group (`POCKET_ID_COUNTDOWN_GROUP_ID`). |
+| **`POCKET_ID_API_KEY`** | operator | OpenBao (`broker.env`) | A Pocket ID admin API key, with only the scope `users:read`: which groups a touchscreen's owner is in. |
 | **Tinyauth's Pocket ID client** | operator | OpenBao (`tinyauth.env`) | The OIDC client id and secret Pocket ID issued for Tinyauth. |
 | **Pocket ID's `ENCRYPTION_KEY`** | operator | OpenBao (`pocket-id.env`) | Encrypts what Pocket ID stores. Never changed after first start. |
 | **`REDIS_PASSWORD`** | operator | OpenBao (`redis.env`) | Used by everything that talks to Redis, including countdown. |
@@ -154,7 +154,7 @@ sequenceDiagram
         S->>B: POST /api/frame
         B-->>S: 404, try again in 10 s
     and The phone signs in
-        P->>A: no session yet, so Tinyauth sends it to sign in or sign up
+        P->>A: no session yet, so Tinyauth sends it to sign in
         A-->>P: back to /pair?t=TOKEN
     end
     P->>B: POST /pair/token
@@ -272,10 +272,6 @@ sequenceDiagram
   and keeps it only if it has a release's shape (`vX.Y.Z`, or a `-beta` of it). The folder and the address are built
   from that tag (`broker/services/wizard_bundles.py`). A touchscreen that says no such version gets a page asking for
   it to be updated and scanned again: no other version's wizard stands in.
-- **Signing up on the way keeps the version.** The sign-up page (`/pair`) takes the same `?v=`, checks it the same
-  way and keeps the tag with the reservation (`pending_pairings.wizard_tag`); the touchscreen takes it when its new
-  owner first arrives signed in, and Pocket ID sends them back to `/device/<id>/setup`, not to the settings. The
-  links through the login (for someone who has an account) carry `v` on to `/pair/add`.
 - **A bundle is verified before it is unpacked** (`broker/clients/attestations.py`). GitHub's attestations API is asked
   for the archive's SHA-256 (public, no token), and one of its attestations has to hold up: a Sigstore bundle that
   verifies against the public-good trust root (the `sigstore` library), whose certificate was issued to GitHub Actions

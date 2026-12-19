@@ -196,15 +196,6 @@ def test_a_new_screen_paired_by_code_starts_with_them(app, client, register_devi
     assert config_of(device_id)["style"]["drawing"] == "card"
 
 
-def test_a_screen_reserved_at_sign_up_starts_with_them_once_claimed(app, register_device, saved_epaper):
-    device_id, _ = register_device(OTHER_SECRET)
-    with app.app_context():
-        assert pairing.reserve_for_signup_by_token(_token(OTHER_SECRET), USER) == device_id
-        assert pairing.claim_pending(USER) == device_id
-
-    assert _settings(app, device_id, EPAPER) == EPAPER
-
-
 def test_a_touchscreen_registered_through_the_login_starts_with_its_types(app, client):
     _keep(app, "touchscreen", TOUCHSCREEN)
 

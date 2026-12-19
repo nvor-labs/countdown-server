@@ -57,8 +57,6 @@ class Device(Model):
 
     config: Mapped[DeviceConfig | None] = relationship(back_populates="device", cascade="all, delete-orphan")
     pairing_codes: Mapped[list[PairingCode]] = relationship(back_populates="device", cascade="all, delete-orphan")
-    # The sign-ups it is held for until they first sign in (services/pairing.py).
-    pending_pairings: Mapped[list[PendingPairing]] = relationship(back_populates="device", cascade="all, delete-orphan")
     # A touchscreen's one Spotify Soloist API key, its owner's (services/soloist.py).
     soloist_key: Mapped[SoloistKey | None] = relationship(back_populates="device", cascade="all, delete-orphan")
     # Its people's Spotify sign-ins on their phones, until each is answered (services/spotify_sign_in.py).
@@ -132,21 +130,6 @@ class DeviceUser(Model):
     role: Mapped[DeviceRole] = mapped_column(String)
 
     device: Mapped[Device] = relationship(back_populates="users")
-
-
-class PendingPairing(Model):
-    """A sign-up that has entered a device's code but not yet signed in: the device goes to that user when they do."""
-
-    __tablename__ = "pending_pairings"
-
-    # The Pocket ID user created for the sign-up, as Tinyauth will later forward it (auth.current_user).
-    user_id: Mapped[str] = mapped_column(String, primary_key=True)
-    device_id: Mapped[str] = mapped_column(ForeignKey("devices.device_id", ondelete="CASCADE"))
-    expires_at: Mapped[datetime] = mapped_column(UTCDateTime)
-    # The release tag the sign-up's link said a touchscreen runs (Device.wizard_tag), kept until the device is theirs.
-    wizard_tag: Mapped[str | None] = mapped_column(String)
-
-    device: Mapped[Device] = relationship(back_populates="pending_pairings")
 
 
 class PairingCode(Model):

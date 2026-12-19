@@ -139,7 +139,3 @@ def test_the_settings_sites_own_pages_look_as_they_did(app, client, path):
     _paired(app, client)
 
     assert STYLESHEET not in _html(client.get(path))
-
-
-def test_the_sign_up_page_looks_as_it_did(anonymous_client):
-    assert _is_site_look(_html(anonymous_client.get(f"/pair?t={token_for_secret(SECRET)}")))

@@ -12,7 +12,7 @@ from sqlalchemy import select
 from broker.auth import hash_secret
 from broker.clients.weather import GeocodingUnavailableError
 from broker.db import db
-from broker.models import Device, DeviceConfig, PendingPairing
+from broker.models import Device, DeviceConfig
 from broker.services import device_keys, pace, pairing, pairing_key, registration, render_screens, weather_place
 from broker.services.frame_record import FRAME_BYTES
 from broker.services.pair_throttle import MAX_REGISTRATION_LOCKOUT_SECONDS, REGISTRATIONS_PER_MINUTE, PairThrottle
@@ -147,43 +147,6 @@ def test_a_redis_failure_never_blocks_dropping_a_stale_screen(app, client, monke
         assert _register(client, "display-two-0123456789").status_code == 201
 
     assert _device(app, stale) is None
-
-
-def _hold_for_a_signup(app, device_id):
-    with app.app_context():
-        db.session.add(
-            PendingPairing(user_id="signup-1", device_id=device_id, expires_at=datetime.now(UTC) + timedelta(hours=1))
-        )
-        db.session.commit()
-
-
-def test_a_stale_screen_held_for_a_signup_is_dropped_with_its_hold(app, client, monkeypatch):
-    monkeypatch.setattr(registration, "MAX_UNPAIRED_SCREENS", 1)
-    stale = _register(client, "display-one-0123456789").get_json()["device_id"]
-    _hold_for_a_signup(app, stale)
-    with app.app_context():
-        db.session.get_one(Device, stale).created_at = (
-            datetime.now(UTC) - registration.UNPAIRED_TTL - timedelta(seconds=1)
-        )
-        db.session.commit()
-
-    assert _register(client, "display-two-0123456789").status_code == 201
-
-    assert _device(app, stale) is None
-    with app.app_context():
-        assert db.session.get(PendingPairing, "signup-1") is None
-
-
-def test_forgetting_a_screen_held_for_a_signup_drops_its_hold(app, client):
-    device_id = _register(client, DISPLAY).get_json()["device_id"]
-    _hold_for_a_signup(app, device_id)
-
-    with app.app_context():
-        registration.forget(db.session.get_one(Device, device_id))
-
-    assert _device(app, device_id) is None
-    with app.app_context():
-        assert db.session.get(PendingPairing, "signup-1") is None
 
 
 def test_a_paired_screen_never_expires(app, client):
