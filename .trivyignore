@@ -4,26 +4,6 @@
 # it gets re-checked rather than forgotten. Prefer merging Renovate's base-image bump (see renovate.json5)
 # and deleting the entry over extending the date.
 
-# fluent-bit: libzstd1 1.5.7+dfsg-1 (information disclosure through an uninitialized buffer), fixed in Debian as
-# 1.5.7+dfsg-1+deb13u1 but not in fluent/fluent-bit:5.2.1, the newest release, which is distroless (no apt to upgrade
-# it with). Fluent Bit here only compresses with gzip (fluent-bit.yaml). The broker and sqlite-web images upgrade
-# their Debian packages, so this entry only covers fluent-bit. Goes away with the next fluent-bit release.
-CVE-2026-124851 exp:2026-12-15
-
-# fluent-bit: libssl3t64 3.5.9-1~deb13u1 (denial of service through an unbounded QUIC frame, and through a memory leak
-# in QUIC), both fixed in Debian as 3.5.10-1~deb13u1 but not in fluent/fluent-bit:5.2.1, still the newest release and
-# distroless, as above. Fluent Bit here speaks no QUIC. The broker and sqlite-web images upgrade to the fix (their
-# APT_UPGRADES build arg), so these entries only cover fluent-bit.
-CVE-2026-107494 exp:2026-12-19
-CVE-2026-124709 exp:2026-12-19
-
-# fluent-bit: libc6 2.41-12+deb13u5 (OUTPUT_CHARSET is passed unsanitized to setuid programs, a local privilege
-# escalation for someone who can set the environment and run setuid programs there), fixed in Debian as
-# 2.41-12+deb13u6 (DSA-6693-1) but not in fluent/fluent-bit:5.2.1, still the newest release and distroless, as above.
-# Its container has no shell and no users to run anything in it. The broker and sqlite-web images upgrade to the fix,
-# so this entry only covers fluent-bit.
-CVE-2026-136270 exp:2026-12-23
-
 # caddy: busybox 1.37.0-r32 (heap overflows in wget's FTP resume and in the ash shell), fixed in Alpine 3.24 as
 # 1.37.0-r35, which is built for amd64 but not yet for arm64, the architecture Caddy ships for. Nothing in the image
 # runs wget over FTP, or a shell on input from outside. Goes away once Alpine publishes the arm64 package: the image's
