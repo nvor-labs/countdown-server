@@ -32,6 +32,9 @@ const STAGES = [
 ] as const;
 export type Stage = (typeof STAGES)[number];
 
+// What a browser says of a request the site's own page sent, which a change made with the login needs.
+const FROM_THE_SITE = { "Sec-Fetch-Site": "same-origin" };
+
 /** A touchscreen, played over the device API with a secret of its own, and its owner's requests beside it. */
 export class Touchscreen {
     private stage = -1;
@@ -46,8 +49,10 @@ export class Touchscreen {
     /** Register a new touchscreen and have it report on its setup, as one does as soon as it has registered. */
     static async register(request: APIRequestContext): Promise<Touchscreen> {
         const secret = `e2e-${randomUUID()}`;
+        // Without the test's login: a touchscreen's app registers with none.
         const response = await request.post("/api/devices/register", {
             data: { ...CONTRACT.registration, secret },
+            headers: { "Remote-Sub": "" },
         });
         expect(response.status()).toBe(201);
         const touchscreen = new Touchscreen(request, secret, (await response.json()).device_id);
@@ -82,7 +87,7 @@ export class Touchscreen {
 
     /** Call the phone wizard's API as its page does, with its owner's login. */
     async wizardApi(call: string, data: object = {}) {
-        return this.request.post(`${this.setupUrl}/api/${call}`, { data });
+        return this.request.post(`${this.setupUrl}/api/${call}`, { data, headers: FROM_THE_SITE });
     }
 
     private get auth() {
@@ -107,7 +112,7 @@ export class Touchscreen {
     async pair(user?: string, tag?: string): Promise<void> {
         const response = await this.request.post("/pair/token", {
             data: { token: this.pairingToken, ...(tag && { version: `${tag}+5e8c0aa` }) },
-            ...(user && { headers: { "Remote-Sub": user } }),
+            headers: { ...FROM_THE_SITE, ...(user && { "Remote-Sub": user }) },
         });
         expect(response.status()).toBe(200);
     }
