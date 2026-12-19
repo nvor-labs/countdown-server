@@ -5,17 +5,27 @@ refreshed in the broker alone. The Web API calls are countdown's music provider'
 them with the access token the broker hands it (broker/routes/internal/music.py).
 """
 
+import logging
 import threading
 import urllib.parse
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 
 import requests
 from countdown_api.models import SpotifyAccessToken
+from cryptography.fernet import InvalidToken
 from flask import current_app
 
 from broker.db import db
 from broker.models import SpotifyToken
 from broker.services import accounts
+
+if TYPE_CHECKING:
+    from collections.abc import Generator
+
+logger = logging.getLogger(__name__)
 
 # What a touchscreen (the Max Mix) plays and browses with, through its Web Playback SDK and the Web API.
 TOUCHSCREEN_SCOPES = frozenset(
@@ -40,8 +50,16 @@ SCOPE = " ".join(sorted(TOUCHSCREEN_SCOPES | {"user-top-read"}))
 AUTHORIZE_URL = "https://accounts.spotify.com/authorize"
 TOKEN_URL = "https://accounts.spotify.com/api/token"  # noqa: S105 -- a URL, not a password
 
-# Each account's refresh lock (_refresh_lock), and the lock that guards making them.
-_refresh_locks: dict[str, threading.Lock] = {}
+
+@dataclass
+class _Lock:
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    # The threads holding or waiting for it: it is dropped when the last lets go, so only accounts in use have one.
+    users: int = 0
+
+
+# Each account's refresh lock (_refresh_lock), and the lock that guards making and dropping them.
+_refresh_locks: dict[str, _Lock] = {}
 _refresh_locks_guard = threading.Lock()
 
 
@@ -57,7 +75,7 @@ def authorize_url(state: str) -> str:
     return f"{AUTHORIZE_URL}?{urllib.parse.urlencode(params)}"
 
 
-def exchange_code(user_id: str, code: str | None) -> None:
+def exchange_code(user_id: str, code: str) -> None:
     """Swap the code from Spotify's OAuth callback for tokens and store them against the user's account."""
     response = requests.post(
         TOKEN_URL,
@@ -97,7 +115,12 @@ def _store_tokens(user_id: str, payload: dict) -> None:
 
 def _existing_refresh_token(user_id: str) -> str | None:
     token = db.session.get(SpotifyToken, user_id)
-    return token.refresh_token if token else None
+    if token is None:
+        return None
+    try:
+        return token.refresh_token
+    except InvalidToken:
+        return None
 
 
 def _refresh_access_token(user_id: str, refresh_token: str) -> str:
@@ -127,13 +150,22 @@ def _get_access_token(device_id: str, margin: float = 30, *, force: bool = False
         token = db.session.get(SpotifyToken, user_id, populate_existing=True)
         if token is None:
             return None
+        try:
+            refresh_token, access_token = token.refresh_token, token.access_token
+        except InvalidToken:
+            # CREDENTIAL_ENCRYPTION_KEY changed since it was saved: as good as none, until they link it again.
+            logger.warning("A Spotify link won't decrypt; unlinking it")
+            db.session.delete(token)
+            db.session.commit()
+            return None
         if force or token.expires_at is None or token.expires_at - margin < datetime.now(UTC).timestamp():
-            return _refresh_access_token(user_id, token.refresh_token)
-        return token.access_token
+            return _refresh_access_token(user_id, refresh_token)
+        return access_token
 
 
-def _refresh_lock(user_id: str) -> threading.Lock:
-    """Return the lock that one account's refreshes take, so only one thread at a time refreshes its token.
+@contextmanager
+def _refresh_lock(user_id: str) -> Generator[None]:
+    """Hold the lock that one account's refreshes take for the block, so only one thread at a time refreshes its token.
 
     Spotify may send a new refresh token with a refresh, replacing the one sent with it: two at once could leave the
     stored one dead. So a touchscreen's token (GET /api/devices/spotify/token) and the music provider's
@@ -141,7 +173,16 @@ def _refresh_lock(user_id: str) -> threading.Lock:
     the token the other got. In-process locks are enough, as the broker runs one process (gunicorn.conf.py).
     """
     with _refresh_locks_guard:
-        return _refresh_locks.setdefault(user_id, threading.Lock())
+        entry = _refresh_locks.setdefault(user_id, _Lock())
+        entry.users += 1
+    try:
+        with entry.lock:
+            yield
+    finally:
+        with _refresh_locks_guard:
+            entry.users -= 1
+            if not entry.users:
+                del _refresh_locks[user_id]
 
 
 def provider_token(device_id: str, *, force_refresh: bool = False) -> str | None:

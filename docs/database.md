@@ -87,8 +87,8 @@ erDiagram
     }
     spotify_tokens {
         string user_id PK "the owner"
-        string refresh_token
-        string access_token
+        string refresh_token_encrypted
+        string access_token_encrypted
         float expires_at
     }
     glowmarkt_credentials {
@@ -167,7 +167,7 @@ erDiagram
 | `pairing_codes` | live code | 10 minutes, one use. Expired codes are swept whenever a new one is issued. |
 | `pending_pairings` | sign-up holding a device | A sign-up that entered a device's code (or came with its pairing token) but hasn't signed in yet: the device becomes theirs when they do (`services/pairing.claim_pending`). One a user; expired ones are swept when the next is made. |
 | `renderer_assignments` | paired screen | The screen's slug (its device id), which names it in `v1:render:screens` and in metrics. It never changes. |
-| `spotify_tokens` | linked Spotify account | Plaintext, with the scopes Spotify granted (`scope`, null for a link made before touchscreens). Refreshed by the music provider and the touchscreen token route. |
+| `spotify_tokens` | linked Spotify account | Its tokens, encrypted, with the scopes Spotify granted (`scope`, null for a link made before touchscreens). Refreshed by the music provider and the touchscreen token route. |
 | `glowmarkt_credentials` | linked Glowmarkt account | The password is encrypted. |
 | `github_tokens` | developer panel token | Encrypted. |
 | `parcel_keys` | parcel notices Parcel API key | Encrypted. |
@@ -185,8 +185,7 @@ erDiagram
   Unpairing or forgetting a screen leaves its owner's logins alone.
 
 - **Encryption.** The encrypted columns use Fernet with `CREDENTIAL_ENCRYPTION_KEY`. The screen secret is stored as an
-  unsalted SHA-256, which is enough for a long random string. The pairing token, pairing codes and Spotify tokens are
-  in the clear.
+  unsalted SHA-256, which is enough for a long random string. The pairing token and pairing codes are in the clear.
 - **Deleting.** Every table but the logins and the clips' hangs off `devices`. The clips' tables have no foreign key, so
   a forgotten touchscreen's clips are still purged from Matrix when they expire. The ORM cascades (every table's
   relationship on `Device` has `cascade="all, delete-orphan"`), so `flask devices forget` removes the device and all its

@@ -1090,3 +1090,82 @@ def test_0058_keeps_each_screens_config(app, register_device):
         upgrade()
         config = db.session.get_one(DeviceConfig, device_id)
         assert config.spotify_enabled
+
+
+def _at_0058_with_spotify_links(conn) -> None:
+    conn.exec_driver_sql(
+        "INSERT INTO spotify_tokens (user_id, refresh_token, access_token, expires_at, scope) "
+        "VALUES ('linked', 'refresh-1', 'access-1', 1793865600.5, 'streaming')"
+    )
+    conn.exec_driver_sql("INSERT INTO spotify_tokens (user_id, refresh_token) VALUES ('refresh-only', 'refresh-2')")
+
+
+def test_0059_encrypts_each_spotify_link(app):
+    with app.app_context():
+        downgrade(revision="0058")
+        with db.engine.begin() as conn:
+            _at_0058_with_spotify_links(conn)
+        upgrade()
+
+        with db.engine.begin() as conn:
+            rows = {
+                row[0]: tuple(row[1:])
+                for row in conn.exec_driver_sql(
+                    "SELECT user_id, refresh_token_encrypted, access_token_encrypted, expires_at, scope "
+                    "FROM spotify_tokens"
+                ).all()
+            }
+        linked = db.session.get_one(SpotifyToken, "linked")
+        refresh_only = db.session.get_one(SpotifyToken, "refresh-only")
+
+        assert "refresh-1" not in rows["linked"]
+        assert "access-1" not in rows["linked"]
+        assert rows["linked"][2:] == (1793865600.5, "streaming")
+        assert rows["refresh-only"][1] is None
+        assert (linked.refresh_token, linked.access_token) == ("refresh-1", "access-1")
+        assert (refresh_only.refresh_token, refresh_only.access_token) == ("refresh-2", None)
+
+
+def test_0059_refuses_to_run_without_the_key_while_there_are_links(app):
+    with app.app_context():
+        downgrade(revision="0058")
+        with db.engine.begin() as conn:
+            _at_0058_with_spotify_links(conn)
+        key = app.config.pop("CREDENTIAL_ENCRYPTION_KEY")
+        try:
+            # Through Alembic: flask_migrate's upgrade turns the error into an exit.
+            with pytest.raises(RuntimeError, match="CREDENTIAL_ENCRYPTION_KEY"):
+                command.upgrade(app.extensions["migrate"].migrate.get_config(), "head")
+        finally:
+            app.config["CREDENTIAL_ENCRYPTION_KEY"] = key
+        with db.engine.begin() as conn:
+            refresh = conn.exec_driver_sql("SELECT refresh_token FROM spotify_tokens ORDER BY user_id").scalars().all()
+
+    assert refresh == ["refresh-1", "refresh-2"]
+
+
+def test_0059_needs_no_key_without_links(app):
+    with app.app_context():
+        downgrade(revision="0058")
+        key = app.config.pop("CREDENTIAL_ENCRYPTION_KEY")
+        try:
+            upgrade()
+        finally:
+            app.config["CREDENTIAL_ENCRYPTION_KEY"] = key
+    assert _current_revision(app) == _head_revision(app)
+
+
+def test_0059_downgrade_gives_back_the_plaintext_tokens(app):
+    with app.app_context():
+        downgrade(revision="0058")
+        with db.engine.begin() as conn:
+            _at_0058_with_spotify_links(conn)
+        upgrade()
+        downgrade(revision="0058")
+        with db.engine.begin() as conn:
+            rows = conn.exec_driver_sql(
+                "SELECT user_id, refresh_token, access_token FROM spotify_tokens ORDER BY user_id"
+            ).all()
+        upgrade()
+
+    assert [tuple(row) for row in rows] == [("linked", "refresh-1", "access-1"), ("refresh-only", "refresh-2", None)]
