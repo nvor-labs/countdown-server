@@ -1,7 +1,6 @@
 """NRK's answers read into the contract's shapes (broker/services/podcasts.py), and the stored list a device reads."""
 
 import json
-import logging
 
 import fakeredis
 import pytest
@@ -52,54 +51,6 @@ def test_writes_a_position_as_nrk_takes_it(seconds, text):
 )
 def test_reads_nrks_progress(answer, progress):
     assert podcasts.progress_of(answer) == progress
-
-
-def test_keeps_only_the_podcasts_among_the_favourites():
-    assert podcasts.favourite_podcasts(fake_nrk.FAVOURITES) == ["dagsnytt_atten"]
-
-
-def test_reads_a_favourite_by_its_own_fields_too():
-    answer = [
-        {"type": "podcast", "podcastId": "abels_taarn"},
-        {"type": "podcast", "seriesId": "dagsnytt_atten"},
-        {"type": "podcast", "_links": {"podcasts": {"href": "/radio/catalog/podcast/urix"}}},
-    ]
-
-    assert podcasts.favourite_podcasts(answer) == ["abels_taarn", "dagsnytt_atten", "urix"]
-
-
-def test_a_favourites_own_id_is_never_taken_for_the_shows():
-    answer = [{"favouriteContentType": "podcast", "id": "a7d81f683cac07298dac2d189409e15f"}]
-
-    assert podcasts.favourite_podcasts(answer) == []
-
-
-def test_logs_a_favourite_it_cant_read_by_its_fields_only(caplog):
-    caplog.set_level(logging.WARNING)
-
-    assert podcasts.favourite_podcasts({"favourites": [{"name": "Someone's secret show"}]}) == []
-
-    assert "{name}" in caplog.text
-    assert "secret" not in caplog.text
-
-
-def test_makes_the_contracts_show_of_the_catalogue():
-    show = podcasts.show_of(
-        "dagsnytt_atten", fake_nrk.catalogue("dagsnytt_atten"), fake_nrk.episodes("dagsnytt_atten"), pinned=False
-    )
-    progress = podcasts.progress_by_episode(
-        fake_nrk.progresses("dagsnytt_atten"), [episode["id"] for episode in show["episodes"]]
-    )
-
-    made = podcasts.with_progress(show, progress)
-
-    expected = PODCASTS["value"]["shows"][0]
-    assert {**made, "episodes": None} == {**expected, "episodes": None}
-    # The dates in UTC, whatever NRK's offset.
-    assert [episode["published_at"] for episode in made["episodes"]] == [
-        episode["published_at"] for episode in expected["episodes"]
-    ]
-    assert made["episodes"] == expected["episodes"]
 
 
 def test_a_picture_is_the_one_about_600_wide():

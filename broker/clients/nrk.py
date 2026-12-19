@@ -8,8 +8,8 @@ for an access token at that refresh, as radio.nrk.no's pages do, and keeps them 
 `nrk-auth-v2` each time). What's kept is a Session: the cookies, the token, its expiry and NRK's id for the person
 (`sub`).
 
-The psapi (psapi.nrk.no) calls: the catalogue's shows, episodes, playback manifests and search need no login; the
-owner's favourites and listening progress (radio/userdata/<sub>/...) take the token as a bearer.
+The psapi (psapi.nrk.no) calls: playback manifests and search need no login; the owner's listening progress
+(radio/userdata/<sub>/...) takes the token as a bearer.
 
 Nothing here logs, and no error's message holds the cookie, token or anything NRK said: only which step failed and its
 status.
@@ -269,35 +269,6 @@ def _psapi(  # noqa: PLR0913 -- the request's parts
 def _segment(value: str) -> str:
     """Return a path segment, escaped: ids come from NRK and the device, and never make a path of their own."""
     return quote(value, safe="")
-
-
-def favourites(token: str, user_id: str) -> Any:  # noqa: ANN401 -- NRK's JSON
-    """Return the person's favourites as NRK answers them (radio.nrk.no's "Mitt innhold"), those they marked."""
-    path = f"/radio/userdata/{_segment(user_id)}/favourites"
-    params = {"favouriteType": "manual", "sortOrder": "descending", "pageSize": 50}
-    return _json(_psapi("GET", path, "the favourites", token=token, params=params), "the favourites")
-
-
-def podcast(podcast_id: str) -> dict[str, Any]:
-    """Return the catalogue's show (radio/catalog/podcast/<id>). NotFoundError for none."""
-    answer = _json(_psapi("GET", f"/radio/catalog/podcast/{_segment(podcast_id)}", "a show"), "a show")
-    return answer if isinstance(answer, dict) else {}
-
-
-def episodes(podcast_id: str, page_size: int) -> dict[str, Any]:
-    """Return the show's newest `page_size` episodes, newest first, as the catalogue answers them."""
-    path = f"/radio/catalog/podcast/{_segment(podcast_id)}/episodes"
-    answer = _json(_psapi("GET", path, "a show's episodes", params={"pageSize": page_size, "sort": "desc"}), "episodes")
-    return answer if isinstance(answer, dict) else {}
-
-
-def progresses(token: str, user_id: str, href: str) -> Any:  # noqa: ANN401 -- NRK's JSON
-    """Return the person's progress on a page of episodes: the `progresses` link that page has, for their id."""
-    path = href.replace("{userId}", _segment(user_id))
-    if not path.startswith("/radio/userdata/"):
-        msg = "a progresses link that isn't the person's userdata"
-        raise NrkError(msg)
-    return _json(_psapi("GET", path, "the progresses", token=token), "the progresses")
 
 
 def _progress_path(user_id: str, podcast_id: str, episode_id: str) -> str:

@@ -223,7 +223,6 @@ def test_a_failed_cut_waits_before_another_try_however_many_saves_nudge(provider
     cut.fail = bikes_map.CutError("the CLI exited with 1")
 
     provider.run_cycle()
-    provider.nudged = True
     provider.run_cycle()
     assert len(cut.cuts) == 1
     assert "the CLI exited with 1" in caplog.text

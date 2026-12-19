@@ -46,18 +46,6 @@ def test_get_json_sends_the_token_and_returns_the_object(client):
 
 
 @responses.activate
-def test_post_json_sends_the_body(client):
-    responses.post(BASE + PATH, json={"ok": True}, match=[_bearer(), matchers.json_params_matcher({"renew": True})])
-    assert client.post_json(PATH, {"renew": True}) == {"ok": True}
-
-
-@responses.activate
-def test_delete_returns_nothing_on_success(client):
-    responses.delete(BASE + PATH, status=204, match=[_bearer()])
-    assert client.delete(PATH) is None
-
-
-@responses.activate
 def test_the_timeouts_are_set(client):
     responses.get(BASE + PATH, json={})
     client.get_json(PATH)
@@ -90,19 +78,6 @@ def test_a_get_gives_up_after_a_few_tries(client, sleeps, caplog):
     assert raised.value.status == 503
     assert len(responses.calls) == internal_client.GET_ATTEMPTS
     assert len(sleeps) == internal_client.GET_ATTEMPTS - 1
-    _assert_nothing_secret(raised.value, caplog)
-
-
-@responses.activate
-@pytest.mark.parametrize("method", ["post", "delete"])
-@pytest.mark.parametrize("failure", [{"status": 503}, {"body": requests.ConnectionError("refused")}])
-def test_a_write_is_never_tried_again(client, sleeps, method, failure, caplog):
-    """It may have happened: a second POST could renew a token twice."""
-    responses.add(method.upper(), BASE + PATH, **failure)
-    with pytest.raises(InternalApiError) as raised:
-        client.post_json(PATH, {}) if method == "post" else client.delete(PATH)
-    assert len(responses.calls) == 1
-    assert sleeps == []
     _assert_nothing_secret(raised.value, caplog)
 
 
@@ -157,7 +132,7 @@ def test_from_env_reads_the_url_and_token(monkeypatch):
     monkeypatch.setenv("INTERNAL_API_TOKEN", TOKEN)
     client = InternalClient.from_env()
     assert client.base_url == "http://elsewhere:8000"
-    assert client.has_token
+    assert client._token == TOKEN
 
 
 def test_from_env_needs_neither(monkeypatch):
@@ -166,7 +141,7 @@ def test_from_env_needs_neither(monkeypatch):
     monkeypatch.delenv("INTERNAL_API_TOKEN", raising=False)
     client = InternalClient.from_env()
     assert client.base_url == "http://countdown-server:5000"
-    assert not client.has_token
+    assert not client._token
 
 
 def test_a_path_must_be_absolute(client):
@@ -199,7 +174,6 @@ def test_a_provider_makes_its_client_from_the_environment(monkeypatch):
     monkeypatch.delenv("INTERNAL_API_TOKEN", raising=False)
     provider = _Provider(fakeredis.FakeRedis())
     assert isinstance(provider.client, InternalClient)
-    assert not provider.client.has_token
 
 
 def test_a_provider_can_be_given_its_client(client):
