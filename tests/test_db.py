@@ -1059,7 +1059,7 @@ def test_0057_keeps_each_pending_pairing_and_has_the_database_delete_them_with_t
         downgrade(revision="0056")
         with db.engine.begin() as conn:
             conn.exec_driver_sql("INSERT INTO pending_pairings VALUES (?, ?, ?, ?)", hold)
-        upgrade()
+        upgrade(revision="0057")
         with db.engine.begin() as conn:
             upgraded = _pending_pairings(conn)
         downgrade(revision="0056")
@@ -1214,3 +1214,30 @@ def test_0059_downgrade_gives_back_the_plaintext_tokens(app):
         upgrade()
 
     assert [tuple(row) for row in rows] == [("linked", "refresh-1", "access-1"), ("refresh-only", "refresh-2", None)]
+
+
+# --- 0060: sign-ups go --------------------------------------------------------------------------------------------
+
+
+def _pending_pairings_schema(conn):
+    """Return the columns of pending_pairings, and what deleting their device does to its rows."""
+    columns = [tuple(row)[1:] for row in conn.exec_driver_sql("PRAGMA table_info(pending_pairings)").all()]
+    return columns, _pending_pairings(conn)[1]
+
+
+def test_0060_drops_the_held_sign_ups_and_its_downgrade_brings_the_table_back_empty(app, register_device):
+    device_id, _ = register_device()
+    with app.app_context():
+        downgrade(revision="0059")
+        with db.engine.begin() as conn:
+            hold = ("signup-1", device_id, "2026-01-01 00:00:00", "v1.2.3")
+            conn.exec_driver_sql("INSERT INTO pending_pairings VALUES (?, ?, ?, ?)", hold)
+        downgrade(revision="0057")
+        with db.engine.begin() as conn:
+            before = _pending_pairings_schema(conn)
+        upgrade()
+        assert "pending_pairings" not in inspect(db.engine).get_table_names()
+        downgrade(revision="0059")
+        with db.engine.begin() as conn:
+            assert _pending_pairings_schema(conn) == before
+            assert _pending_pairings(conn)[0] == []

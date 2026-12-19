@@ -278,8 +278,9 @@ no `ADMIN_GROUP` set no one is an admin.
 Every browser page needs a Pocket ID login as a member of the group `countdown`. Caddy forward-auths the request to
 Tinyauth, which sets the `Remote-*` headers (`Remote-User`, `Remote-Email`, `Remote-Name`, `Remote-Groups`, `Remote-Sub`)
 that the broker trusts (so it is reachable only from the `edge` network, and Caddy strips those headers from every
-incoming request). The sign-up page (`/pair`), the Spotify sign-in's pages (`/spotify/sign-in`, let in by the code in
-its link) and the device endpoints stay public; `/pair/add` and `/pair/token` need the login.
+incoming request). Only the Spotify sign-in's pages (`/spotify/sign-in`, let in by the code in its link), `/about` and
+the device endpoints are public. There is no sign-up: an admin makes each account in Pocket ID beforehand
+([The edge](#the-edge)).
 
 - **By token (the normal way).** After Wi-Fi setup the screen sends its owner's browser to `/pair?t=<token>` (or
   `/pair#<token>`), where the token is `sha256("pairing:" + sha256hex(secret))`. The page waits, polling
@@ -290,10 +291,9 @@ its link) and the device endpoints stay public; `/pair/add` and `/pair/token` ne
   named screens); for a new screen, read it from the command's output. A code can also hand a device to a new owner.
   Wrong codes are throttled per IP.
 - **A touchscreen, through the login.** The tablet opens
-  `https://<APP_HOST>/register?secret_hash=<sha256hex(secret)>&width=<px>&height=<px>`. The login signs the person in
-  (or signs them up in Pocket ID and has them add a passkey), and the same request then registers the touchscreen and
-  makes them its owner in one transaction, with no code. Only the secret's hash is sent. A visit that the browser says
-  came from another site (`Sec-Fetch-Site`) gets a confirm button instead, so a link elsewhere can't add a device to a
+  `https://<APP_HOST>/register?secret_hash=<sha256hex(secret)>&width=<px>&height=<px>`. The login signs the person in,
+  and the same request then registers the touchscreen and makes them its owner in one transaction, with no code. Only
+  the secret's hash is sent. A visit that the browser says came from another site (`Sec-Fetch-Site`) gets a confirm button instead, so a link elsewhere can't add a device to a
   signed-in person's account. Someone else's touchscreen is a `409`. With `&return_to=<url>` the page redirects back
   to the tablet's app instead, adding `device_id=<id>` (or `error=taken`). The URL's origin must be listed in the
   setting `TOUCHSCREEN_RETURN_ORIGINS`, or the request is refused before anything is registered.
@@ -318,9 +318,7 @@ Caddy serves `/wizard/` itself, behind the login, from a volume the broker unpac
 check its build attestation (it was built by the-max-mix's own release workflow: `broker/clients/attestations.py`, with
 no token) and unpack it; meanwhile the phone sees a page that waits, and says so if that failed, with a button to try
 again. An unverified bundle is never unpacked, and no other version's wizard stands in. A touchscreen whose code says
-no version a release has is asked to be updated and scanned again. Someone who signs up on the way (`/pair?v=…`) keeps
-the tag with their reservation (`pending_pairings.wizard_tag`): the touchscreen takes it when it becomes theirs, and
-Pocket ID sends them back to `/device/<id>/setup`.
+no version a release has is asked to be updated and scanned again.
 
 The broker's own pages in that setup look like the setup the touchscreen is showing, not like the rest of the site
 (`templates/touchscreen_base.html`, `static/touchscreen_setup.css`): `/pair/add?t=` when the token is a registered
@@ -647,9 +645,8 @@ for what both share (Spotify, TfL), and `infra/...` for what other projects shar
 which variable of which `.env` file (`broker.env`, `caddy.env` (the log ingest token), `internal.env` (the token the
 providers call the broker's internal API with), `redis.env` and, where this repo
 runs the edge, `tinyauth.env` and `pocket-id.env`); `.env.example` lists the broker's for local development. Settings
-that aren't secret are in `config/<environment>.env` and `docker-compose.yml`. Pocket ID's API key for the sign-up flow
-reaches the broker as `POCKET_ID_API_KEY`, with `POCKET_ID_COUNTDOWN_GROUP_ID` (both in `broker.env`) and
-`POCKET_ID_URL` (a setting).
+that aren't secret are in `config/<environment>.env` and `docker-compose.yml`. The key the broker reads
+users' groups in Pocket ID with is `POCKET_ID_API_KEY` (`broker.env`), beside `POCKET_ID_URL` (a setting).
 
 On every deploy, `deploy-compose.yml` runs the shared action `nvorkinn/.github/actions/openbao-secrets`, which logs in
 to OpenBao with the job's GitHub OIDC token as the role `countdown-server-dev` or `countdown-server-prod`. Each role is
@@ -780,8 +777,11 @@ locks everyone out. Tinyauth is at `tauth.<domain>` (`TAUTH_HOST`).
    and secret go in OpenBao, at the `tinyauth.env` paths of `secrets-map.json`. Restart Tinyauth.
 4. Create an API key (account settings > API keys > custom access: Users, read), which the broker reads users' groups
    with, for Podcasts on a touchscreen. It goes in OpenBao, at the `broker.env` path of `POCKET_ID_API_KEY`. Keys expire,
-   so renew it in time. For the sign-up page to work too, the key also needs Users (write) and Login codes, and
-   `POCKET_ID_COUNTDOWN_GROUP_ID` the `countdown` group's id. Without that id, sign-up is off.
+   so renew it in time.
+
+**A new person** gets an account before their screen: add the user in Pocket ID, put them in the group `countdown` (and
+in `podcasts`, if they may use Podcasts), and send them a login code from their page there. Pocket ID has them add a
+passkey once they're in. Anyone who isn't signed in when they set a screen up is asked to sign in first.
 
 `ENCRYPTION_KEY` (`pocket-id.env`) is generated once and never changed.
 

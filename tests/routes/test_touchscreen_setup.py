@@ -5,6 +5,8 @@ the phone to that tag's wizard (/wizard/<tag>/, which Caddy serves) once its bun
 until then (services/wizard_bundles.py, whose own tests are tests/services/test_wizard_bundles.py).
 """
 
+from urllib.parse import parse_qs, urlparse
+
 import pytest
 from countdown_api import fixtures
 from countdown_api.models import SetupWizardStatus
@@ -176,11 +178,18 @@ def test_the_pairing_page_has_what_its_script_sends_the_version_with(app, client
     assert '<input type="hidden" name="version" id="code-version" value="">' in html
 
 
-def test_signed_in_the_sign_up_page_passes_the_version_on(client):
-    response = client.get(f"/pair?t={token_for_secret(SECRET)}&v={VERSION.replace('+', '%2B')}")
+def test_the_screens_link_goes_on_to_pairing_with_all_it_carries(client):
+    token = token_for_secret(SECRET)
+    response = client.get(f"/pair?t={token}&code=ABC123&v={VERSION.replace('+', '%2B')}")
 
     assert response.status_code == 302
-    assert "v=v2.54.0-beta%2B5e8c0aa" in response.headers["Location"]
+    target = urlparse(response.headers["Location"])
+    assert target.path == "/pair/add"
+    assert parse_qs(target.query) == {"t": [token], "code": ["ABC123"], "v": [VERSION]}
+
+
+def test_the_screens_link_needs_the_login(anonymous_client):
+    assert anonymous_client.get(f"/pair?t={token_for_secret(SECRET)}").status_code == 401
 
 
 # --- /device/<id>/setup ---------------------------------------------------------------------------

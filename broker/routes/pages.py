@@ -15,7 +15,6 @@ from broker.api_docs import NOT_JSON, BodyNotJsonError, ErrorBody, parsed_json, 
 from broker.api_docs import Response as Schemas
 from broker.auth import (
     current_groups,
-    current_user,
     is_admin,
     paired_device_id,
     require_paired_user,
@@ -25,7 +24,6 @@ from broker.auth import (
     user_devices,
 )
 from broker.clients import weather
-from broker.clients.pocket_id import PocketIdClient, PocketIdNotConfiguredError, UserExistsError
 from broker.db import db
 from broker.models import (
     CLOCK_FORMATS,
@@ -83,7 +81,6 @@ from broker.services import (
     render_jobs,
     renderer_config,
     screen_defaults,
-    signup,
     soloist,
     stops,
     touchscreen_setup,
@@ -289,121 +286,20 @@ def about() -> ResponseReturnValue:
     return render_template("about.html")
 
 
-@bp.before_app_request
-def claim_reserved_device() -> None:
-    """Give a user who has just signed in after signing up (pair) the device whose code they entered."""
-    user = current_user()
-    if user is None or request.endpoint == "static":
-        return
-    device_id = pairing.claim_pending(user)
-    if device_id is not None:
-        config_store.publish(device_id)
-        _write_subscriptions_to_redis()
-
-
-@bp.route("/pair", methods=["GET", "POST"])
-def pair() -> ResponseReturnValue:
-    """Sign a new owner up: the public page a screen's Wi-Fi setup sends them to, with its pairing code (?code=).
-
-    It's outside the login, so the visitor has no account yet. They give their name and email, and the broker creates
-    them in Pocket ID (clients/pocket_id.py) and sends them there to add a passkey; the screen becomes theirs when they
-    first arrive signed in (claim_reserved_device). An email that already has an account is never given a token: that
-    person is sent through the login to /pair/add?code=, which adds the screen without retyping the code.
-    """
-    if current_user() is not None:
-        return redirect(
-            url_for(
-                "pages.add_screen",
-                code=request.args.get("code") or None,
-                t=request.args.get("t") or None,
-                v=request.args.get("v") or None,
-            )
-        )
-    if request.method == "GET":
-        code = request.args.get("code", "")
-        code = code.strip().upper() if pairing.looks_like_code(code) else ""
-        tag = wizard_bundles.tag_of(request.args.get("v"))
-        return _render_signup(code=code, token=_pairing_token(request.args.get("t", "")), version=tag or "")
-    return _sign_up()
+@bp.get("/pair")
+@require_user_id
+def pair(user_id: str) -> ResponseReturnValue:  # noqa: ARG001 -- the decorator passes it
+    """Send a screen's owner on to pairing it: the address its Wi-Fi setup opens (?t=) and its QR code has (?code=)."""
+    link = request.args
+    return redirect(
+        url_for("pages.add_screen", code=link.get("code") or None, t=link.get("t") or None, v=link.get("v") or None)
+    )
 
 
 def _pairing_token(value: str) -> str:
     """Return the pairing token in `value` (the screen's own, from its link), or "" if it isn't shaped like one."""
     value = value.strip().lower()
     return value if PAIRING_TOKEN_RE.match(value) else ""
-
-
-def _site_url() -> str:
-    return current_app.config["SITE_URL"] or url_for("pages.index", _external=True)
-
-
-def _render_signup(  # noqa: PLR0913, PLR0917 -- what the form holds
-    code: str = "", error: str | None = None, name: str = "", email: str = "", token: str = "", version: str = ""
-) -> str:
-    # `version` is the release tag the link said a touchscreen runs (?v=, through wizard_bundles.tag_of), or "".
-    return render_template(
-        "signup.html",
-        code=code,
-        error=error,
-        name=name,
-        email=email,
-        token=token,
-        version=version,
-        signin_url=_add_screen_url(token, code, version),
-    )
-
-
-def _add_screen_url(token: str, code: str, version: str) -> str:
-    """Return /pair/add behind the login, where the screen is paired from its token (or code) with no form."""
-    return url_for("pages.add_screen", t=token or None, code=None if token else code or None, v=version or None)
-
-
-def _sign_up() -> ResponseReturnValue:  # noqa: PLR0911 -- one return per way the sign-up can end
-    config = current_app.config
-    try:
-        pocket_id = PocketIdClient(
-            config["POCKET_ID_URL"], config["POCKET_ID_API_KEY"], config["POCKET_ID_COUNTDOWN_GROUP_ID"]
-        )
-    except PocketIdNotConfiguredError:
-        return _render_signup(error="Sign-up isn't available right now."), HTTPStatus.SERVICE_UNAVAILABLE
-
-    # Every attempt counts against signup_throttle (it makes accounts), and wrong codes against pair_throttle (it
-    # guards the codes); a locked-out IP is refused even with the right code.
-    pair_throttle = current_app.extensions["pair_throttle"]
-    signup_throttle = current_app.extensions["signup_throttle"]
-    ip = request.remote_addr or "unknown"
-    retry_after = max(pair_throttle.retry_after(ip) or 0, signup_throttle.retry_after(ip) or 0)
-    if retry_after:
-        return _too_many_attempts(retry_after, _render_signup)
-    if (lockout := signup_throttle.record(ip)) is not None:
-        return _too_many_attempts(lockout, _render_signup)
-
-    code = request.form.get("code", "").strip().upper()
-    token = _pairing_token(request.form.get("token", ""))
-    name = " ".join(request.form.get("name", "").split())
-    email = request.form.get("email", "").strip().lower()
-    # The release the link said a touchscreen runs, checked as the pairing page's is; the tag goes on, never the text.
-    tag = wizard_bundles.tag_of(request.form.get("version"))
-    site = _site_url().rstrip("/")
-    # A touchscreen's new owner comes back to the rest of its setup, as one who was signed in does.
-    touchscreen = pairing.touchscreen_to_sign_up_for(token, code)
-    return_to = site + url_for("pages.phone_setup", device_id=touchscreen) if touchscreen else _site_url()
-    try:
-        url = signup.sign_up(pocket_id, code, name, email, return_to, token, tag)
-    except UserExistsError:
-        # Back through the login to /pair/add, which pairs the screen from ?t= or ?code= with no typing.
-        login_url = site + _add_screen_url(token, code, tag or "")
-        return render_template("signup_exists.html", login_url=login_url), HTTPStatus.CONFLICT
-    except signup.SignupError as e:
-        if e.wrong_code:
-            current_app.logger.warning("Wrong pairing code from %s", ip)
-            if (lockout := pair_throttle.record(ip)) is not None:
-                return _too_many_attempts(lockout, _render_signup)
-        page = _render_signup(
-            code="" if e.wrong_code else code, error=e.message, name=name, email=email, token=token, version=tag or ""
-        )
-        return page, e.status
-    return redirect(url, HTTPStatus.SEE_OTHER)
 
 
 @bp.route("/pair/add", methods=["GET", "POST"])

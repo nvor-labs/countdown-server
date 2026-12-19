@@ -115,11 +115,10 @@ services:
       start_interval: 1s
     labels:
       # One broker, three names (config/<environment>.env):
-      # - APP_HOST, the settings site. Everything needs a Pocket ID login, as a member of `countdown`, but the sign-up
-      #   page (/pair, which sends the visitor to Pocket ID to register), the public /about page, /spotify/sign-in and
-      #   its callback (where a phone signs one of a touchscreen's people in to Spotify, let in by the code in its
-      #   link) and the static files.
-      #   /pair/add and /pair/token are behind the login, and so are the browser calls (/api/stops, /api/places).
+      # - APP_HOST, the settings site. Everything needs a Pocket ID login, as a member of `countdown`, but the public
+      #   /about page, /spotify/sign-in and its callback (where a phone signs one of a touchscreen's people in to
+      #   Spotify, let in by the code in its link) and the static files.
+      #   Pairing (/pair and what is under it) is behind the login, and so are the browser calls (/api/stops, /api/places).
       #   /wizard/* is behind the login too, and never reaches the broker: Caddy serves it from the wizards' volume.
       # - API_HOST, the screens' API (Bearer secrets) and the status endpoint (its own token): no login, and nothing
       #   else is served there.
@@ -137,20 +136,6 @@ services:
       caddy_0.request_header_5: -X-Authentik-Uid
       caddy_0.request_header_6: -X-Authentik-Username
       caddy_0.request_header_7: -X-Authentik-Email
-      # /pair is public, but asks Tinyauth who is calling first ("soft" auth): signed in, the broker gets the Remote-*
-      # headers and sends the person on to /pair/add, which pairs the screen with no form; otherwise (any 3xx, 4xx or
-      # 5xx from Tinyauth) the request carries on with no identity headers and the sign-up form is served. The vars
-      # handler is a no-op that gives the matched response a route to run, because a matched response with no routes
-      # is sent to the visitor as it is. The headers were stripped above, so nothing a visitor sends is believed.
-      caddy_0.@pair.path: /pair
-      caddy_0.handle_0: "@pair"
-      caddy_0.handle_0.forward_auth: countdown-tinyauth:3000
-      caddy_0.handle_0.forward_auth.@anonymous.status: 3xx 4xx 5xx
-      caddy_0.handle_0.forward_auth.copy_headers: Remote-User Remote-Name Remote-Email Remote-Groups Remote-Sub
-      caddy_0.handle_0.forward_auth.handle_response: "@anonymous"
-      caddy_0.handle_0.forward_auth.handle_response.vars: soft_auth anonymous
-      caddy_0.handle_0.forward_auth.uri: /api/auth/caddy
-      caddy_0.handle_0.reverse_proxy: "{{upstreams 5000}}"
       caddy_0.@public.path: /about /spotify/sign-in /spotify/sign-in/callback /static/*
       caddy_0.handle_1: "@public"
       caddy_0.handle_1.reverse_proxy: "{{upstreams 5000}}"

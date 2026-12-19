@@ -9,7 +9,6 @@ UTC. Frames aren't here: the render pool keeps them in Redis.
 erDiagram
     devices ||--o| device_config : "settings"
     devices ||--o{ pairing_codes : "codes"
-    devices ||--o{ pending_pairings : "held for sign-ups"
     devices ||--o| renderer_assignments : "slug"
     devices ||--o{ device_users : "owner and members"
     devices }o..o| spotify_tokens : "owner's Spotify"
@@ -72,12 +71,6 @@ erDiagram
         string code PK
         string device_id FK
         datetime expires_at
-    }
-    pending_pairings {
-        string user_id PK "the sign-up's Pocket ID user"
-        string device_id FK
-        datetime expires_at
-        string wizard_tag "the release the sign-up's link named"
     }
     renderer_assignments {
         string id PK
@@ -165,7 +158,6 @@ erDiagram
 | `device_users` | screen | A user linked to a device, with a role: its one `owner` (a partial unique index allows one), or a `member` (none yet). An e-paper screen has just its owner's row. The user id is a plain string (there's no users table). `Device.owner` reads and sets the owner's row, in Python and in queries. |
 | `device_config` | screen | Created at registration with the size the screen reported. `tfl_stop_ids` holds TfL and Entur (`NSR:...`) stops in the owner's order. |
 | `pairing_codes` | live code | 10 minutes, one use. Expired codes are swept whenever a new one is issued. |
-| `pending_pairings` | sign-up holding a device | A sign-up that entered a device's code (or came with its pairing token) but hasn't signed in yet: the device becomes theirs when they do (`services/pairing.claim_pending`). One a user; expired ones are swept when the next is made. |
 | `renderer_assignments` | paired screen | The screen's slug (its device id), which names it in `v1:render:screens` and in metrics. It never changes. |
 | `spotify_tokens` | linked Spotify account | Its tokens, encrypted, with the scopes Spotify granted (`scope`, null for a link made before touchscreens). Refreshed by the music provider and the touchscreen token route. |
 | `glowmarkt_credentials` | linked Glowmarkt account | The password is encrypted. |
@@ -189,7 +181,7 @@ erDiagram
 - **Deleting.** Every table but the logins and the clips' hangs off `devices`. The clips' tables have no foreign key, so
   a forgotten touchscreen's clips are still purged from Matrix when they expire. The ORM cascades (every table's
   relationship on `Device` has `cascade="all, delete-orphan"`), so `flask devices forget` removes the device and all its
-  rows. SQLite enforces the foreign keys; the newer tables' (`device_users`, `pending_pairings`, `soloist_keys`,
+  rows. SQLite enforces the foreign keys; the newer tables' (`device_users`, `soloist_keys`,
   `spotify_sign_ins`, `touchscreen_setups`) are `ON DELETE CASCADE` too, while `device_config`, `pairing_codes` and
   `renderer_assignments` rely on the ORM alone, so a Core `delete(Device)` would fail on them.
 - **Resetting.** `flask devices unpair --config` replaces `device_config`, so its width and height go back to the column

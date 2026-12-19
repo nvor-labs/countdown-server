@@ -8,7 +8,7 @@ Logs go to stdout as JSON, whatever the command line says about --access-logfile
 from gunicorn.arbiter import Arbiter  # noqa: TC002
 from gunicorn.workers.base import Worker  # noqa: TC002
 
-# One process: the /pair, /register and sign-up throttles (services/pair_throttle.py) count in memory, so a second
+# One process: the /pair and /register throttles (services/pair_throttle.py) count in memory, so a second
 # worker would give every client a second allowance.
 workers = 1
 # Threads, so one slow answer doesn't hold up the rest: a touchscreen's live feed (services/feed.py) keeps its thread

@@ -93,7 +93,7 @@ def test_a_session_cookie_counts_as_a_browsers_login(app):
     browser = _without_origin(app.test_client())
     browser.set_cookie(app.config["SESSION_COOKIE_NAME"], "anything")
 
-    assert browser.post("/pair", data={}, headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403
+    assert browser.post("/pair/add", data={}, headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403
 
 
 @pytest.mark.parametrize("method", ["get", "head", "options"])

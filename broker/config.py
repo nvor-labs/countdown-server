@@ -33,20 +33,17 @@ def load(app: Flask) -> None:
     # The header with the signed-in user's Pocket ID groups (their names, comma-separated), from the same proxy.
     app.config["GROUPS_HEADER"] = os.environ.get("AUTH_GROUPS_HEADER", "Remote-Groups")
 
-    # Pocket ID, the passkey login: the sign-up page (public) creates the new owner's account through its admin API.
-    # Unset (the default) turns sign-up off; the key is a server secret, never sent to a device or logged.
+    # Pocket ID, the passkey login, whose admin API says which groups a device's owner is in (clients/pocket_id.py).
+    # Unset (the default), they're in none; the key is a server secret, never sent to a device or logged.
     app.config["POCKET_ID_URL"] = os.environ.get("POCKET_ID_URL", "").rstrip("/")
     app.config["POCKET_ID_API_KEY"] = os.environ.get("POCKET_ID_API_KEY", "")
-    # The id (not the name) of Pocket ID's `countdown` group, which new users join.
-    app.config["POCKET_ID_COUNTDOWN_GROUP_ID"] = os.environ.get("POCKET_ID_COUNTDOWN_GROUP_ID", "")
     # The name (not the id) of the Pocket ID group whose members may use Podcasts (NRK): the rest see no Podcasts tab,
     # NRK link or podcast routes. Unset, everyone may.
     app.config["PODCASTS_GROUP"] = os.environ.get("PODCASTS_GROUP", "").strip()
     # The name (not the id) of the Pocket ID group whose members are the server's admins: they see every touchscreen
     # and set its update channel (routes/admin.py). Unset (the default), no one is.
     app.config["ADMIN_GROUP"] = os.environ.get("ADMIN_GROUP", "").strip()
-    # Where Pocket ID sends a new user after they've added a passkey: the settings site. Unset, the site the sign-up
-    # page was served from.
+    # The settings site's own address, for Spotify's way back to it. Unset, the address the request came by.
     app.config["SITE_URL"] = os.environ.get("SITE_URL", "").rstrip("/")
     # Where /register may send a touchscreen back to once it's registered: the tablet app's origins (scheme://host[:port],
     # space-separated; a custom scheme like maxmix://callback works the same). Unset (the default), no return URL is
