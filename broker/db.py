@@ -3,6 +3,7 @@
 import fcntl
 import os
 import sqlite3
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, override
@@ -99,14 +100,18 @@ def copy_to(target: Path) -> None:
     copy comes out in WAL mode too (it's in the file's header), so it is switched to the rollback journal: then it is
     the one file, which can be copied or restored by itself and read where nothing can be written (a read-only mount).
     """
-    source = sqlite3.connect(_db_path())
-    copy = sqlite3.connect(target)
+    sidecars = [target.with_name(f"{target.name}{suffix}") for suffix in ("-wal", "-shm")]
+    # A -wal left by a copy cut short would be read into this one.
+    for sidecar in sidecars:
+        sidecar.unlink(missing_ok=True)
     try:
-        source.backup(copy)
-        copy.execute("PRAGMA journal_mode = DELETE")
-    finally:
-        copy.close()
-        source.close()
+        with closing(sqlite3.connect(_db_path())) as source, closing(sqlite3.connect(target)) as copy:
+            source.backup(copy)
+            copy.execute("PRAGMA journal_mode = DELETE")
+    except BaseException:
+        for sidecar in sidecars:
+            sidecar.unlink(missing_ok=True)
+        raise
 
 
 def _has_tables() -> bool:

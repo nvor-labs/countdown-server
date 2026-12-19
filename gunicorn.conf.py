@@ -5,6 +5,7 @@ Logs go to stdout as JSON, whatever the command line says about --access-logfile
 
 # At run time, not under TYPE_CHECKING: gunicorn checks each hook's arity with inspect.signature, which on Python 3.14
 # evaluates the hook's annotations, so a name only imported for type checkers makes the broker fail to start.
+from gunicorn.arbiter import Arbiter  # noqa: TC002
 from gunicorn.workers.base import Worker  # noqa: TC002
 
 # One process: the /pair, /register and sign-up throttles (services/pair_throttle.py) count in memory, so a second
@@ -54,3 +55,13 @@ def post_worker_init(worker: Worker) -> None:
     config_store.start_resync(worker.wsgi)
     clips.start_purge(worker.wsgi)
     db_viewer.start_snapshots(worker.wsgi)
+
+
+def worker_exit(server: Arbiter, worker: Worker) -> None:  # noqa: ARG001 -- gunicorn's hook signature
+    """Stop the db-viewer's copies (db_viewer.stop_snapshots), so a copy under way isn't cut short as the worker exits.
+
+    The resync and purge threads are left to end with the process: each round of theirs is safe to cut short.
+    """
+    from broker.services import db_viewer  # noqa: PLC0415
+
+    db_viewer.stop_snapshots()

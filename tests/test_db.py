@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from threading import Event, Lock
 from typing import TYPE_CHECKING, cast
+from unittest.mock import Mock
 
 import pytest
 from alembic import command
@@ -344,6 +345,50 @@ def test_a_failed_backup_stops_the_migration_and_leaves_no_partial_copy(app, mon
 
     assert _backups(app) == []
     assert _current_revision(app) == "0023"
+
+
+class _CannotOpenTheCopy:
+    """Stands in for sqlite3 where the database is copied: the database opens, the copy doesn't."""
+
+    def __init__(self):
+        self.opened = []
+
+    def connect(self, _path):
+        if self.opened:
+            raise sqlite3.OperationalError("unable to open database file")  # noqa: EM101, TRY003
+        source = Mock()
+        self.opened.append(source)
+        return source
+
+
+def test_a_copy_that_cant_be_opened_closes_the_database(app, tmp_path, monkeypatch):
+    fake = _CannotOpenTheCopy()
+    monkeypatch.setattr(db_module, "sqlite3", fake)
+
+    with app.app_context(), pytest.raises(sqlite3.OperationalError):
+        db_module.copy_to(tmp_path / "copy.db")
+
+    fake.opened[0].close.assert_called_once()
+
+
+@pytest.mark.parametrize("fails", [True, False])
+def test_a_copy_leaves_no_wal_or_shm_beside_it_even_from_an_earlier_one(app, tmp_path, monkeypatch, fails):
+    """A -wal left by a copy that was cut short (its process killed) must not be read into the next copy."""
+    target = tmp_path / "copies" / "copy.db"
+    target.parent.mkdir()
+    for sidecar in ("copy.db-wal", "copy.db-shm"):
+        (target.parent / sidecar).write_bytes(b"left over")
+    if fails:
+        monkeypatch.setattr(db_module, "sqlite3", _CannotBackUp())
+
+    with app.app_context():
+        if fails:
+            with pytest.raises(_CannotBackUp.OperationalError):
+                db_module.copy_to(target)
+        else:
+            db_module.copy_to(target)
+
+    assert not [path.name for path in target.parent.iterdir() if path.name != "copy.db"]
 
 
 def test_foreign_keys_are_enforced_after_migrating(app):
