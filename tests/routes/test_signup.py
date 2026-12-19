@@ -21,7 +21,7 @@ FORM = {"name": "Ada Lovelace", "email": "Ada@Example.com"}
 
 
 class FakePocketId:
-    """Stands in for requests.Session, recording each call; `create_status` is what POST /api/users answers."""
+    """Stands in for requests.Session, recording each call; `create_status` is what POST /api/admin/users answers."""
 
     def __init__(self):
         self.calls = []
@@ -35,7 +35,7 @@ class FakePocketId:
             raise self.error
         response = requests.Response()
         path = url.removeprefix(POCKET)
-        if (method, path) == ("POST", "/api/users"):
+        if (method, path) == ("POST", "/api/admin/users"):
             response.status_code = self.create_status
             response._content = b'{"id": "%s"}' % NEW_USER.encode()
         elif path.endswith("/one-time-access-token"):
@@ -80,14 +80,14 @@ def test_signing_up_creates_the_user_in_the_group_and_sends_them_to_set_a_passke
 
     assert response.status_code == 303
     method, path, body, headers, timeout = pocket.calls[0]
-    assert (method, path) == ("POST", "/api/users")
+    assert (method, path) == ("POST", "/api/admin/users")
     assert body["email"] == "ada@example.com"
     assert body["userGroupIds"] == [GROUP]
     assert (body["firstName"], body["lastName"], body["isAdmin"]) == ("Ada", "Lovelace", False)
     assert headers["X-API-Key"] == API_KEY
     assert timeout
     method, path, body, *_ = pocket.calls[1]
-    assert (method, path) == ("POST", f"/api/users/{NEW_USER}/one-time-access-token")
+    assert (method, path) == ("POST", f"/api/admin/users/{NEW_USER}/one-time-access-token")
     assert body == {"ttl": "10m"}
 
     target = urlparse(response.headers["Location"])
@@ -134,7 +134,7 @@ def test_an_existing_email_is_sent_to_login_and_never_given_a_token(app, anonymo
     assert response.status_code == 409
     # The login link leads on to the page that pairs from the code, so it isn't typed again.
     assert f"{SITE}/pair/add?code={pairing_code}".encode() in response.data
-    assert pocket.paths() == [("POST", "/api/users")]  # no token, no group change
+    assert pocket.paths() == [("POST", "/api/admin/users")]  # no token, no group change
     # The code isn't used up by that, and nothing is reserved.
     with app.app_context():
         assert db.session.get(PairingCode, pairing_code) is not None
@@ -177,7 +177,7 @@ def test_a_failed_token_takes_the_account_back_and_keeps_the_code(app, anonymous
     response = anonymous_client.post("/pair", data={"code": pairing_code, **FORM})
 
     assert response.status_code == 502
-    assert pocket.paths()[-1] == ("DELETE", f"/api/users/{NEW_USER}")
+    assert pocket.paths()[-1] == ("DELETE", f"/api/admin/users/{NEW_USER}")
     with app.app_context():
         assert db.session.get(PairingCode, pairing_code) is not None
 
@@ -247,7 +247,7 @@ def test_signing_up_with_the_screens_token_needs_no_code(app, anonymous_client, 
     response = anonymous_client.post("/pair", data={"token": token, **FORM})
 
     assert response.status_code == 303
-    assert pocket.paths()[0] == ("POST", "/api/users")
+    assert pocket.paths()[0] == ("POST", "/api/admin/users")
     with app.app_context():
         assert db.session.get_one(PendingPairing, NEW_USER).device_id == device_id
         assert db.session.get_one(Device, device_id).owner is None  # theirs once they sign in
@@ -289,7 +289,7 @@ def test_an_existing_email_with_a_token_is_sent_back_through_login_to_the_token_
 
     assert response.status_code == 409
     assert f"{SITE}/pair/add?t={token}".encode() in response.data
-    assert pocket.paths() == [("POST", "/api/users")]  # no token made for an existing account
+    assert pocket.paths() == [("POST", "/api/admin/users")]  # no token made for an existing account
 
 
 def test_the_form_links_returning_people_to_the_page_behind_the_login(anonymous_client, screen_token):
