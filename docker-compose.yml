@@ -18,7 +18,7 @@ x-logging: &logging
 x-request-logging: &request-logging
   LOG_REQUEST_HEADERS: "false"
 
-# Redis by its name, `redis`, on the default network (it is also published on the host's loopback, for countdown).
+# Redis by its name, `redis`, on the default network.
 # This wins over REDIS_URL in broker.env.
 x-redis-url: &redis-url
   REDIS_URL: redis://redis:6379/0
@@ -72,13 +72,10 @@ services:
     # Remote-* headers Tinyauth's forward auth sets, so the edge network is for the reverse proxy and trusted services
     # only. 5001, the internal port (broker/internal_auth.py's INTERNAL_PORT), serves the internal API, /internal/*, and
     # answers 404 for anything else, so the login's headers count for nothing there. Countdown's providers reach it by
-    # name over the countdown_internal network, and those still on the host's network on the host's loopback, never a
-    # public address. The edge network's rule above goes for countdown_internal too: both ports answer there, so only
-    # countdown's own containers join it.
+    # name over the countdown_internal network. The edge network's rule above goes for that one too: both ports answer
+    # there, so only countdown's own containers join it.
     networks: [default, edge, countdown_internal]
     command: ["gunicorn", "--bind", "0.0.0.0:5000", "--bind", "0.0.0.0:5001", "wsgi:app"]
-    ports:
-      - "127.0.0.1:5001:5001"
     # Above gunicorn's graceful_timeout (gunicorn.conf.py), so a deploy's stop ends with gunicorn exiting, not SIGKILL.
     stop_grace_period: 10s
     volumes:
@@ -174,7 +171,7 @@ services:
       caddy_0.handle_2.header_1: "@wizard_pages Cache-Control no-cache"
       caddy_0.handle_2.file_server.hide: ".*"
       # The broker's internal API (broker/routes/internal), which only the providers call (the bikes map provider over
-      # the compose network, countdown's on the loopback port): not served here, before the login. Its own handle with
+      # the compose network, countdown's over countdown_internal): not served here, before the login. Its own handle with
       # a matcher, so Caddy tries it before the catch-all below, which has none. (A handle's suffix must be a number:
       # caddy-docker-proxy reads `handle_internal` as a directive of that name.) The screens' API never sends
       # /internal/* to the broker either: API_HOST answers 404 and LEGACY_HOST redirects here.
@@ -226,7 +223,7 @@ services:
   # What it reads of the database, it asks the broker for over /internal/providers/* (broker/routes/internal) with the
   # token internal.env gives both sides. So it starts once the broker answers (its healthcheck) and Redis does: its
   # first cycle needs both. The other providers (music, NRK, developer, parcel and glow) are countdown's, which calls
-  # the same internal API on the broker's loopback port.
+  # the same internal API over countdown_internal.
   bikes-map-provider:
     <<: *release-image
     image: ghcr.io/nvor-labs/countdown-server:${COUNTDOWN_SERVER_VERSION:-latest}
@@ -247,17 +244,14 @@ services:
   # The store shared with countdown (every key is in countdown-api). A cache only: everything in it is refetched
   # within minutes or rebuilt from the broker's database, so it keeps nothing on disk. Upstream's image, pinned
   # here. The broker and the bikes map provider reach it as `redis` on the default network, and countdown (not in this
-  # project) by the same name on countdown_internal, or on the host's loopback, 127.0.0.1:6379, while its containers are
-  # still on the host's network. The password is the only guard inside the networks, and nothing is published beyond
-  # loopback.
+  # project) by the same name on countdown_internal. The password is the only guard inside the networks, and nothing is
+  # published, so on the host it's `docker exec redis redis-cli`.
   redis:
     image: docker.io/library/redis:8.12-alpine
     container_name: redis
     logging: *logging
     restart: unless-stopped
     networks: [default, countdown_internal]
-    ports:
-      - "127.0.0.1:6379:6379"
     # Not root. The image's entrypoint only drops to this user when the command is redis-server itself.
     user: redis
     env_file: redis.env
@@ -288,11 +282,10 @@ services:
       start_period: 5s
       start_interval: 1s
 
-  # Fluent Bit, with fluent-bit/ baked in: container and OTLP logs to VictoriaLogs, host and OTLP metrics to
+  # Fluent Bit, with fluent-bit/ baked in: the containers' logs to VictoriaLogs and the host's metrics to
   # VictoriaMetrics. On the host's network, as it reports the host's metrics (its network interfaces among them) and puts
-  # the host's name on every log. It sends to the loopback ports VictoriaLogs and VictoriaMetrics publish, and takes OTLP
-  # on loopback (127.0.0.1:4318) from a render pool that is still on the host's network too; fluent-bit-otlp takes it
-  # from one that isn't.
+  # the host's name on every log. It sends to the loopback ports VictoriaLogs and VictoriaMetrics publish. The render
+  # pool's metrics are fluent-bit-otlp's.
   fluent-bit:
     <<: *release-image
     image: ghcr.io/nvor-labs/countdown-server-fluent-bit:${FLUENT_BIT_VERSION:-latest}

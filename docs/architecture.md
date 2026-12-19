@@ -9,7 +9,7 @@ it; [the database](database.md) has the tables.
 |---|---|---|
 | **Screen** | [countdown-esp32](https://github.com/nvor-labs/countdown-esp32) | An ESP32 driving a 7.5" 800x480 black-and-white e-paper panel. Registers with the broker, then polls it for finished frames. It draws nothing itself. |
 | **Render pool** | [countdown](https://github.com/nvor-labs/countdown), on the same host | Workers and a ticker. Draws every screen in `v1:render:screens` from its config and panel data in Redis, and writes the frame back to Redis. It never calls the broker. |
-| **countdown's providers** | countdown, on the same host | Fetch TfL, Entur, weather and notice data for the stops and places in the broker's subscriptions, into Redis. And glow (energy), music (Spotify), developer (GitHub), parcel (Parcel) and nrk (NRK podcasts), which need credentials only the broker holds: they ask the broker for them over its internal API (`/internal/providers/*`, `broker/routes/internal`) on its loopback port. They moved there from this repository. |
+| **countdown's providers** | countdown, on the same host | Fetch TfL, Entur, weather and notice data for the stops and places in the broker's subscriptions, into Redis. And glow (energy), music (Spotify), developer (GitHub), parcel (Parcel) and nrk (NRK podcasts), which need credentials only the broker holds: they ask the broker for them over its internal API (`/internal/providers/*`, `broker/routes/internal`). They moved there from this repository. |
 | **countdown-server** (the broker) | this repository | Device identities, pairing, settings, linked accounts, the configs and subscriptions in Redis, and serving frames. State is one SQLite file, in WAL mode, which only the broker opens ([the database](database.md#one-owner-in-wal-mode)). |
 | **The bikes map provider** | this repository, the broker's image | The Bikes tab's maps, cut from Protomaps' planet build into a volume the broker serves, so it runs here. It asks the broker for the positions over its internal API (`/internal/providers/*`, `broker/routes/internal`): it has no database, no key and none of the broker's other secrets. |
 | **Caddy** | this repository (prod) or home-stack (dev) | caddy-docker-proxy: TLS and routing, from the Docker labels on each service, and the sign-in gate for browser pages. |
@@ -75,9 +75,8 @@ containers are in compose projects of their own and reach three services by name
   `INTERNAL_API_TOKEN`, as does the bikes map provider here.
 - `fluent-bit-otlp:4318`, for the render pool's metrics.
 
-Those on the host's network (`network_mode: host`, as countdown's were until they moved) can't use these names, so the
-same three are on the host's loopback too: `127.0.0.1:6379`, `127.0.0.1:5001` and, from the other Fluent Bit,
-`127.0.0.1:4318`.
+None of the three is published, not even on loopback. To look in Redis on the host, go through its container (see
+[Redis](../README.md#redis)).
 
 A request on the broker's internal port bypasses Caddy, which is what strips and sets the login's `Remote-*` headers. So
 the broker answers 404 there for any path outside `/internal` (`OnlyInternalOnItsPort`, `broker/internal_auth.py`). It
@@ -85,7 +84,7 @@ tells the ports apart by the socket's port (gunicorn's `SERVER_PORT`), never the
 published, but anything on a network the broker is on can reach it at its container's address, so only Caddy and trusted
 services join `edge`, and only countdown's own containers join `countdown_internal`.
 
-VictoriaLogs and VictoriaMetrics are published on loopback as well (9428, 8428), for the Fluent Bit on the host's
+VictoriaLogs and VictoriaMetrics are published on loopback (9428, 8428), for the Fluent Bit on the host's
 network. Nothing is published on a public address except Caddy's 80 and 443.
 
 Caddy routes by name first. `api.<domain>` (`API_HOST`) is the screens' API: the screen's paths (`/api/frame`,

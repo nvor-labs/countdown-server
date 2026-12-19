@@ -26,10 +26,10 @@ Routes and access rules are Docker labels on the service they belong to, not a s
 
 | Service | What it does |
 |---|---|
-| `countdown-server` | The Flask app (gunicorn on port 5000 of the `edge` network, and on 5001, the internal API only, for the providers: by name on the `countdown_internal` network, and published on the host's `127.0.0.1:5001`). State is one SQLite file, `data/broker.db`, in WAL mode, which only the broker opens (see [docs/database.md](docs/database.md)). |
+| `countdown-server` | The Flask app (gunicorn on port 5000 of the `edge` network, and on 5001, the internal API only, for the providers, countdown's among them on the `countdown_internal` network). State is one SQLite file, `data/broker.db`, in WAL mode, which only the broker opens (see [docs/database.md](docs/database.md)). |
 | `bikes-map-provider` | Cuts the Bikes tab's map round each touchscreen's bike-share position (`broker/providers/bikes_map.py`) into the `countdown_bikes_map` volume, which the broker serves `GET /api/devices/bikes/map` from: when a position is new, and again monthly. |
 | `caddy`, `tinyauth`, `pocket-id`, `socket-proxy` | The edge, in the compose profile `edge` (prod only): [caddy-docker-proxy](https://github.com/lucaslorentz/caddy-docker-proxy), the login in front of protected routes, the passkey-only identity provider behind it, and the read-only Docker socket proxy the first two use. |
-| `redis` | The store shared with countdown. A cache only: nothing on disk. Reached as `redis` on the compose network and, by countdown, on `countdown_internal`; also on the host's `127.0.0.1:6379`. |
+| `redis` | The store shared with countdown. A cache only: nothing on disk. Reached as `redis` on the compose network and, by countdown, on `countdown_internal`; not published. |
 | `fluent-bit`, `fluent-bit-otlp`, `victoria-logs`, `victoria-metrics` | Logs and metrics from every container, the render pool and the screens. `fluent-bit` is on the host's network, for the host's own metrics; `fluent-bit-otlp` takes the render pool's on `countdown_internal`. |
 | `db-viewer` | [sqlite-web](https://github.com/coleifer/sqlite-web) on a copy of the broker's database made every minute, read-only, in the compose profile `db-viewer` (dev/QA only; see [Database](#database)). |
 | `redis-viewer` | [Redis Insight](https://redis.io/insight/) on the store, in the compose profile `redis-viewer` (dev/QA only; see [Redis](#redis)). |
@@ -42,7 +42,7 @@ positions to cut, and the broker is the only one that opens the SQLite file. It 
 The other providers, for energy (Glowmarkt), music (Spotify), the developer panel (GitHub and AI
 plans), parcels and NRK podcasts, are countdown's (`providers/src/countdown_providers/` in
 [nvor-labs/countdown](https://github.com/nvor-labs/countdown)), which moved them from here.
-They ask the same internal API, on the broker's loopback port, for the
+They ask the same internal API, over the Docker network `countdown_internal`, for the
 screens to fetch and the credentials to fetch with, which the broker decrypts or refreshes for them.
 
 ## The screen API
@@ -442,9 +442,8 @@ fields they don't know.
 - **`GET /about`** is a public page about the display (no login), with pictures in `broker/static/display/`.
 - **`/internal/providers/*`** is the providers' own API (`broker/routes/internal/`, a module per provider). They call
   it with `Authorization: Bearer <INTERNAL_API_TOKEN>` (`broker/providers/internal_client.py`) at `BROKER_INTERNAL_URL`,
-  `http://countdown-server:5001`, the bikes map's over the compose network and countdown's over `countdown_internal` (or
-  `http://127.0.0.1:5001` from the host's network). That's the broker's internal port: gunicorn's second listener,
-  published on the host's loopback only. It answers 404 for any path outside `/internal`, so the login's `Remote-*`
+  `http://countdown-server:5001`, the bikes map's over the compose network and countdown's over `countdown_internal`.
+  That's the broker's internal port: gunicorn's second listener, which isn't published. It answers 404 for any path outside `/internal`, so the login's `Remote-*`
   headers, which nothing strips on that way in, open nothing (`OnlyInternalOnItsPort` in `broker/internal_auth.py`).
 
   Caddy never sends `/internal/*` to the broker, the broker sends no CORS headers on it and nothing in it is cached
