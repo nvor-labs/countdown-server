@@ -1,0 +1,23 @@
+# The render pool's metrics, for the compose service fluent-bit-otlp: OTLP over HTTP in, VictoriaMetrics out. Apart from
+# fluent-bit.yaml, whose Fluent Bit is on the host's network for the host's own metrics, where countdown's containers
+# can't reach it by name.
+service:
+  flush: 1
+  log_level: warn
+
+pipeline:
+  inputs:
+    # With no tag set, the URI path becomes the tag (/v1/metrics), which the output matches on.
+    - name: opentelemetry
+      listen: 0.0.0.0
+      port: 4318
+      # Past this, while VictoriaMetrics is down, it drops what comes in rather than grow without bound.
+      mem_buf_limit: 8MB
+
+  outputs:
+    - name: prometheus_remote_write
+      match_regex: '.*metrics$'
+      host: victoria-metrics
+      port: 8428
+      uri: /api/v1/write
+      retry_limit: false

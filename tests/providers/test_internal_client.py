@@ -140,7 +140,7 @@ def test_from_env_needs_neither(monkeypatch):
     monkeypatch.delenv("BROKER_INTERNAL_URL", raising=False)
     monkeypatch.delenv("INTERNAL_API_TOKEN", raising=False)
     client = InternalClient.from_env()
-    assert client.base_url == "http://countdown-server:5000"
+    assert client.base_url == "http://countdown-server:5001"
     assert not client._token
 
 

@@ -378,7 +378,11 @@ jobs:
           case "$IMAGE" in
             # The plugin is built in, and the binary runs.
             caddy) check=(docker-proxy --help) ;;
-            fluent-bit) check=(--dry-run --config /fluent-bit/etc/fluent-bit.yaml) ;;
+            # Both its configs: fluent-bit's and fluent-bit-otlp's.
+            fluent-bit)
+              docker run --rm countdown-server-fluent-bit --dry-run --config /fluent-bit/etc/otlp.yaml
+              check=(--dry-run --config /fluent-bit/etc/fluent-bit.yaml)
+              ;;
             # Its flags; a step below starts it as compose does and checks the vmui dashboards baked into it.
             victoria-metrics) check=(-dryRun) ;;
             # Its flags parse and the package is installed (the CMD's database is only there in compose).

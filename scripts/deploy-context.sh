@@ -29,6 +29,8 @@ dir="${PROJECT_DIR:-/opt/countdown-server}"
 BACKUPS_KEPT=5
 # The user Pocket ID runs as in its image (since Pocket ID 3), who must own its data volume.
 POCKET_ID_USER=65532:65532
+# The user the broker and the bikes map provider run as (Dockerfile), who must own what they write.
+BROKER_USER=10002:10002
 # Where Pocket ID's backups go, on the host (the daemon reads this path there, not on the runner).
 host_dir=/opt/countdown-server
 host_backups="$host_dir/backups"
@@ -141,6 +143,24 @@ if [ "$dry_run" = true ]; then
   echo "Dry run: this is what a deploy would do (containers: Recreate = replaced, Running = left alone)"
   docker compose --dry-run up -d --no-build --pull never
   exit 0
+fi
+
+# The broker's image ran as root once, a restored database may have any owner, and the host's directory is made by hand or
+# by server-config: hand them all to $BROKER_USER, but only when something in them has another owner. Both services are
+# stopped for it, as a broker from an older release, still root, would go on adding files of root's. A named volume that
+# doesn't exist yet is left for Compose to make, with the owner the image gives it.
+broker_volumes=(-v "$host_dir/data:/volumes/broker_data")
+for volume in db_viewer_snapshot countdown_wizard countdown_bikes_map; do
+  if docker volume inspect "$volume" >/dev/null 2>&1; then broker_volumes+=(-v "$volume:/volumes/$volume"); fi
+done
+# shellcheck disable=SC2016  # expanded by the container's shell
+not_the_brokers="$(docker run --rm "${broker_volumes[@]}" docker.io/library/alpine:3.22 sh -c \
+  'find /volumes -mindepth 1 \( ! -user "${1%:*}" -o ! -group "${1#*:}" \) | head -n 1' sh "$BROKER_USER")"
+if [ -n "$not_the_brokers" ]; then
+  docker compose stop countdown-server bikes-map-provider
+  # shellcheck disable=SC2016
+  docker run --rm "${broker_volumes[@]}" docker.io/library/alpine:3.22 sh -c 'chown -R "$1" /volumes/*' sh "$BROKER_USER"
+  echo "Handed the broker's data to $BROKER_USER"
 fi
 
 # --wait: the step ends once the containers are running, and healthy where they have a healthcheck (Caddy listening on

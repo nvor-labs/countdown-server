@@ -18,17 +18,16 @@ x-logging: &logging
 x-request-logging: &request-logging
   LOG_REQUEST_HEADERS: "false"
 
-# Redis is on the default network, as its name `redis` (it is also published on the host's loopback, for countdown).
+# Redis by its name, `redis`, on the default network (it is also published on the host's loopback, for countdown).
 # This wins over REDIS_URL in broker.env.
 x-redis-url: &redis-url
   REDIS_URL: redis://redis:6379/0
 
 # Where the bikes map provider calls the broker's internal API (/internal/providers/*, broker/routes/internal), with the
-# token internal.env gives both sides: the broker by its container name on the default network, which both are on.
-# Caddy never sends /internal/* to the broker (its labels below). Countdown's providers, on the host's network, call it
-# on the broker's internal port instead, published on the host's loopback (the broker's `ports` below).
+# token internal.env gives both sides: the broker's internal port, by its container name on the default network, which
+# both are on. Caddy never sends /internal/* to the broker (its labels below).
 x-broker-internal-url: &broker-internal-url
-  BROKER_INTERNAL_URL: http://countdown-server:5000
+  BROKER_INTERNAL_URL: http://countdown-server:5001
 
 # What the bikes map provider waits for: the broker answering (its healthcheck: the database migrated), whose internal
 # API its first cycle asks, and Redis, which it writes.
@@ -72,10 +71,11 @@ services:
     # network, and it isn't published. Anything else on the edge network could reach it too, and it trusts the
     # Remote-* headers Tinyauth's forward auth sets, so the edge network is for the reverse proxy and trusted services
     # only. 5001, the internal port (broker/internal_auth.py's INTERNAL_PORT), serves the internal API, /internal/*, and
-    # answers 404 for anything else, so the login's headers count for nothing there. It is published on the host's
-    # loopback, never a public address, for countdown's providers, which run on the host's network
-    # (BROKER_INTERNAL_URL=http://127.0.0.1:5001) and can't reach the broker by name.
-    networks: [default, edge]
+    # answers 404 for anything else, so the login's headers count for nothing there. Countdown's providers reach it by
+    # name over the countdown_internal network, and those still on the host's network on the host's loopback, never a
+    # public address. The edge network's rule above goes for countdown_internal too: both ports answer there, so only
+    # countdown's own containers join it.
+    networks: [default, edge, countdown_internal]
     command: ["gunicorn", "--bind", "0.0.0.0:5000", "--bind", "0.0.0.0:5001", "wsgi:app"]
     ports:
       - "127.0.0.1:5001:5001"
@@ -246,14 +246,16 @@ services:
 
   # The store shared with countdown (every key is in countdown-api). A cache only: everything in it is refetched
   # within minutes or rebuilt from the broker's database, so it keeps nothing on disk. Upstream's image, pinned
-  # here. The broker and the bikes map provider reach it as `redis` on the default network; countdown (not in this
-  # project) reaches it on the host's loopback, 127.0.0.1:6379, which is published for it. The password is the only
-  # guard inside the network, and nothing is published beyond loopback.
+  # here. The broker and the bikes map provider reach it as `redis` on the default network, and countdown (not in this
+  # project) by the same name on countdown_internal, or on the host's loopback, 127.0.0.1:6379, while its containers are
+  # still on the host's network. The password is the only guard inside the networks, and nothing is published beyond
+  # loopback.
   redis:
     image: docker.io/library/redis:8.12-alpine
     container_name: redis
     logging: *logging
     restart: unless-stopped
+    networks: [default, countdown_internal]
     ports:
       - "127.0.0.1:6379:6379"
     # Not root. The image's entrypoint only drops to this user when the command is redis-server itself.
@@ -287,8 +289,10 @@ services:
       start_interval: 1s
 
   # Fluent Bit, with fluent-bit/ baked in: container and OTLP logs to VictoriaLogs, host and OTLP metrics to
-  # VictoriaMetrics. On the host's network: it reports the host's metrics, takes the render pool's OTLP on loopback
-  # (127.0.0.1:4318) and sends to the loopback ports VictoriaLogs and VictoriaMetrics publish.
+  # VictoriaMetrics. On the host's network, as it reports the host's metrics (its network interfaces among them) and puts
+  # the host's name on every log. It sends to the loopback ports VictoriaLogs and VictoriaMetrics publish, and takes OTLP
+  # on loopback (127.0.0.1:4318) from a render pool that is still on the host's network too; fluent-bit-otlp takes it
+  # from one that isn't.
   fluent-bit:
     <<: *release-image
     image: ghcr.io/nvor-labs/countdown-server-fluent-bit:${FLUENT_BIT_VERSION:-latest}
@@ -298,6 +302,20 @@ services:
     volumes:
       - /var/lib/docker/containers:/var/lib/docker/containers:ro
       - fluent-bit-state:/state
+
+  # The same image with the config fluent-bit/otlp.yaml: the render pool's metrics, at http://fluent-bit-otlp:4318 on
+  # countdown_internal, to VictoriaMetrics on the default network. It keeps nothing.
+  fluent-bit-otlp:
+    <<: *release-image
+    image: ghcr.io/nvor-labs/countdown-server-fluent-bit:${FLUENT_BIT_VERSION:-latest}
+    container_name: fluent-bit-otlp
+    logging: *logging
+    command: ["--config=/fluent-bit/etc/otlp.yaml"]
+    networks: [default, countdown_internal]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 64m
 
   # The ingest routes match the token as Caddy's runtime placeholder {env.LOGS_INGEST_TOKEN}, read from the Caddy
   # container's own environment (caddy.env), so the secret is never in a label, `docker inspect` or Caddy's logs.
@@ -343,6 +361,14 @@ services:
     mem_limit: 512m
     volumes:
       - victoria_metrics_data:/victoria-metrics-data
+    # VictoriaLogs has none: its image is the binary alone, with nothing to ask it with.
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8428/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+      start_interval: 1s
     labels:
       caddy: ${METRICS_HOST:?}
       caddy.@ingest.path: /api/v1/write /api/v1/import /api/v1/import/* /influx/*
@@ -479,6 +505,14 @@ services:
     tmpfs: [/run, /tmp]
     security_opt: [no-new-privileges:true]
     mem_limit: 64m
+    # Through HAProxy to the Docker daemon (/_ping, which the image allows by default).
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2375/_ping"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+      start_interval: 1s
 
   # caddy-docker-proxy (caddy/Dockerfile): Caddy, with its Caddyfile built from the labels of the containers on the
   # edge network, kept up to date as they come and go. 80/443 are published directly.
@@ -586,6 +620,11 @@ networks:
   edge:
     name: edge
     external: ${EDGE_NETWORK_EXTERNAL:-false}
+  # What this project shares with countdown's containers (the providers and the render pool, projects of their own that
+  # join it as an external network): Redis, the broker's internal port and fluent-bit-otlp. Its name is fixed, so theirs
+  # can name it, and this project creates it, so it has to be deployed before one of theirs that needs it.
+  countdown_internal:
+    name: countdown_internal
   # Caddy and Tinyauth to the socket proxy and nothing else, with no way out.
   socket:
     internal: true
@@ -594,7 +633,7 @@ volumes:
   # The SQLite database (and its pre-migration copies), which only the broker mounts. A named volume, so no deploy needs
   # the host's directory on the runner as the project's `./data` did; it is bound to a directory on the host,
   # /opt/countdown-server/data, so the database outlives the volume. The directory has to exist (the local driver won't
-  # make it; server-config creates it on the dev host). Back it up from there, not from the volume's own storage, and
+  # make it; server-config creates it on the dev host), and deploy-context.sh hands it to the image's user. Back it up from there, not from the volume's own storage, and
   # with SQLite's backup API (or with the broker stopped), not by copying broker.db: in WAL mode the latest commits may
   # still be in broker.db-wal beside it (docs/database.md).
   broker_data:
@@ -622,7 +661,9 @@ volumes:
     name: caddy_data
   caddy_config:
     name: caddy_config
+  # What Docker Compose named it after the project: a new name would lose how far into each log it had read.
   fluent-bit-state:
+    name: countdown-server_fluent-bit-state
   pocket_id_data:
     name: pocket_id_data
   victoria_logs_data:

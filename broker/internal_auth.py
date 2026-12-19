@@ -1,13 +1,12 @@
 """The guard on the broker's internal API (/internal/*): the routes the providers call, with a token they share.
 
-Two ways in, both left out of the login proxy. The bikes map provider, the one this repository runs, calls it on the
-compose network, by the broker's container name and its main port (docker-compose.yml's BROKER_INTERNAL_URL).
-Countdown's providers run on the host's network, so they call it on the internal port, INTERNAL_PORT: gunicorn's second
-listener, which compose publishes on the host's loopback only, and which answers nothing but /internal/*
-(OnlyInternalOnItsPort). Caddy answers 404 for /internal/* on every name it serves, and the broker sends no CORS
-headers on it (cors.py doesn't list it), so no browser can use it either. The token (INTERNAL_API_TOKEN, internal.env)
-is its only login: neither way in goes through the login proxy, so the Remote-* and X-Authentik-* headers prove
-nothing here and are never read.
+The providers call it on the internal port, INTERNAL_PORT: gunicorn's second listener, which answers nothing but
+/internal/* (OnlyInternalOnItsPort). The bikes map provider, the one this repository runs, and countdown's reach it by
+the broker's container name, over docker-compose.yml's default and countdown_internal networks (BROKER_INTERNAL_URL);
+compose also publishes it, on the host's loopback only, for countdown's while they run on the host's network. Caddy
+answers 404 for /internal/* on every name it serves, and the broker sends no CORS headers on it (cors.py doesn't list
+it), so no browser can use it either. The token (INTERNAL_API_TOKEN, internal.env) is its only login: none of this goes
+through the login proxy, so the Remote-* and X-Authentik-* headers prove nothing here and are never read.
 """
 
 import functools
@@ -26,8 +25,8 @@ if TYPE_CHECKING:
     from .auth import View
 
 PATH_PREFIX = "/internal"
-# Gunicorn's second listener (docker-compose.yml's command, beside the main port 5000), published on the host's
-# loopback for countdown's providers. A string, as WSGI's SERVER_PORT is.
+# Gunicorn's second listener (docker-compose.yml's command, beside the main port 5000), for the providers. A string, as
+# WSGI's SERVER_PORT is.
 INTERNAL_PORT = "5001"
 
 

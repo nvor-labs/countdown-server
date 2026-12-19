@@ -20,7 +20,7 @@ import requests
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-DEFAULT_URL = "http://countdown-server:5000"
+DEFAULT_URL = "http://countdown-server:5001"
 # (connect, read), in seconds.
 TIMEOUT_S = (3, 10)
 # How many times a GET is tried in all, and how long to wait before the second (doubled before each after it).

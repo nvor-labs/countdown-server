@@ -141,6 +141,8 @@ def run_options(name: str, service: dict, deploy_dir: Path) -> list[str]:
             msg = f"{name}: can't mount {volume}, only ./... or one of {sorted(VOLUME_DIRECTORIES)}"
             raise CheckFailedError(msg)
         (deploy_dir / source).mkdir(parents=True, exist_ok=True)
+        # For the image's user, whom a deploy gives the real one (deploy-context.sh).
+        (deploy_dir / source).chmod(0o777)
         options += ["--volume", f"{deploy_dir / source}:{target}"]
     return options
 
@@ -255,7 +257,7 @@ def check(image: str) -> list[str]:
         return [f"STARTED doesn't match docker-compose.yml's services on {IMAGE_NAME}: add {missing}, drop {stale}"]
     problems = []
     made = []
-    # What the containers write there is root's; a leftover file mustn't hide the result.
+    # What the containers write there is their user's; a leftover file mustn't hide the result.
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as deploy_dir:
         try:
             for name, started in STARTED.items():
