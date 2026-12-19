@@ -555,7 +555,9 @@ def test_post_overrides_what_a_screen_claims_about_where_a_log_came_from(client,
     assert record["_time"] != "2000-01-01"
 
 
-@pytest.mark.parametrize("uptime", ["Infinity", "-Infinity", "NaN", "1e300", "-1", "99999999999999999999999"])
+@pytest.mark.parametrize(
+    "uptime", ["Infinity", "-Infinity", "NaN", "1e300", "-1", "99999999999999999999999", "1" + "0" * 400]
+)
 def test_post_dates_a_log_whose_uptime_is_not_one_as_just_received(client, register_device, shipped, uptime):
     register_device()
     before = datetime.now(UTC)

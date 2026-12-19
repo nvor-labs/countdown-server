@@ -1,6 +1,5 @@
 """A screen's frames: the screen polls for the one the render pool drew, and reports its logs and metrics."""
 
-import math
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, TypeGuard
 
@@ -87,12 +86,8 @@ def _log_records(logs: list, device_id: str, received_at: datetime) -> list[dict
 
 
 def _is_uptime(value: object) -> TypeGuard[int | float]:
-    return (
-        isinstance(value, int | float)
-        and not isinstance(value, bool)
-        and math.isfinite(value)
-        and 0 <= value <= MAX_UPTIME_MS
-    )
+    # The range alone, not math.isfinite: NaN and the infinities fail it too, and an int too big for a float raises.
+    return isinstance(value, int | float) and not isinstance(value, bool) and 0 <= value <= MAX_UPTIME_MS
 
 
 def _frame_response(device_id: str) -> ResponseReturnValue:
