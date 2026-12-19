@@ -23,6 +23,7 @@ import logging
 import re
 import threading
 import time
+from collections import OrderedDict
 from dataclasses import dataclass
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Any
@@ -44,6 +45,8 @@ MAX_USERNAME = 50
 # How long groups_of() trusts what Pocket ID last said of a user's groups, and how soon it asks again after failing.
 GROUPS_TTL_S = 10 * 60
 GROUPS_RETRY_S = 60
+# How many users groups_of() remembers, the least recently asked for forgotten first.
+MAX_KNOWN_GROUPS = 1000
 # A Pocket ID user id: a UUID (users.id), and the OIDC `sub` the login passes on.
 USER_ID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 
@@ -173,7 +176,7 @@ class _KnownGroups:
     ask_after: float
 
 
-_known_groups: dict[str, _KnownGroups] = {}
+_known_groups: OrderedDict[str, _KnownGroups] = OrderedDict()
 _known_groups_lock = threading.Lock()
 
 
@@ -187,6 +190,8 @@ def groups_of(user_id: str) -> frozenset[str]:
     now = time.monotonic()
     with _known_groups_lock:
         known = _known_groups.get(user_id)
+        if known is not None:
+            _known_groups.move_to_end(user_id)
     if known is not None and now < known.ask_after:
         return known.names or frozenset()
     try:
@@ -194,12 +199,18 @@ def groups_of(user_id: str) -> frozenset[str]:
     except PocketIdError as error:
         logger.warning("Couldn't read a user's Pocket ID groups, keeping the last known: %s", error)
         last = known.names if known is not None else None
-        with _known_groups_lock:
-            _known_groups[user_id] = _KnownGroups(last, now + GROUPS_RETRY_S)
+        _remember_groups(user_id, _KnownGroups(last, now + GROUPS_RETRY_S))
         return last or frozenset()
-    with _known_groups_lock:
-        _known_groups[user_id] = _KnownGroups(names, now + GROUPS_TTL_S)
+    _remember_groups(user_id, _KnownGroups(names, now + GROUPS_TTL_S))
     return names
+
+
+def _remember_groups(user_id: str, known: _KnownGroups) -> None:
+    with _known_groups_lock:
+        _known_groups[user_id] = known
+        _known_groups.move_to_end(user_id)
+        while len(_known_groups) > MAX_KNOWN_GROUPS:
+            _known_groups.popitem(last=False)
 
 
 def forget_groups() -> None:

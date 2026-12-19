@@ -3,7 +3,7 @@ from unittest.mock import Mock, patch
 import pytest
 import requests
 
-from broker.clients.tfl import _get_stop_point, stops_near
+from broker.clients.tfl import _get_stop_point, resolve_stop, resolve_stops, search_stops, stops_near
 
 
 def test_get_stop_point_asks_tfl_for_the_stop_id(app):
@@ -14,6 +14,42 @@ def test_get_stop_point_asks_tfl_for_the_stop_id(app):
         assert _get_stop_point("940GZZLUKSX", http) == {"id": "940GZZLUKSX"}
 
     assert http.get.call_args.args == ("https://api.tfl.gov.uk/StopPoint/940GZZLUKSX",)
+    assert http.get.call_args.kwargs["headers"] == {"app_key": "test-tfl-key"}
+    assert "app_key" not in (http.get.call_args.kwargs.get("params") or {})
+
+
+def test_search_sends_the_key_as_a_header_and_closes_its_session(app):
+    with app.app_context(), patch("broker.clients.tfl.requests.Session") as session:
+        http = session.return_value.__enter__.return_value
+        http.get.return_value = Mock(status_code=200, json=Mock(return_value={"matches": []}))
+        assert search_stops("kings") == []
+
+    assert http.get.call_args.kwargs["headers"] == {"app_key": "test-tfl-key"}
+    assert "app_key" not in http.get.call_args.kwargs["params"]
+    session.return_value.__exit__.assert_called_once()
+
+
+def test_resolve_stops_closes_its_session(app):
+    with app.app_context(), patch("broker.clients.tfl.requests.Session") as session:
+        session.return_value.__enter__.return_value.get.return_value = Mock(status_code=404)
+        assert resolve_stops(["940GZZLUKSX"])[0]["name"] == "940GZZLUKSX"
+
+    session.return_value.__exit__.assert_called_once()
+
+
+def test_a_failed_lookup_logs_the_error_type_and_status_but_not_the_stop_or_url(app, caplog):
+    response = requests.Response()
+    response.status_code = 500
+    error = requests.HTTPError("500 for url: https://api.tfl.gov.uk/StopPoint/940GZZLUKSX?app_key=k", response=response)
+    http = Mock()
+    http.get.return_value = Mock(status_code=200, json=Mock(side_effect=error))
+
+    with app.app_context():
+        assert resolve_stop("940GZZLUKSX", http) is None
+
+    assert "HTTPError (HTTP 500)" in caplog.text
+    assert "940GZZLUKSX" not in caplog.text
+    assert "Traceback" not in caplog.text
 
 
 @pytest.mark.parametrize("stop_id", ["../Line", "a/b", "a?b=c", "a#b", "a b", "", "%2e%2e"])
@@ -61,8 +97,8 @@ def test_stops_near_asks_tfl_for_tube_stations_and_bus_stops_around_the_position
         "radius": "1500",
         "modes": "tube,bus",
         "returnLines": "true",
-        "app_key": "test-tfl-key",
     }
+    assert get.call_args.kwargs["headers"] == {"app_key": "test-tfl-key"}
     assert [(stop["id"], stop["mode"], stop["distance"]) for stop in found] == [
         ("940GZZLUEAC", "tube", 73.2),
         ("490000073P", "bus", 43.4),
