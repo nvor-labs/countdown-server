@@ -545,6 +545,7 @@ Run on the host with `docker exec countdown-server flask --app wsgi <command>`:
 | `devices forget <device_id>` | Delete it; the screen registers again as a new device. On any deployment but prod, the screen's settings page has a **Forget this screen** button that does the same. |
 | `devices seed-touchscreen <user id> [--width W] [--height H]` | Add a test touchscreen paired with a user (dev only), and print its secret. |
 | `config publish` | Rewrite the configs and subscriptions in Redis. |
+| `backgrounds refresh [weather_key]` | Have a place's weather backgrounds made again (every subscribed place's if none is given; each new picture is paid for). |
 
 Each change to a device's pairing also updates its config in Redis and queues a render.
 
