@@ -568,8 +568,8 @@ VictoriaLogs, VictoriaMetrics and Redis, and where `EDGE_OWNED=true` (production
 Tinyauth and Pocket ID, at the versions pinned in `docker-compose.yml`. Where `EDGE_OWNED=false` (dev) the edge profile is
 off and Caddy is home-stack's. A deploy backs up Pocket ID's
 data (see [Backups](#backups)) first, waits until the containers run and are healthy (the broker answering with its database
-migrated, Caddy taking connections on 443), and then removes every image no container uses, so the previous release's goes.
-Nothing is kept to roll back to: a rollback is a deploy of an older tag, which pulls what it needs. The broker backs up
+migrated, Caddy taking connections on 443), and then removes the older tags of this repository's images, keeping the one
+it deployed and the newest other (to roll back to); upstream's images and countdown's are left alone. The broker backs up
 its own database, when a start has a migration to run (see [Backups](#backups)).
 
 ### Promoting to production

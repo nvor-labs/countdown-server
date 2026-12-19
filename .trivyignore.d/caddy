@@ -1,0 +1,8 @@
+# The caddy image's accepted findings: see .trivyignore for the rules.
+
+# caddy: busybox 1.37.0-r32 (heap overflows in wget's FTP resume and in the ash shell), fixed in Alpine 3.24 as
+# 1.37.0-r35, which is built for amd64 but not yet for arm64, the architecture Caddy ships for. Nothing in the image
+# runs wget over FTP, or a shell on input from outside. Goes away once Alpine publishes the arm64 package: the image's
+# `apk upgrade` then picks it up.
+CVE-2026-124747 exp:2027-01-02
+CVE-2026-38754 exp:2027-01-02

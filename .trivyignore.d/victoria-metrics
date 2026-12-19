@@ -1,0 +1,19 @@
+# The victoria-metrics image's accepted findings: see .trivyignore for the rules.
+
+# victoria-metrics: Go's standard library 1.27.4 and golang.org/x/net v0.62.0 in upstream's binary (denial of service
+# through hostnames, trailers, form headers and JSON errors, and HTTPS requests readable by an HTTPS proxy), fixed in Go
+# 1.27.5 and x/net v0.64.0 but not in victoriametrics/victoria-metrics:v1.158.0, the newest release. Through Caddy,
+# only the ingest token or an admin's sign-in reaches it, and it uses no proxy. Goes away with the next release built
+# with the newer Go.
+CVE-2026-97044 exp:2027-01-02
+CVE-2026-97047 exp:2027-01-02
+CVE-2026-97048 exp:2027-01-02
+CVE-2026-97049 exp:2027-01-02
+CVE-2026-97050 exp:2027-01-02
+CVE-2026-97053 exp:2027-01-02
+
+# busybox 1.38.0-r9 in upstream's Alpine 3.25 base, on arm64 only (production's architecture, scanned on main): Alpine
+# has 1.38.0-r12 and later for amd64, where the image's `apk upgrade` applies it, but not yet for arm64. As caddy's
+# busybox: nothing in the image runs wget over FTP, or a shell on input from outside. Goes away once Alpine publishes
+# the arm64 package.
+CVE-2026-124747 exp:2027-01-02

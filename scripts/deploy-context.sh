@@ -66,7 +66,7 @@ if [ "$redis_viewer" = true ]; then profiles="${profiles:+$profiles,}redis-viewe
     printf 'EDGE_NETWORK_EXTERNAL=true\n' >> .env
   fi
 )
-echo "Staged $tag for $target ($(docker compose config --services | wc -l | tr -d ' ') services, DOCKER_HOST=${DOCKER_HOST%%@*}@...)"
+echo "Staged $tag for $target ($(docker compose config --services | wc -l | tr -d ' ') services, DOCKER_HOST=${DOCKER_HOST%%://*}://...)"
 
 # WAIT_FOR_IMAGES=true (release.yml's dev deploy): the job starts alongside the builds, so the tailnet, the secrets and
 # the staging above are done by the time the images are, and this waits here for this release's tag of every image the
@@ -105,7 +105,7 @@ retry_lost_lease() {
       return 0
     fi
     cat "$log"
-    if ! grep -q 'lease' "$log" || [ "$attempt" -eq 3 ]; then
+    if ! grep -qF 'lease does not exist' "$log" || [ "$attempt" -eq 3 ]; then
       rm -f "$log"
       return 1
     fi
@@ -126,8 +126,13 @@ if [ "$dry_run" != true ] && docker volume inspect pocket_id_data >/dev/null 2>&
     sh -c "ls -1t /backup/pocket-id-*.tar.gz | tail -n +$((BACKUPS_KEPT + 1)) | xargs -r rm -f"
   # Pocket ID 3 runs as $POCKET_ID_USER, not as root, and won't start on a data folder it can't write. Pocket ID 2 wrote
   # it as its PUID (1000), and a restored backup keeps the owners it was taken with, so hand it over on every deploy,
-  # after the backup above. Does nothing once it's done.
-  docker run --rm -v pocket_id_data:/data docker.io/library/alpine:3.22 chown -R "$POCKET_ID_USER" /data
+  # after the backup above, but only when something in it has another owner: Pocket ID is still running from the last
+  # deploy, and the volume is left alone once it has been handed over.
+  # shellcheck disable=SC2016  # expanded by the container's shell
+  docker run --rm -v pocket_id_data:/data docker.io/library/alpine:3.22 sh -c \
+    'if [ -n "$(find /data \( ! -user "${1%:*}" -o ! -group "${1#*:}" \) | head -n 1)" ]; then
+       chown -R "$1" /data && echo "Handed the Pocket ID data volume to $1"
+     fi' sh "$POCKET_ID_USER"
 fi
 
 retry_lost_lease docker compose pull
@@ -148,6 +153,17 @@ fi
 retry_lost_lease docker compose up -d --pull never --wait --wait-timeout 600 --remove-orphans
 docker compose ps
 
-# Every release pulls new tags, so drop every image no container uses: the previous release's, and anything else left
-# behind. Nothing is kept to roll back to, as a rollback is a deploy of an older tag, which pulls what it needs.
-docker image prune -af >/dev/null
+# Every release pulls new tags of this project's images, so drop the older ones: of each, keep the tag just deployed and
+# the newest other one (to roll back to), and remove the rest along with its untagged layers. Only
+# ghcr.io/nvor-labs/countdown-server* is touched, and `docker image rm` refuses an image a container uses, so the
+# upstream images (alpine for the backups above) stay, and a countdown deploy running at once on the same host never
+# loses an image it has just pulled.
+IMAGES_KEPT=2
+for repo in $(docker images --format '{{.Repository}}' | grep '^ghcr\.io/nvor-labs/countdown-server' | sort -u); do
+  docker images "$repo" --filter dangling=false --format '{{.Repository}}:{{.Tag}}' |
+    { grep -vxF "$repo:$tag" || true; } | tail -n +"$IMAGES_KEPT" |
+    while read -r old; do
+      docker image rm "$old" >/dev/null 2>&1 && echo "Removed old image $old" || true
+    done
+  docker images "$repo" --filter dangling=true --quiet | xargs -r docker image rm >/dev/null 2>&1 || true
+done

@@ -15,18 +15,23 @@ pipeline:
       refresh_interval: 10
     # OTLP/HTTP (the render pool's). With no tag set, the URI path becomes the tag (/v1/logs,
     # /v1/metrics), which the outputs below match on.
+    # Each input's mem_buf_limit caps what it holds while an output retries (retry_limit: false, below): past it, the
+    # input pauses and drops until the backlog is sent, rather than growing without bound while a store is down.
     - name: opentelemetry
       listen: 127.0.0.1
       port: 4318
+      mem_buf_limit: 8MB
     - name: fluentbit_metrics
       tag: telemetry
       scrape_interval: 30
+      mem_buf_limit: 8MB
     # Only the collectors that work in a container on this host: the defaults also include cpufreq
     # (no /sys/.../cpufreq here) and systemd (no D-Bus socket), which log errors on every start.
     - name: node_exporter_metrics
       tag: telemetry
       metrics: cpu,meminfo,loadavg,filesystem,diskstats,netdev,uname,time
       scrape_interval: 30
+      mem_buf_limit: 8MB
 
   filters:
     # JSON log lines (the broker, Caddy, ...) get their fields lifted, so `level` and `_msg`
@@ -71,3 +76,5 @@ pipeline:
       host: 127.0.0.1
       port: 8428
       uri: /api/v1/write
+      # Kept and retried until VictoriaMetrics takes them, as the logs above are, so a restart of it loses no metrics.
+      retry_limit: false

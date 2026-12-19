@@ -37,6 +37,12 @@ jobs:
         ${{ github.event_name != 'pull_request'
         && '["caddy","fluent-bit","victoria-metrics","sqlite-web","broker"]'
         || steps.images.outputs.changes }}
+      # The images also built and scanned on arm64, production's architecture, outside pull requests (the image job
+      # builds every image on one architecture only): entries the image job's matrix adds as jobs of their own.
+      arm64: >-
+        ${{ github.event_name != 'pull_request'
+        && '[{"image":"broker","arch":"arm64"},{"image":"victoria-metrics","arch":"arm64"}]'
+        || '[]' }}
     steps:
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: jobs
@@ -69,8 +75,8 @@ jobs:
               - 'vendor/**'
 
       # A step of its own: its `changes` output, the names of the filters that matched, is the image job's matrix, so
-      # every filter here is an image. Each has its build context, what its steps run or read, and .trivyignore (the
-      # scan's accepted findings).
+      # every filter here is an image. Each has its build context, what its steps run or read, and .trivyignore and its
+      # own file in .trivyignore.d (the scan's accepted findings).
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: images
         if: github.event_name == 'pull_request'
@@ -80,21 +86,25 @@ jobs:
             caddy:
               - '.github/workflows/tests.yml'
               - '.trivyignore'
+              - '.trivyignore.d/caddy'
               - 'caddy/**'
               - 'docker-compose.yml'
             fluent-bit:
               - '.github/workflows/tests.yml'
               - '.trivyignore'
+              - '.trivyignore.d/fluent-bit'
               - 'fluent-bit/**'
             victoria-metrics:
               - '.github/workflows/tests.yml'
               - '.trivyignore'
+              - '.trivyignore.d/victoria-metrics'
               - 'victoria-metrics/**'
               - 'scripts/check_vmui_dashboards.py'
             # .tool-versions: its Python is the base image's.
             sqlite-web:
               - '.github/workflows/tests.yml'
               - '.trivyignore'
+              - '.trivyignore.d/sqlite-web'
               - 'sqlite-web/**'
               - '.tool-versions'
             # What its Dockerfile copies, and what scripts/check_image_starts.py starts it with: compose's services
@@ -102,6 +112,7 @@ jobs:
             broker:
               - '.github/workflows/tests.yml'
               - '.trivyignore'
+              - '.trivyignore.d/broker'
               - 'Dockerfile'
               - '.dockerignore'
               - 'broker/**'
@@ -248,22 +259,27 @@ jobs:
 
   # Builds the images and checks the config baked into each: on a pull request, the images the `changes` job found
   # something for. Each is built on the architecture it ships for where that's one only (Caddy: only production runs
-  # it, on arm64, and the release builds it for arm64 only), else on amd64.
+  # it, on arm64, and the release builds it for arm64 only), else on amd64. Outside pull requests, the images production
+  # runs on arm64 are built and scanned there too (the `changes` job's arm64).
   image:
-    name: test image
+    name: test image (${{ matrix.image }}${{ matrix.arch == 'arm64' && ', arm64' || '' }})
     needs: changes
     # A matrix with nothing in it is an error, so with no image to build the job is skipped.
     if: needs.changes.outputs.images != '[]'
-    runs-on: ${{ matrix.image == 'caddy' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    runs-on: ${{ (matrix.image == 'caddy' || matrix.arch == 'arm64') && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
         # Only the names: an `include` entry with an image's settings would put the image back when the list leaves it
         # out, so the runner above, the build context below and the config check's arguments each go by the name.
         image: ${{ fromJSON(needs.changes.outputs.images) }}
+        # One value, so that an arm64 entry below matches no job and is added as one of its own.
+        arch: [default]
+        include: ${{ fromJSON(needs.changes.outputs.arm64) }}
     env:
       # The broker's image is built from the repository's root, the others from their own directory.
       CONTEXT: ${{ matrix.image == 'broker' && '.' || matrix.image }}
+      CACHE_SCOPE: image-${{ matrix.image }}${{ matrix.arch == 'arm64' && '-arm64' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -297,7 +313,8 @@ jobs:
         run: |
           base="$(awk '$1 == "FROM" && $2 ~ /^python:/ && NF == 2 { b = $2 } END { print b }' "$CONTEXT/Dockerfile")"
           base="${base//\$\{UV_PYTHON\}/$UV_PYTHON}"
-          echo "upgrades=$(docker run --rm "$base" sh -c 'apt-get update -qq && apt list --upgradable 2>/dev/null' | sha256sum | cut -c1-16)" | tee -a "$GITHUB_OUTPUT"
+          pending="$(docker run --rm "$base" sh -c 'apt-get update -qq && apt list --upgradable 2>/dev/null')"
+          echo "upgrades=$(sha256sum <<< "$pending" | cut -c1-16)" | tee -a "$GITHUB_OUTPUT"
 
       # The same for the Alpine images (APK_UPGRADES), whose base is the Dockerfile's last FROM.
       - name: Pending Alpine upgrades
@@ -320,8 +337,8 @@ jobs:
           tags: countdown-server-${{ matrix.image }}
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=image-${{ matrix.image }}
-          cache-to: ${{ github.event_name == 'push' && format('type=gha,scope=image-{0},mode=max', matrix.image) || '' }}
+          cache-from: type=gha,scope=${{ env.CACHE_SCOPE }}
+          cache-to: ${{ github.event_name == 'push' && format('type=gha,scope={0},mode=max', env.CACHE_SCOPE) || '' }}
           build-args: |
             DBIP_VERSION=${{ steps.geodata.outputs.dbip }}
             PLACES_VERSION=${{ steps.geodata.outputs.places }}
@@ -335,8 +352,8 @@ jobs:
             UV_VERSION=${{ steps.uv.outputs.uv-version }}
 
       # Fixable HIGH/CRITICAL vulnerabilities in the image's OS packages, the broker's Python packages and the Go
-      # binaries inside the infra images, plus Dockerfile misconfigurations. Accepted findings live in
-      # .trivyignore, each with a reason and an expiry.
+      # binaries inside the infra images, plus Dockerfile misconfigurations. Accepted findings live in .trivyignore
+      # (every image) and .trivyignore.d/<image> (this image), each with a reason and an expiry.
       - name: Scan image
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
@@ -346,7 +363,10 @@ jobs:
           scanners: vuln,misconfig
           severity: HIGH,CRITICAL
           ignore-unfixed: true
-          trivyignores: .trivyignore
+          trivyignores: >-
+            ${{ hashFiles(format('.trivyignore.d/{0}', matrix.image)) != ''
+            && format('.trivyignore,.trivyignore.d/{0}', matrix.image)
+            || '.trivyignore' }}
           exit-code: "1"
 
       # With the settings every image's environment would give it. The infra images have their program as the
