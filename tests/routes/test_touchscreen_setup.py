@@ -256,7 +256,7 @@ def test_trying_again_is_json_from_the_sites_own_page(app, client, fetches):
     url = f"/device/{device_id}/setup/wizard"
 
     assert client.post(url, data={}).status_code == 400
-    assert client.post(url, json={}, headers={"Sec-Fetch-Site": "cross-site"}).status_code == 400
+    assert client.post(url, json={}, headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403
     assert fetches == []
 
 
