@@ -481,6 +481,16 @@ def test_a_maps_name_is_the_positions_hash_never_the_position():
     assert name != bikes_map.file_name(LONDON_MEMBER)
 
 
+@pytest.mark.parametrize("member", ["40.7580,east", "40.7580", "40.7580,-73.9855,1", "nan,-73.9855", ""])
+def test_what_isnt_a_position_is_a_cut_error_that_never_says_where(member):
+    with pytest.raises(bikes_map.CutError) as raised:
+        bikes_map.bbox(member)
+
+    assert "40.7" not in str(raised.value)
+    assert raised.value.__cause__ is None
+    assert raised.value.__context__ is None or raised.value.__suppress_context__
+
+
 def test_the_area_reaches_about_1500_m_each_way():
     west, south, east, north = bikes_map.bbox("51.5007,-0.1246")
 
