@@ -172,7 +172,8 @@ def test_stops_near_lists_tube_stations_and_bus_stops_nearest_first(device):
     assert results[1]["letter"] == "A"
     params = _query(0)
     assert params["radius"] == "1500"
-    assert params["app_key"] == "test-tfl-key"
+    assert "app_key" not in params
+    assert responses.calls[0].request.headers["app_key"] == "test-tfl-key"
 
 
 @responses.activate
