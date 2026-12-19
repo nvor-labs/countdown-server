@@ -327,3 +327,76 @@ def test_redis_subs_never_shows_the_addresses(app):
 
     assert result.output.strip() == "address: 1 (not shown)"
     assert "Thorvald" not in result.output
+
+
+# --- flask backgrounds ----------------------------------------------------------------------------------------------
+
+
+def _refresh(app, *args):
+    return app.test_cli_runner().invoke(args=["backgrounds", "refresh", *args])
+
+
+def _background_places(app, *weather_keys):
+    store = _redis(app)
+    for weather_key in weather_keys:
+        store.sadd("v1:sub:background", weather_key)
+        store.set(f"v1:background:{weather_key}", "{}")
+    store.set("v1:background-image:abc", "bytes")
+    changed = store.pubsub()
+    changed.subscribe("v1:sub:changed")
+    changed.get_message()
+    return store, changed
+
+
+def test_backgrounds_refresh_clears_one_place_and_wakes_the_provider(app):
+    store, changed = _background_places(app, "oslo", "london")
+
+    result = _refresh(app, "oslo")
+
+    assert result.exit_code == 0, result.output
+    assert "oslo" in result.output
+    assert not store.exists("v1:background:oslo")
+    assert store.exists("v1:background:london")
+    assert store.exists("v1:background-image:abc")
+    assert changed.get_message()["data"] == ""
+
+
+def test_backgrounds_refresh_without_a_place_clears_every_subscribed_one(app):
+    store, changed = _background_places(app, "oslo", "london")
+
+    result = _refresh(app)
+
+    assert result.exit_code == 0, result.output
+    assert "oslo" in result.output
+    assert "london" in result.output
+    assert not store.exists("v1:background:oslo", "v1:background:london")
+    assert changed.get_message()["data"] == ""
+
+
+def test_backgrounds_refresh_rejects_a_place_not_subscribed(app):
+    store, changed = _background_places(app, "oslo")
+
+    result = _refresh(app, "paris")
+
+    assert result.exit_code != 0
+    assert "redis subs background" in result.stderr
+    assert store.exists("v1:background:oslo")
+    assert changed.get_message() is None
+
+
+def test_backgrounds_refresh_with_no_places_says_so(app):
+    _redis(app)
+
+    result = _refresh(app)
+
+    assert result.exit_code == 0
+    assert "No subscribed background places." in result.output
+
+
+def test_backgrounds_refresh_with_redis_down_is_an_error_by_type_only(app):
+    store = _redis(app)
+    with patch.object(store, "smembers", side_effect=RedisError("v1:sub:background")):
+        result = _refresh(app)
+
+    assert result.exit_code == 1
+    assert "Couldn't ask Redis (RedisError)." in result.stderr

@@ -1,4 +1,4 @@
-"""Admin commands for the broker's devices, the configs in the store and Redis itself.
+"""Admin commands for the broker's devices, the configs in the store, the weather backgrounds and Redis itself.
 
 Run them inside the container:
 
@@ -9,6 +9,7 @@ docker exec countdown-server flask --app wsgi devices unpair <device_id> [--conf
 docker exec countdown-server flask --app wsgi devices forget <device_id>
 docker exec countdown-server flask --app wsgi devices seed-touchscreen <user id> [--width W] [--height H]
 docker exec countdown-server flask --app wsgi config publish
+docker exec countdown-server flask --app wsgi backgrounds refresh [weather_key]
 docker exec countdown-server flask --app wsgi redis subs [source]
 docker exec countdown-server flask --app wsgi redis keys [pattern] [--limit N]
 
@@ -45,6 +46,7 @@ from .services import (
 devices = AppGroup("devices", help="Manual device admin for development.")
 config = AppGroup("config", help="The screens' configs in the store.")
 store = AppGroup("redis", help="Look at what the broker keeps in Redis.")
+backgrounds = AppGroup("backgrounds", help="The weather panel's AI-made backgrounds.")
 
 
 def publish_store() -> None:
@@ -217,6 +219,36 @@ def publish() -> None:
     """
     publish_store()
     click.echo("Wrote the configs and the subscriptions to the store (the log warns if Redis couldn't be reached).")
+
+
+@backgrounds.command()
+@click.argument("weather_key", required=False)
+def refresh(weather_key: str | None) -> None:
+    """Have a place's backgrounds (WEATHER_KEY), or every subscribed place's, made again.
+
+    Clears the place's list and wakes countdown's background provider, which makes, and pays for, a new picture: for
+    every place when none is given. A picture already being made as this runs can overwrite the reset, so run it again
+    if the old one comes back. If the model is down, the curated picture stands in until a retry works.
+    """
+    redis = current_app.extensions["redis"]
+    try:
+        subscribed = sorted(redis.smembers(store_keys.subscription(store_keys.BACKGROUND)))
+        if weather_key is not None and weather_key not in subscribed:
+            msg = f"{weather_key} isn't a subscribed background place: see `redis subs background`."
+            raise click.ClickException(msg)
+        places = [weather_key] if weather_key is not None else subscribed
+        if not places:
+            click.echo("No subscribed background places.")
+            return
+        with redis.pipeline(transaction=True) as pipe:
+            pipe.delete(*(store_keys.background(place) for place in places))
+            pipe.publish(store_keys.SUB_CHANGED, "")
+            pipe.execute()
+    except RedisError as error:
+        msg = f"Couldn't ask Redis ({type(error).__name__})."
+        raise click.ClickException(msg) from None
+    for place in places:
+        click.echo(f"Cleared {place}.")
 
 
 @store.command("subs")
