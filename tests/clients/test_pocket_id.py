@@ -12,7 +12,7 @@ API_KEY = "pocket-id-api-key-secret"
 
 
 def _user(*groups: str) -> Mock:
-    """Pocket ID's answer to GET /api/users/:id (dto.UserDto), in the groups named."""
+    """Pocket ID's answer to GET /api/admin/users/:id (dto.UserDto), in the groups named."""
     body = {
         "id": USER_ID,
         "username": "someone@example.com",
@@ -42,7 +42,7 @@ def test_the_groups_are_the_names_pocket_id_gives(configured):
     with patch("broker.clients.pocket_id.requests.get", return_value=_user("countdown", "podcasts")) as get:
         assert pocket_id.groups_of(USER_ID) == {"countdown", "podcasts"}
 
-    assert get.call_args.args == (f"https://id.example.com/api/users/{USER_ID}",)
+    assert get.call_args.args == (f"https://id.example.com/api/admin/users/{USER_ID}",)
     assert get.call_args.kwargs["headers"]["X-API-Key"] == API_KEY
 
 

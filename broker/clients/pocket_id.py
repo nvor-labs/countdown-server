@@ -1,21 +1,21 @@
 """Talks to Pocket ID's admin API, to sign a new owner up: create their account, then a one-time token to set a passkey.
 
-Endpoints, checked against Pocket ID's source (v2.x, backend/internal):
-- POST /api/users            {username, email, firstName, lastName, displayName, userGroupIds}  -> 201 {id, ...};
+Endpoints, checked against Pocket ID's source (v3.2.0, backend/internal):
+- POST /api/admin/users  {username, email, firstName, lastName, displayName, userGroupIds}  -> 201 {id, ...};
   409 (code `already_in_use`, detail property email/username) when the email or username is taken.
-- POST /api/users/:id/one-time-access-token  {ttl: "10m"}  -> 201 {token}.
-- DELETE /api/users/:id, to take back an account whose sign-up didn't finish.
-- GET /api/users/:id  -> 200 {id, ..., userGroups: [{id, name, friendlyName, ...}]} (dto.UserDto, its groups as
+- POST /api/admin/users/:id/one-time-access-token  {ttl: "10m"}  -> 201 {token}.
+- DELETE /api/admin/users/:id, to take back an account whose sign-up didn't finish.
+- GET /api/admin/users/:id  -> 200 {id, ..., userGroups: [{id, name, friendlyName, ...}]} (dto.UserDto, its groups as
   dto.UserGroupMinimalDto); 404 for no such user. groups_of() reads the groups' `name`s, the same names the login's
   `groups` claim (and so Tinyauth's Remote-Groups header) carries.
 The API key goes in the `X-API-Key` header. The account setup page is `<POCKET_ID_URL>/lc/<token>?redirect=<url>`, which
 signs the person in with the token, asks them to add a passkey, and then sends them on to `redirect`.
 
-The group is given at creation (`userGroupIds`) rather than with PUT /api/user-groups/:id/users, because that call
+The group is given at creation (`userGroupIds`) rather than with PUT /api/admin/user-groups/:id/users, because that call
 *replaces* the group's members with the list sent, so adding one user would need a read-modify-write that can drop
 people added in between. A new user has no groups, so setting them at creation can't remove anyone.
 
-The API key is a server secret: it is only ever sent to Pocket ID, and never logged or put in an error message.
+The API key needs the scopes users:read, users:write and users:login-codes, and is a server secret: it is only ever sent to Pocket ID, and never logged or put in an error message.
 """
 
 import hashlib
@@ -100,7 +100,7 @@ class PocketIdClient:
             "isAdmin": False,
             "userGroupIds": [self._group_id],
         }
-        response = self._request("POST", "/api/users", body)
+        response = self._request("POST", "/api/admin/users", body)
         if response.status_code == HTTPStatus.CONFLICT:
             raise UserExistsError
         if response.status_code != HTTPStatus.CREATED:
@@ -114,7 +114,7 @@ class PocketIdClient:
 
     def create_one_time_token(self, user_id: str) -> str:
         """Create a one-time access token for the user, which lasts TOKEN_TTL."""
-        path = f"/api/users/{quote(user_id, safe='')}/one-time-access-token"
+        path = f"/api/admin/users/{quote(user_id, safe='')}/one-time-access-token"
         response = self._request("POST", path, {"ttl": TOKEN_TTL})
         if response.status_code != HTTPStatus.CREATED:
             msg = "create token"
@@ -128,7 +128,7 @@ class PocketIdClient:
     def delete_user(self, user_id: str) -> None:
         """Delete a user whose sign-up didn't finish, best effort: a failure is logged, not raised."""
         try:
-            response = self._request("DELETE", f"/api/users/{quote(user_id, safe='')}")
+            response = self._request("DELETE", f"/api/admin/users/{quote(user_id, safe='')}")
         except PocketIdError as error:
             logger.warning("Couldn't clean up a Pocket ID user: %s", error)
             return
@@ -183,7 +183,7 @@ _known_groups_lock = threading.Lock()
 def groups_of(user_id: str) -> frozenset[str]:
     """Return the names of the Pocket ID groups the user is in, for a caller with no login to read them from (a device).
 
-    Asked of Pocket ID's admin API (GET /api/users/:id) at most every GROUPS_TTL_S per user, in this process. When
+    Asked of Pocket ID's admin API (GET /api/admin/users/:id) at most every GROUPS_TTL_S per user, in this process. When
     Pocket ID fails (or isn't configured), the last answer is kept and asked for again after GROUPS_RETRY_S; with no
     answer yet the user is in no groups, so whatever a group opens stays shut until Pocket ID answers. Never raises.
     """
@@ -231,14 +231,14 @@ def _read_groups(user_id: str) -> frozenset[str]:
         return frozenset()
     try:
         response = requests.get(
-            f"{base_url}/api/users/{user_id}",
+            f"{base_url}/api/admin/users/{user_id}",
             headers={"X-API-Key": api_key, "Accept": "application/json"},
             timeout=TIMEOUT,
             allow_redirects=False,
         )
     except requests.RequestException as error:
         # The type only, as in PocketIdClient._request: the text can quote the URL.
-        msg = f"Pocket ID GET /api/users/:id: {type(error).__name__}"
+        msg = f"Pocket ID GET /api/admin/users/:id: {type(error).__name__}"
         raise PocketIdError(msg) from None
     if response.status_code == HTTPStatus.NOT_FOUND:
         # No such user (deleted since): in no groups, which is an answer, not a failure.
