@@ -592,6 +592,17 @@ def test_post_forwards_at_most_so_many_logs_the_newest(client, register_device, 
     assert messages == [str(n) for n in range(5, count)]
 
 
+def test_post_forwards_no_logs_when_none_is_json(client, register_device, shipped):
+    register_device()
+
+    response = client.post(
+        "/api/frame", data='{"logs": [{"_msg": "odd", "rssi": NaN}]}', content_type="application/json", headers=_auth()
+    )
+
+    assert response.status_code == 404
+    assert shipped == []
+
+
 @pytest.mark.parametrize("logs", [None, [], "text", {"log": "x"}, 5])
 def test_post_ignores_logs_that_are_not_a_non_empty_list(client, register_device, shipped, logs):
     register_device()
