@@ -95,12 +95,13 @@ def _client_credentials() -> tuple[str, str]:
     return current_app.config["SPOTIFY_CLIENT_ID"], current_app.config["SPOTIFY_CLIENT_SECRET"]
 
 
-def _store_tokens(user_id: str, payload: dict) -> None:
+def _store_tokens(user_id: str, payload: dict, refreshed_with: str | None = None) -> None:
+    """Store Spotify's answer: to a code exchange, or to a refresh made with the refresh token `refreshed_with`."""
     expires_at = datetime.now(UTC).timestamp() + payload["expires_in"]
-    refresh_token = payload.get("refresh_token") or _existing_refresh_token(user_id)
+    # A code exchange's answer always has one; a refresh's may leave it out, which means it is as it was.
+    refresh_token = payload.get("refresh_token") or refreshed_with
     if refresh_token is None:
-        # Spotify sends one with an account's first tokens, and the row keeps it from then on.
-        msg = "Spotify sent no refresh token and the account has none stored"
+        msg = "Spotify sent no refresh token with a code exchange"
         raise ValueError(msg)
 
     token = db.session.get(SpotifyToken, user_id) or SpotifyToken(user_id=user_id)
@@ -113,16 +114,6 @@ def _store_tokens(user_id: str, payload: dict) -> None:
     db.session.commit()
 
 
-def _existing_refresh_token(user_id: str) -> str | None:
-    token = db.session.get(SpotifyToken, user_id)
-    if token is None:
-        return None
-    try:
-        return token.refresh_token
-    except InvalidToken:
-        return None
-
-
 def _refresh_access_token(user_id: str, refresh_token: str) -> str:
     response = requests.post(
         TOKEN_URL,
@@ -132,7 +123,7 @@ def _refresh_access_token(user_id: str, refresh_token: str) -> str:
     )
     response.raise_for_status()
     payload = response.json()
-    _store_tokens(user_id, payload)
+    _store_tokens(user_id, payload, refreshed_with=refresh_token)
     return payload["access_token"]
 
 
