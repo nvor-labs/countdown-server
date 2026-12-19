@@ -152,13 +152,23 @@ def upgrade_db() -> None:
     Same as `flask db upgrade`, except it leaves logging alone: env.py's logging setup would silence the app's own
     logger. A DB already at head is left alone, so starting the app (every `flask` command does) logs nothing from
     Alembic unless a migration actually runs, and a copy of the DB is made (_back_up) only when one does.
+
+    A DB at a revision this code doesn't have was migrated by a newer release. Alembic couldn't migrate it either, but
+    it is refused here, before _back_up would remove the copy from before that migration: the only way back.
     """
     with Path(f"{_db_path()}.migrate.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         config = current_app.extensions["migrate"].migrate.get_config()
         applied = _applied_revisions()
-        if applied == set(ScriptDirectory.from_config(config).get_heads()):
+        scripts = ScriptDirectory.from_config(config)
+        if applied == set(scripts.get_heads()):
             return
+        if unknown := applied - {script.revision for script in scripts.walk_revisions()}:
+            msg = (
+                f"The database is at revision {', '.join(sorted(unknown))}, which this release doesn't know: a newer "
+                f"one migrated it. Run that release, or first restore {_db_path().name}.bak-<revision> (see README)."
+            )
+            raise RuntimeError(msg)
         _back_up(applied)
         config.attributes["app_startup"] = True
         command.upgrade(config, "head")

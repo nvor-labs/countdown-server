@@ -307,6 +307,24 @@ def test_a_new_backup_replaces_every_older_one(app):
         db.engine.dispose()
 
 
+def test_a_db_newer_than_the_code_is_refused_and_its_backup_kept(app):
+    """An older image after a rollback: the copy from before the migration is the only way back, so it must survive."""
+    path = db_module._db_path()
+    backup = path.with_name(f"{path.name}.bak-0023")
+    backup.write_bytes(b"before the migration")
+    with app.app_context():
+        db.session.execute(text("UPDATE alembic_version SET version_num = '9999'"))
+        db.session.commit()
+        db.engine.dispose()
+
+    with pytest.raises(RuntimeError, match=r"revision 9999, which this release doesn't know"):
+        create_app()
+
+    assert _backups(app) == [backup]
+    assert backup.read_bytes() == b"before the migration"
+    assert _current_revision(app) == "9999"
+
+
 def test_a_restarted_failed_migration_keeps_the_backup_from_before_it(app):
     """Compose restarts a broker that fails mid-migration: the copy must stay the DB as it was before the first try."""
     path = db_module._db_path()
