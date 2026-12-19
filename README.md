@@ -590,8 +590,9 @@ being cut off for a few seconds. To see what a tag would do before promoting it,
 by hand with `prod`: it only plans. One promotion runs at a time.
 
 To **roll back production,** promote an older tag that was deployed to dev or promoted before; the same checks and
-approval apply (the host keeps the previous images). To roll back dev, release a revert, or run **Deploy compose** by hand
-with an older tag. Make compose changes in the repo: each deploy replaces what runs on the host.
+approval apply. If a release since that tag changed the database's schema, restore the copy from before it first (see
+[Backups](#backups)): the older broker refuses to start on the newer database. To roll back dev, release a revert, or run
+**Deploy compose** by hand with an older tag. Make compose changes in the repo: each deploy replaces what runs on the host.
 
 **Deploying through the host's Docker daemon.** `deploy-compose.yml` (a release's `deploy (dev)` job, or Actions >
 Deploy compose > Run workflow with a release tag) deploys that release to dev without running anything on the host. Run by
