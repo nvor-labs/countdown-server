@@ -166,7 +166,7 @@ def upgrade_db() -> None:
         if unknown := applied - {script.revision for script in scripts.walk_revisions()}:
             msg = (
                 f"The database is at revision {', '.join(sorted(unknown))}, which this release doesn't know: a newer "
-                f"one migrated it. Run that release, or restore {_db_path().name}.bak-<revision> first (see the README)."
+                f"one migrated it. Run that release, or first restore {_db_path().name}.bak-<revision> (see README)."
             )
             raise RuntimeError(msg)
         _back_up(applied)
