@@ -10,8 +10,7 @@ from flask import Blueprint, current_app, jsonify
 
 from broker.db import db
 from broker.internal_auth import require_internal_auth
-from broker.models import DeviceConfig
-from broker.services.parcel_key import get_parcel_api_key
+from broker.models import Device, DeviceConfig, ParcelKey
 from broker.services.renderer_config import timezone
 
 if TYPE_CHECKING:
@@ -28,13 +27,17 @@ def targets() -> ResponseReturnValue:
     As pages._subscriptions picks `v1:sub:parcel`'s. Each with its owner's key (decrypted), the IANA time zone its
     screen goes by, and which parcels it shows: `days_ahead` (None: any day) and `kept_hours`. By device id.
     """
-    configs = db.session.scalars(
-        db.select(DeviceConfig).where(DeviceConfig.parcels_enabled).order_by(DeviceConfig.device_id)
+    rows = db.session.execute(
+        db.select(DeviceConfig, ParcelKey)
+        .join(Device, Device.device_id == DeviceConfig.device_id)
+        .join(ParcelKey, ParcelKey.user_id == Device.owner)
+        .where(DeviceConfig.parcels_enabled)
+        .order_by(DeviceConfig.device_id)
     ).all()
     found = []
-    for config in configs:
+    for config, parcel_key in rows:
         try:
-            api_key = get_parcel_api_key(db, config.device_id)
+            api_key = parcel_key.key
         except InvalidToken:
             current_app.logger.warning("Parcel: can't decrypt the key of device %s", config.device_id)
             continue

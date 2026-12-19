@@ -62,8 +62,7 @@ def spotify_token(device_id: str) -> ResponseReturnValue:
     when the owner hasn't linked Spotify, and 502 `spotify_unavailable` when Spotify won't refresh it (a revoked
     link, say).
     """
-    body = request.get_json(silent=True)
-    body = {} if body is None else body
+    body = request.get_json(silent=True) if request.get_data() else {}
     force_refresh = body.get("force_refresh", False) if isinstance(body, dict) else None
     if not isinstance(force_refresh, bool):
         return _bad_request("force_refresh must be true or false")

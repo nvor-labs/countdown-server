@@ -10,10 +10,11 @@ import pytest
 from countdown_api import fixtures
 from countdown_api import keys as store_keys
 
-from broker.clients import nrk
+from broker.clients import nrk, pocket_id
 from broker.db import db
 from broker.models import Device, DeviceConfig, NrkSession
 from tests import fake_nrk
+from tests.query_count import count_queries
 
 TOKEN = "internal-token"
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
@@ -93,6 +94,31 @@ def test_the_targets_are_the_touchscreens_with_podcasts_on_whose_owner_has_nrk_l
             {"device_id": "0000000000b1", "owner_id": OWNER, "pinned": PINNED},
         ]
     }
+
+
+def test_an_owner_who_may_not_use_podcasts_has_no_targets(internal, app, linked, monkeypatch):
+    app.config["PODCASTS_GROUP"] = "podcasts"
+    with app.app_context():
+        fake_nrk.link("owner-2")
+        add_device("0000000000a1")
+        add_device("0000000000b1", owner="owner-2")
+    monkeypatch.setattr(pocket_id, "groups_of", lambda user_id: frozenset({"podcasts"} if user_id == OWNER else ()))
+
+    assert [t["device_id"] for t in internal.get(TARGETS, headers=AUTH).get_json()["targets"]] == ["0000000000a1"]
+
+
+def test_the_targets_take_the_same_few_queries_however_many_screens(internal, app, linked):
+    def queries_for(count):
+        with app.app_context():
+            for n in range(count):
+                add_device(f"{len(added) + n:012x}")
+            added.extend(range(count))
+            with count_queries(db.engine) as statements:
+                assert internal.get(TARGETS, headers=AUTH).status_code == 200
+        return len(statements)
+
+    added: list[int] = []
+    assert queries_for(1) == queries_for(5)
 
 
 def test_no_one_linked_is_no_targets(internal, app):
