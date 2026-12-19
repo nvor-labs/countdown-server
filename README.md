@@ -778,9 +778,10 @@ locks everyone out. Tinyauth is at `tauth.<domain>` (`TAUTH_HOST`).
 2. Create the groups `admins` and `countdown`; add yourself to both.
 3. Create an OIDC client for Tinyauth with the callback URL `https://tauth.<domain>/api/oauth/callback/pocketid`; its id
    and secret go in OpenBao, at the `tinyauth.env` paths of `secrets-map.json`. Restart Tinyauth.
-4. Create an API key (account settings > API keys; custom access: Users read and write, Login codes) and note the
-   `countdown` group's id. Keys expire, so renew it in time, as sign-up and the Podcasts group need it. They go in
-   OpenBao, at the `broker.env` paths of `POCKET_ID_API_KEY` and `POCKET_ID_COUNTDOWN_GROUP_ID`.
+4. Create an API key (account settings > API keys > custom access: Users, read), which the broker reads users' groups
+   with, for Podcasts on a touchscreen. It goes in OpenBao, at the `broker.env` path of `POCKET_ID_API_KEY`. Keys expire,
+   so renew it in time. For the sign-up page to work too, the key also needs Users (write) and Login codes, and
+   `POCKET_ID_COUNTDOWN_GROUP_ID` the `countdown` group's id. Without that id, sign-up is off.
 
 `ENCRYPTION_KEY` (`pocket-id.env`) is generated once and never changed.
 

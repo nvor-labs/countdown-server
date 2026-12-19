@@ -15,7 +15,8 @@ The group is given at creation (`userGroupIds`) rather than with PUT /api/admin/
 *replaces* the group's members with the list sent, so adding one user would need a read-modify-write that can drop
 people added in between. A new user has no groups, so setting them at creation can't remove anyone.
 
-The API key needs the scopes users:read, users:write and users:login-codes, and is a server secret: it is only ever sent to Pocket ID, and never logged or put in an error message.
+The API key needs the scope users:read for groups_of(), and users:write and users:login-codes too for sign-ups. It is a
+server secret: it is only ever sent to Pocket ID, and never logged or put in an error message.
 """
 
 import hashlib
