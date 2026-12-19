@@ -44,6 +44,8 @@ logger = logging.getLogger(__name__)
 
 # How long a clip stays: its file, its message and its row.
 RETENTION = timedelta(days=7)
+# The most clips an inbox holds, which bounds what the homeserver keeps for one touchscreen (1 GB at MAX_BYTES each).
+MAX_INBOX = 50
 # The most a clip may be (the contract's 20 MB), under Continuwuity's default max_request_size (20 MiB), which caps an
 # upload's body.
 MAX_BYTES = 20_000_000
@@ -182,7 +184,27 @@ def send(sender: Device, recipient_ids: Sequence[str], data: bytes, kind: ClipKi
         logger.warning("Couldn't send a clip from %s to all of its recipients: %s", sender.device_id, error)
         _take_back(client, sent, mxc)
         raise
+    for device_id in recipient_ids:
+        _make_room(device_id)
     return list(recipient_ids)
+
+
+def _make_room(device_id: str) -> None:
+    """Take the clips over MAX_INBOX out of the touchscreen's inbox: heard ones first, the oldest first."""
+    now = datetime.now(UTC)
+    newest_unheard_first = (Clip.heard_at.is_not(None), Clip.sent_at.desc())
+    over = list(
+        db.session.scalars(
+            select(Clip)
+            .where(Clip.recipient_device_id == device_id, _live(now))
+            .order_by(*newest_unheard_first)
+            .offset(MAX_INBOX)
+        )
+    )
+    for clip in over:
+        clip.deleted_at = now
+    if over:
+        db.session.commit()
 
 
 def _take_back(client: MatrixClient, sent: list[Clip], mxc: str) -> None:

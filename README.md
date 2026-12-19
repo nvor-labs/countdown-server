@@ -132,13 +132,14 @@ A paired touchscreen joins the admin's tailnet by itself, so the admin can reach
   can't be sent is logged and changes nothing for the touchscreen.
 
 **Tablet clips.** A touchscreen records a voice or video clip (WebM, at most 60 s and 20 MB) and sends it to any other
-paired touchscreen on the server, which finds it in its inbox for 7 days (`broker/services/clips.py`). The clips go
-through Matrix: the broker is an application service on the homeserver (Continuwuity, `MATRIX_URL`), which acts as
-each touchscreen's own Matrix user, `@kiosk-<device id>:<MATRIX_SERVER_NAME>`, made the first time it sends or is sent
-one and named as the touchscreen is. Each pair has one unencrypted private room, made by whichever sends first; a clip
-is uploaded once and sent as an `m.audio` (a voice message) or `m.video` message into the room of each recipient. The
-broker keeps its own index of them (`clips`), so the inbox never asks Matrix, and the touchscreen never holds a Matrix
-credential: it calls these with its own secret.
+paired touchscreen on the server, which finds it in its inbox for 7 days (`broker/services/clips.py`). An inbox holds 50
+clips: a new one over that pushes out the oldest heard one, or the oldest. The clips go through Matrix: the broker is an
+application service on the homeserver (Continuwuity, `MATRIX_URL`), which acts as each touchscreen's own Matrix user,
+`@kiosk-<device id>:<MATRIX_SERVER_NAME>`, made the first time it sends or is sent one and named as the touchscreen is.
+Each pair has one unencrypted private room, made by whichever sends first; a clip is uploaded once and sent as an
+`m.audio` (a voice message) or `m.video` message into the room of each recipient. The broker keeps its own index of them
+(`clips`), so the inbox never asks Matrix, and the touchscreen never holds a Matrix credential: it calls these with its
+own secret.
 
 - **`GET /api/devices/clips/recipients`** (`ClipRecipients`): every other paired touchscreen, by name.
 - **`POST /api/devices/clips`**, a multipart form (`file`, `kind` `audio` or `video`, `duration_ms`, a `recipients`

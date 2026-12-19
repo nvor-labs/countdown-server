@@ -245,12 +245,12 @@ def test_search_lists_norwegian_stations_with_their_platforms_indented(paired_cl
     assert platform_2["name"] == "Majorstuen"
 
 
-def test_search_still_answers_when_one_source_fails(paired_client):
+def test_search_still_answers_when_one_source_fails(paired_client, caplog):
     client, _, _ = paired_client
 
     def fake_get(self, url, params=None, timeout=None, headers=None):
         if "geocoder" in url:
-            msg = "Entur is down"
+            msg = "Max retries exceeded with url: /geocoder?text=kings"
             raise ConnectionError(msg)
         if "Search" in url:
             return _mock_get({"matches": [{"id": "1", "commonName": "Kings Cross"}]})
@@ -261,6 +261,8 @@ def test_search_still_answers_when_one_source_fails(paired_client):
 
     assert response.status_code == 200
     assert [(r["source"], r["area"]) for r in response.get_json()] == [("tfl", "London")]
+    assert "Stop search failed at entur: ConnectionError" in caplog.text
+    assert "text=kings" not in caplog.text
 
 
 def test_search_lists_norway_first_for_a_norwegian_looking_query(paired_client):

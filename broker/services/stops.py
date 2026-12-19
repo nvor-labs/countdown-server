@@ -98,8 +98,9 @@ def search(query: str) -> list[dict[str, Any]]:
     for source, future in futures.items():
         try:
             results[source] = future.result()
-        except Exception:
-            current_app.logger.exception("Stop search failed at %s", source)
+        except Exception as error:  # noqa: BLE001 -- one source down leaves the others' stops
+            # Its type only: its text can quote the URL, which has what was searched for.
+            current_app.logger.warning("Stop search failed at %s: %s", source, type(error).__name__)
     # The MTA's and LA Metro's are local, so never fail: with nothing found there, the search failed if TfL's and
     # Entur's both did.
     if not any(results.get(source) for source in LOCAL_AREAS) and not results.keys() & {"tfl", "entur"}:

@@ -353,6 +353,29 @@ def test_a_clip_is_gone_from_the_inbox_after_a_week(app, client, homeserver):
     assert client.get(f"{URL}/{clip['id']}/media", headers=_auth("1b2c3d4e5f60")).status_code == 404
 
 
+def test_a_full_inbox_makes_room_by_dropping_the_oldest_heard_clip_then_the_oldest(
+    app, client, homeserver, monkeypatch
+):
+    monkeypatch.setattr(clips, "MAX_INBOX", 3)
+    kitchen = "1b2c3d4e5f60"
+    now = datetime.now(UTC)
+    ids = []
+    for age in (3, 2, 1):
+        assert _send(client, recipients=[kitchen, "2c3d4e5f6071"]).status_code == 201
+        ids.append(_inbox(client, kitchen)[0]["id"])
+        _sent_at(app, ids[-1], now - timedelta(hours=age))
+    assert client.post(f"{URL}/{ids[1]}/heard", headers=_auth(kitchen)).status_code == 204
+
+    assert _send(client, recipients=[kitchen]).status_code == 201
+    after_one = [clip["id"] for clip in _inbox(client, kitchen)]
+    assert _send(client, recipients=[kitchen]).status_code == 201
+    after_two = [clip["id"] for clip in _inbox(client, kitchen)]
+
+    assert after_one[1:] == [ids[2], ids[0]]
+    assert after_two[1:] == [after_one[0], ids[2]]
+    assert len(_inbox(client, "2c3d4e5f6071")) == 3
+
+
 def test_a_forgotten_senders_clip_names_it_by_its_id(app, client, homeserver):
     assert _send(client, recipients=["1b2c3d4e5f60"]).status_code == 201
     with app.app_context():
