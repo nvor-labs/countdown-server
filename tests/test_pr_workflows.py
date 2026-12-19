@@ -95,6 +95,25 @@ def test_every_image_is_built_when_its_build_context_or_the_scans_exceptions_cha
     for image, paths in path_filters("images").items():
         assert ("Dockerfile" if image == "broker" else f"{image}/**") in paths, image
         assert ".trivyignore" in paths, image
+        assert f".trivyignore.d/{image}" in paths, image
+
+
+def test_every_image_specific_exception_file_is_for_an_image():
+    images = set(path_filters("images"))
+    exceptions = {path.name for path in (ROOT / ".trivyignore.d").iterdir()}
+    assert exceptions
+    assert exceptions <= images
+
+
+def test_the_arm64_scans_are_of_images_the_image_job_builds_and_only_outside_pull_requests():
+    arm64 = TESTS["jobs"]["changes"]["outputs"]["arm64"]
+    entries = re.search(r"'(\[.*?\])'", arm64)
+    assert entries
+    assert "github.event_name != 'pull_request'" in arm64
+    assert arm64.rstrip().endswith("|| '[]' }}")
+    for entry in json.loads(entries[1]):
+        assert entry["arch"] == "arm64"
+        assert entry["image"] in path_filters("images")
 
 
 def test_the_broker_image_is_built_when_anything_its_dockerfile_copies_changes():

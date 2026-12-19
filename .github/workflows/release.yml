@@ -128,7 +128,8 @@ jobs:
         run: |
           base="$(awk '$1 == "FROM" && $2 ~ /^python:/ && NF == 2 { b = $2 } END { print b }' "$DOCKERFILE")"
           base="${base//\$\{UV_PYTHON\}/$UV_PYTHON}"
-          echo "upgrades=$(docker run --rm "$base" sh -c 'apt-get update -qq && apt list --upgradable 2>/dev/null' | sha256sum | cut -c1-16)" | tee -a "$GITHUB_OUTPUT"
+          pending="$(docker run --rm "$base" sh -c 'apt-get update -qq && apt list --upgradable 2>/dev/null')"
+          echo "upgrades=$(sha256sum <<< "$pending" | cut -c1-16)" | tee -a "$GITHUB_OUTPUT"
 
       # The same for the Alpine images (APK_UPGRADES), whose base is the Dockerfile's last FROM.
       - name: Pending Alpine upgrades

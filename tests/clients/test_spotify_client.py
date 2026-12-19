@@ -6,6 +6,7 @@ The Web API calls, which take only an access token, are countdown's music provid
 import time
 from unittest.mock import Mock, patch
 
+import pytest
 import requests
 from cryptography.fernet import Fernet
 from sqlalchemy import text
@@ -105,3 +106,23 @@ def test_refresh_locks_are_not_kept_once_released(app, paired_client):
         _link(device_id, access_token="access", expires_at=time.time() + 3600)
         spotify_module.provider_token(device_id)
     assert spotify_module._refresh_locks == {}
+
+
+def test_a_code_exchange_without_a_refresh_token_stores_nothing(app, paired_client):
+    _, device_id, _ = paired_client
+    with app.app_context():
+        _link(device_id, access_token="access", expires_at=time.time() + 3600)
+        db.session.execute(
+            text("UPDATE spotify_tokens SET refresh_token_encrypted = :other"),
+            {"other": Fernet(Fernet.generate_key()).encrypt(b"refresh").decode()},
+        )
+        db.session.commit()
+
+        with (
+            patch(
+                "broker.clients.spotify.requests.post",
+                return_value=_mock_response({"access_token": "new-access", "expires_in": 3600}),
+            ),
+            pytest.raises(ValueError, match="no refresh token"),
+        ):
+            spotify_module.exchange_code(account_of(device_id), "code")

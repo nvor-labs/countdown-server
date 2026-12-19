@@ -123,6 +123,21 @@ jobs:
             ServerAliveInterval 30
           CONFIG
           sed -i 's/^          //' ~/.ssh/config
+          # The Docker CLI talks to the host's daemon through one ssh connection: a background `ssh -L` forwards a local
+          # socket to the host's /var/run/docker.sock, and DOCKER_HOST points at the local end for the later steps.
+          # With DOCKER_HOST=ssh://, docker compose logs in afresh (`ssh ... docker system dial-stdio`) for its requests,
+          # a burst the ControlMaster above doesn't absorb and the host's sshd may refuse (MaxStartups). As countdown's
+          # deploy.yml, but outside the ControlMaster, whose ControlPersist would close the tunnel while
+          # deploy-context.sh waits for the images with nothing to send the daemon.
+          sock="$RUNNER_TEMP/docker.sock"
+          if ssh -fN -o ControlPath=none -o ExitOnForwardFailure=yes -L "$sock:/var/run/docker.sock" -- "$DEPLOY_TARGET" &&
+            timeout 30 docker -H "unix://$sock" version --format 'Docker {{.Server.Version}} through the tunnel'; then
+            echo "DOCKER_HOST=unix://$sock" >> "$GITHUB_ENV"
+          else
+            # A host whose sshd won't forward a socket still deploys, the old way.
+            echo "::warning::No socket forwarding to the host's Docker daemon: falling back to DOCKER_HOST=ssh://"
+            echo "DOCKER_HOST=ssh://$DEPLOY_TARGET" >> "$GITHUB_ENV"
+          fi
 
       # The shared action: secrets-map.json says what this target needs and where each value is in OpenBao. It logs in
       # with the job's OIDC token as the target's role, which is bound to this repository and the job's environment
@@ -135,9 +150,20 @@ jobs:
           role: countdown-server-${{ env.TARGET }}
 
       - name: ${{ inputs.dry_run && 'Plan' || 'Deploy' }} through the host's Docker daemon
+        env:
+          # At most 4 containers at a time (compose's default is unlimited): fewer requests in flight on the one
+          # connection, and a smaller burst of logins if Set up SSH had to fall back to DOCKER_HOST=ssh://.
+          COMPOSE_PARALLEL_LIMIT: 4
         run: |
           # The project directory is a fixed path on the runner (see deploy-context.sh); nothing on the host is read through it.
           sudo install -d -o "$(id -u)" -g "$(id -g)" /opt/countdown-server
-          export DOCKER_HOST="ssh://$DEPLOY_TARGET"
           RELEASE_DIR="$PWD/release" scripts/deploy-context.sh "$TARGET" "$TAG" "$RUNNER_TEMP/secrets"
-          rm -rf "$RUNNER_TEMP/secrets"
+
+      # Whether or not the deploy got this far: the secrets and the key leave the runner, and the tunnel and the shared
+      # connection to the host close.
+      - name: Clean up
+        if: always()
+        run: |
+          pkill -f -- "$RUNNER_TEMP/docker.sock:/var/run/docker.sock" || true
+          ssh -O exit -- "$DEPLOY_TARGET" 2>/dev/null || true
+          rm -rf "$RUNNER_TEMP/secrets" "$RUNNER_TEMP/docker.sock" ~/.ssh/id_deploy
