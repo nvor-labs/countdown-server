@@ -7,8 +7,11 @@ import time
 from unittest.mock import Mock, patch
 
 import requests
+from cryptography.fernet import Fernet
+from sqlalchemy import text
 
 from broker.clients import spotify as spotify_module
+from broker.crypto import decrypt
 from broker.db import db
 from broker.models import SpotifyToken
 from tests.conftest import account_of
@@ -58,3 +61,47 @@ def test_provider_token_is_none_when_not_linked(app, paired_client):
     _, device_id, _ = paired_client
     with app.app_context():
         assert spotify_module.provider_token(device_id) is None
+
+
+def _link(device_id, **fields):
+    db.session.add(SpotifyToken(user_id=account_of(device_id), refresh_token="refresh", **fields))
+    db.session.commit()
+
+
+def test_tokens_are_stored_encrypted(app, paired_client):
+    _, device_id, _ = paired_client
+    with app.app_context():
+        _link(device_id, access_token="access", expires_at=time.time() + 3600)
+        refresh, access = db.session.execute(
+            text("SELECT refresh_token_encrypted, access_token_encrypted FROM spotify_tokens")
+        ).one()
+
+        assert (decrypt(refresh), decrypt(access)) == ("refresh", "access")
+        assert spotify_module.provider_token(device_id) == "access"
+
+
+def test_a_link_that_wont_decrypt_is_unlinked(app, paired_client, caplog):
+    _, device_id, _ = paired_client
+    with app.app_context():
+        _link(device_id, access_token="access", expires_at=time.time() + 3600)
+        # Saved under another CREDENTIAL_ENCRYPTION_KEY.
+        db.session.execute(
+            text("UPDATE spotify_tokens SET access_token_encrypted = :other"),
+            {"other": Fernet(Fernet.generate_key()).encrypt(b"access").decode()},
+        )
+        db.session.commit()
+
+        with patch("broker.clients.spotify.requests.post") as post:
+            assert spotify_module.provider_token(device_id) is None
+
+        post.assert_not_called()
+        assert db.session.get(SpotifyToken, account_of(device_id)) is None
+    assert "won't decrypt" in caplog.text
+
+
+def test_refresh_locks_are_not_kept_once_released(app, paired_client):
+    _, device_id, _ = paired_client
+    with app.app_context():
+        _link(device_id, access_token="access", expires_at=time.time() + 3600)
+        spotify_module.provider_token(device_id)
+    assert spotify_module._refresh_locks == {}

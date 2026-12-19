@@ -1,5 +1,8 @@
 from unittest.mock import Mock, patch
 
+import pytest
+import requests
+
 from broker.db import db
 from broker.models import SpotifyToken
 from tests.conftest import account_of
@@ -33,6 +36,42 @@ def test_callback_rejects_state_mismatch(paired_client):
     client, _device_id, _ = paired_client
     response = client.get("/auth/spotify/callback?code=abc&state=wrong")
     assert response.status_code == 400
+
+
+@pytest.mark.parametrize("state", [None, ""])
+def test_callback_rejects_a_missing_state_when_no_login_was_started(paired_client, state):
+    client, _device_id, _ = paired_client
+    query = {"code": "abc"} if state is None else {"code": "abc", "state": state}
+    with patch("broker.clients.spotify.requests.post") as post:
+        response = client.get("/auth/spotify/callback", query_string=query)
+    assert response.status_code == 400
+    post.assert_not_called()
+
+
+def _started_login(client) -> str:
+    return client.get("/auth/spotify/login").headers["Location"].split("state=")[1]
+
+
+@pytest.mark.parametrize("code", [None, ""])
+def test_callback_rejects_a_missing_code(paired_client, code):
+    client, _device_id, _ = paired_client
+    state = _started_login(client)
+    query = {"state": state} if code is None else {"state": state, "code": code}
+    with patch("broker.clients.spotify.requests.post") as post:
+        response = client.get("/auth/spotify/callback", query_string=query)
+    assert response.status_code == 400
+    post.assert_not_called()
+
+
+def test_callback_answers_400_when_spotify_cannot_be_reached(app, paired_client):
+    client, device_id, _ = paired_client
+    state = _started_login(client)
+    with patch("broker.clients.spotify.requests.post", side_effect=requests.ConnectionError("down")):
+        response = client.get("/auth/spotify/callback", query_string={"code": "abc", "state": state})
+    assert response.status_code == 400
+    assert response.mimetype == "text/plain"
+    with app.app_context():
+        assert db.session.get(SpotifyToken, account_of(device_id)) is None
 
 
 def test_callback_surfaces_spotify_error(paired_client):

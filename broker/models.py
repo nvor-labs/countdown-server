@@ -479,18 +479,36 @@ def layout_choices(config: DeviceConfig) -> dict[Layout, tuple[str, str]] | None
 
 
 class SpotifyToken(Model):
-    """The Spotify account linked to a user's account: its OAuth tokens."""
+    """The Spotify account linked to a user's account: its OAuth tokens, encrypted at rest."""
 
     __tablename__ = "spotify_tokens"
 
     # The Pocket ID user id (auth.current_user) whose account it is, as Device.owner names them.
     user_id: Mapped[str] = mapped_column(String, primary_key=True)
-    refresh_token: Mapped[str] = mapped_column(String)
-    access_token: Mapped[str | None] = mapped_column(String)
+    refresh_token_encrypted: Mapped[str] = mapped_column(String)
+    access_token_encrypted: Mapped[str | None] = mapped_column(String)
     # A Unix timestamp, as Spotify's expires_in is counted from "now".
     expires_at: Mapped[float | None] = mapped_column(Float)
     # The scopes Spotify granted, space-separated; null for a link made before they were kept (migration 0034).
     scope: Mapped[str | None] = mapped_column(String)
+
+    @property
+    def refresh_token(self) -> str:
+        """The refresh token, decrypted."""
+        return decrypt(self.refresh_token_encrypted)
+
+    @refresh_token.setter
+    def refresh_token(self, plaintext: str) -> None:
+        self.refresh_token_encrypted = encrypt(plaintext)
+
+    @property
+    def access_token(self) -> str | None:
+        """The access token, decrypted; None if there isn't one."""
+        return decrypt(self.access_token_encrypted) if self.access_token_encrypted else None
+
+    @access_token.setter
+    def access_token(self, plaintext: str | None) -> None:
+        self.access_token_encrypted = encrypt(plaintext) if plaintext is not None else None
 
 
 class GlowmarktCredentials(Model):
