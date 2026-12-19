@@ -104,6 +104,13 @@ if TYPE_CHECKING:
 bp = Blueprint("pages", __name__)
 logger = logging.getLogger(__name__)
 
+
+@bp.errorhandler(device_locks.DeviceGoneError)
+def _gone(_error: device_locks.DeviceGoneError) -> ResponseReturnValue:
+    """Answer 404 for a device deleted while its config was being saved."""
+    return jsonify(error="not found"), 404
+
+
 PAIRING_TOKEN_RE = re.compile(r"^[0-9a-f]{64}$")
 # What the phone wizard's address takes, after its ?device=, to open at its Soloist key step alone (soloist_key_page).
 SOLOIST_KEY_STEP = "&step=soloist_key"
@@ -700,16 +707,14 @@ def _save_device_config(device_id: str) -> ResponseReturnValue:
     The saved settings must make a config the contract allows for the device's type (_contract_errors), and a field
     that's another type's is refused (TYPE_FIELDS).
 
-    The save holds the device's lock (device_locks.saving) from its read of the config to its commit, as the API's
-    saves do, so it can't come between one's If-Match check and its write. The form has no version to check: a save
-    that waited for another reads the config that one saved, keeps from it what wasn't posted, and saves what was.
+    The save is device_locks.save's, as the API's saves are, so it can't come between one's If-Match check and its
+    write, and the weather place and address are looked up without the lock. The form has no version to check: a save
+    made meanwhile has the form's settings set again on the config that one saved, keeping from it what wasn't posted.
     """
-    with device_locks.saving(device_id) as config:
-        errors, turned = _set_posted(config)
-        if errors:
-            db.session.rollback()
-        else:
-            db.session.commit()
+    try:
+        errors, turned = device_locks.save(device_id, _set_posted, keep=lambda outcome: not outcome[0])
+    except device_locks.ChangedError:
+        errors = ["The settings were changed elsewhere while saving these. Please try again."]
     if errors:
         return _render_device_config(device_id, errors=[*errors, "Nothing was saved."]), 400
     _publish_saved(device_id, turned=turned)
@@ -1246,7 +1251,9 @@ def forget_screen() -> ResponseReturnValue:
     """
     if not current_app.config["ENVIRONMENT_LABEL"]:
         return jsonify(error="not found"), 404
-    registration.forget(db.session.get_one(Device, g.device_id))
+    # Not while its config is being saved, which would then find it gone.
+    with device_locks.held(g.device_id):
+        registration.forget(db.session.get_one(Device, g.device_id))
     return redirect(url_for("pages.index"))
 
 

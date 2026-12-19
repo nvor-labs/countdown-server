@@ -9,7 +9,7 @@ import redis
 from broker.clients import weather
 from broker.db import db
 from broker.models import Device, DeviceConfig, GitHubToken, GlowmarktCredentials, ParcelKey, SpotifyToken
-from broker.services import household_address, pairing, weather_place
+from broker.services import device_locks, household_address, pairing, weather_place
 from broker.services.postcodes import normalize_postcode, postcode_country
 from tests.conftest import account_of
 
@@ -1749,3 +1749,27 @@ def test_the_config_has_the_notice_boards_address(app, paired_client, config_of)
         "country": "NO",
         "address": {"street": "Dronning Eufemias gate", "house_number": "1", "city": "Oslo"},
     }
+
+
+def test_a_saves_weather_place_is_looked_up_without_the_devices_lock(app, paired_client, weather_location_lookup):
+    client, device_id, _secret = paired_client
+    held = []
+    weather_location_lookup.side_effect = lambda name, **_: held.append(device_locks.count()) or [_place(name)]
+
+    response = client.post("/device", data={"postcode": "SW1A 1AA", "weather_location": "Kennington"})
+
+    assert response.status_code == 302
+    assert held == [0]
+    with app.app_context():
+        assert db.session.get_one(DeviceConfig, device_id).weather_location == "Kennington"
+
+
+def test_forgetting_a_screen_holds_its_lock(app, paired_client):
+    client, device_id, _secret = paired_client
+    app.config["ENVIRONMENT_LABEL"] = "DEV"
+    held = []
+
+    with patch("broker.services.registration.forget", side_effect=lambda _device: held.append(device_locks.count())):
+        client.post(f"/device/{device_id}/forget")
+
+    assert held == [1]

@@ -18,9 +18,9 @@ from pydantic import TypeAdapter
 
 from broker.clients import weather
 from broker.db import db
-from broker.models import DeviceConfig
+from broker.models import Device, DeviceConfig
 from broker.routes import devices
-from broker.services import config_sections, household_address, pairing
+from broker.services import config_sections, device_locks, household_address, pairing, registration
 from tests.conftest import name_screen
 
 TOUCHSCREEN = fixtures.load("touchscreen.json")
@@ -443,10 +443,10 @@ def test_two_saves_at_once_of_one_version_save_only_one(app, client, touchscreen
         assert db.session.get_one(DeviceConfig, touchscreen).theme_colour == saved
 
 
-def test_a_settings_form_save_waits_for_a_section_save_of_its_device(app, client, touchscreen):
-    """The form's save (pages.py) takes the device's lock too, so it can't commit between a save's If-Match and write.
+def test_a_settings_form_saved_while_a_section_was_being_set_makes_that_section_stale(app, client, touchscreen):
+    """A section is set without the device's lock (device_locks.save), so a form's save can commit meanwhile.
 
-    Had it, the section's save would write over it, from the version before it, and answer 200 for that.
+    The section's save then finds the config changed under it, and is a 409 rather than writing over the form's.
     """
     etag = _version(client, headers=_auth())
     checked, go_on = threading.Event(), threading.Event()
@@ -470,13 +470,11 @@ def test_a_settings_form_save_waits_for_a_section_save_of_its_device(app, client
     with patch.object(devices, "_set_section", side_effect=checked_then_saved), ThreadPoolExecutor(2) as pool:
         section = pool.submit(save_section)
         assert checked.wait(timeout=5)
-        form = pool.submit(save_form)
-        # It waits for the section's save to commit; without the lock it would be done by now.
-        with contextlib.suppress(TimeoutError):
-            form.result(timeout=0.5)
+        # Not held up by the section's lookups.
+        assert pool.submit(save_form).result(timeout=5).status_code == 302
         go_on.set()
 
-    assert (section.result().status_code, form.result().status_code) == (200, 302)
+    assert section.result().status_code == 409
     with app.app_context():
         assert db.session.get_one(DeviceConfig, touchscreen).theme_colour == "plum"
 
@@ -763,3 +761,52 @@ def test_the_searches_answer_the_contracts_results(anonymous_client, touchscreen
 
     (result,) = [StopSearchResult.model_validate(result) for result in results]
     assert (result.value.source, result.value.id) == ("tfl", "490000077E")
+
+
+# --- what a save holds ------------------------------------------------------------------------------
+
+
+def test_a_weather_place_is_looked_up_without_the_devices_lock(client, touchscreen):
+    etag = _version(client, headers=_auth())
+    held = []
+
+    def get_place(_place_id):
+        held.append(device_locks.count())
+        return OSLO
+
+    with patch("broker.clients.weather.get_place", side_effect=get_place):
+        response = _save(client, "weather", {"location": "Oslo", "key": "oslo-no-3143244"}, etag, headers=_auth())
+
+    assert response.status_code == 200
+    assert held == [0]
+
+
+def test_a_whole_save_writes_the_store_after_letting_go_of_the_lock(client, touchscreen):
+    whole = client.get(CONFIG_URL, headers=_auth()).get_json()
+    held = []
+
+    with patch("broker.services.config_store.publish_all", side_effect=lambda: held.append(device_locks.count())):
+        response = client.put(CONFIG_URL, json={**whole, "clock_format": "12h"}, headers=_auth())
+
+    assert response.status_code == 200
+    assert held == [0]
+
+
+def test_a_device_forgotten_while_its_section_was_being_set_is_a_404(app, client, touchscreen):
+    etag = _version(client, headers=_auth())
+    real = devices._set_section
+
+    def forgotten_meanwhile(*args, **kwargs):
+        def forget():
+            with app.app_context():
+                registration.forget(db.session.get_one(Device, touchscreen))
+
+        thread = threading.Thread(target=forget)
+        thread.start()
+        thread.join()
+        return real(*args, **kwargs)
+
+    with patch.object(devices, "_set_section", side_effect=forgotten_meanwhile):
+        response = _save(client, "style", {"skin": "night", "colour": "navy", "dynamic": False}, etag, headers=_auth())
+
+    assert response.status_code == 404

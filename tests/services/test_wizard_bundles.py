@@ -225,6 +225,7 @@ def test_a_fetch_that_works_leaves_the_bundle_ready_and_nothing_in_redis(app, ro
 @responses.activate
 def test_a_fetch_that_fails_is_remembered_until_it_is_tried_again(app, root, verified, monkeypatch, caplog):
     responses.get(ARCHIVE_URL, status=503)
+    responses.get(ARCHIVE_URL, status=503)
     responses.get(ARCHIVE_URL, body=GOOD)
     monkeypatch.setattr(wizard_bundles, "_start", wizard_bundles._run)
 
@@ -234,8 +235,15 @@ def test_a_fetch_that_fails_is_remembered_until_it_is_tried_again(app, root, ver
     assert wizard_bundles.ensure(TAG) == "failed"
     assert len(responses.calls) == 1
 
-    assert wizard_bundles.retry(TAG) == "ready"
+    assert wizard_bundles.retry(TAG) == "failed"
     assert len(responses.calls) == 2
+    # Not again within RETRY_AFTER_S, however many phones ask.
+    assert wizard_bundles.retry(TAG) == "failed"
+    assert len(responses.calls) == 2
+
+    del app.extensions["redis"].strings[f"broker:wizard-retried:{TAG}"]  # it lapses
+    assert wizard_bundles.retry(TAG) == "ready"
+    assert len(responses.calls) == 3
 
 
 def test_trying_again_doesnt_start_a_second_fetch_beside_one_under_way(app, root, monkeypatch):
@@ -264,8 +272,30 @@ def test_the_fetch_runs_on_a_thread_of_its_own(app, root, monkeypatch):
     [(tag, thread)] = ran
     assert tag == TAG
     assert thread is not wizard_bundles.threading.current_thread()
-    assert thread.daemon
-    thread.join(timeout=10)
+
+
+def test_no_more_than_most_fetches_run_at_once(app, root, monkeypatch):
+    go_on = wizard_bundles.threading.Event()
+    monkeypatch.setattr(wizard_bundles, "fetch", lambda _tag: go_on.wait(timeout=10))
+    tags = [f"v2.{minor}.0" for minor in range(wizard_bundles.MOST_FETCHES + 1)]
+
+    states = [wizard_bundles.ensure(tag) for tag in tags]
+
+    assert states == ["fetching"] * wizard_bundles.MOST_FETCHES + ["failed"]
+    # Turned away without a claim, so it is fetched once there's room.
+    assert app.extensions["redis"].get(f"broker:wizard:{tags[-1]}") is None
+    go_on.set()
+    _wait_for(lambda: app.extensions["redis"].get(f"broker:wizard:{tags[0]}") is None)
+    _wait_for(lambda: app.extensions["redis"].get(f"broker:wizard:{tags[1]}") is None)
+    _wait_for(lambda: wizard_bundles.ensure(tags[-1]) == "fetching")
+
+
+def _wait_for(condition):
+    for _ in range(100):
+        if condition():
+            return
+        wizard_bundles.threading.Event().wait(0.05)
+    raise AssertionError
 
 
 def test_with_redis_down_it_has_failed_and_nothing_is_fetched(app, root, monkeypatch):
