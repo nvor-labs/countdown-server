@@ -387,9 +387,12 @@ jobs:
             victoria-metrics) check=(-dryRun) ;;
             # Its flags parse and the package is installed (the CMD's database is only there in compose).
             sqlite-web) check=(--help) ;;
-            # The broker itself: its CMD is overridden, and importing the submodule's code checks it was copied in and
-            # installed.
-            broker) check=(python -c "import countdown_api.models") ;;
+            # The broker itself: its CMD is overridden. Importing the submodule's code checks it was copied in and
+            # installed, and making a verifier that the image's user can keep sigstore's trust root in its home, which
+            # every new phone wizard needs (broker/clients/attestations.py). Offline, so it needs nothing from Sigstore.
+            broker)
+              check=(python -c "import countdown_api.models, sigstore.verify as s; s.Verifier.production(offline=True)")
+              ;;
             *) echo "::error::No config check for the image $IMAGE"; exit 1 ;;
           esac
           docker run --rm --env-file config/dev.env "countdown-server-$IMAGE" "${check[@]}"
