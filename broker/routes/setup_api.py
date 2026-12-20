@@ -199,12 +199,13 @@ def soloist_key() -> ResponseReturnValue:
     """Save the touchscreen's one Soloist API key, over any it had.
 
     At any step, and after the setup: it is how the owner gives a set-up touchscreen with no key a new one. 204 once
-    saved; 422 `invalid` for an empty or overlong key; 404 for an e-paper screen, which has no key.
+    saved; 422 `invalid` for what can't be a key (soloist.key_from), so the phone stays on the step and asks again; 404
+    for an e-paper screen, which has no key.
     """
     if not soloist.is_paired_touchscreen(db.session.get_one(Device, g.device_id)):
         return jsonify(error="not found"), 404
-    key = parsed_json(SoloistKeyBody).api_key.strip()
-    if not key or len(key) > soloist.MAX_KEY:
+    key = soloist.key_from(parsed_json(SoloistKeyBody).api_key)
+    if key is None:
         return _error("invalid", 422)
     soloist.save(g.device_id, key)
     return "", 204
