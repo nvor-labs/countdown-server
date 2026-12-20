@@ -7,6 +7,7 @@ its API (/device/<id>/setup/api/..., test_touchscreen_setup_api.py has the locat
 
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from countdown_api import fixtures
 from countdown_api.models import SetupError, SetupSoloistKeyRequest, SetupSpotifyTarget, SetupStatus
 from sqlalchemy import delete
@@ -473,6 +474,30 @@ def test_a_key_from_the_wizard_is_saved_over_any_the_touchscreen_had(app, client
     # A second key replaces the first, at any step.
     assert _api(client, device_id, "soloist-key", {"api_key": "a-newer-key"}).status_code == 204
     assert client.get(KEY_URL, headers=_auth()).get_json() == {"api_key": "a-newer-key"}
+
+
+@pytest.mark.parametrize(
+    "pasted",
+    [f"{KEY}\u200b", f"\ufeff{KEY}", f"{KEY[:4]}\u200d{KEY[4:]}", f" \u200e{KEY}\u00a0\n"],
+    ids=["zero-width-space", "byte-order-mark", "inside", "among-spaces"],
+)
+def test_characters_nobody_sees_in_a_pasted_key_are_left_out(app, client, anonymous_client, pasted):
+    device_id = _following(app, client)
+    _spotify_done(client, anonymous_client, device_id)
+
+    assert _api(client, device_id, "soloist-key", {"api_key": pasted}).status_code == 204
+
+    assert client.get(KEY_URL, headers=_auth()).get_json() == {"api_key": KEY}
+
+
+@pytest.mark.parametrize("pasted", ["two words", "line\nbreak", "n\u00f8kkel", "key\u2026", "\u200b"])
+def test_what_the_touchscreen_could_not_start_soloist_with_is_asked_for_again(app, client, anonymous_client, pasted):
+    device_id = _following(app, client)
+    _spotify_done(client, anonymous_client, device_id)
+
+    assert _refused(_api(client, device_id, "soloist-key", {"api_key": pasted}), "invalid")
+
+    assert _status(client).step == "soloist_key"
 
 
 def test_a_key_from_the_wizard_after_the_setup_gives_the_touchscreen_a_new_one(app, client):

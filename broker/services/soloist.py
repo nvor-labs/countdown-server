@@ -12,6 +12,9 @@ A touchscreen is only ever sent the key saved for it, so a device anyone registe
 when it changes hands or is unpaired (forget): it was its last owner's.
 """
 
+import re
+import unicodedata
+
 from sqlalchemy import exists, select
 
 from broker.db import db
@@ -19,11 +22,24 @@ from broker.models import Device, SoloistKey
 
 # Far longer than any key Spotify issues, and short enough to keep a mistaken paste of a whole page out.
 MAX_KEY = 512
+# What a key is made of: printable ASCII with no space. The touchscreen starts Soloist with nothing else (isToken in
+# the-max-mix's server/src/soloist.ts), so a key saved with anything else in it would leave its player off.
+_KEY = re.compile(rf"[!-~]{{1,{MAX_KEY}}}")
 
 
 def is_paired_touchscreen(device: Device) -> bool:
     """Whether the device is a touchscreen someone owns: only those have a key."""
     return device.paired_at is not None and device.type == "touchscreen" and device.owner is not None
+
+
+def key_from(pasted: str) -> str | None:
+    """Return the key in what the owner pasted, or None if it can't be one.
+
+    Copied text can bring characters nobody sees along (Unicode's format characters: a zero-width space, a direction
+    mark), which str.strip() leaves: those go wherever they are, and the space around the key with them.
+    """
+    key = "".join(char for char in pasted if unicodedata.category(char) != "Cf").strip()
+    return key if _KEY.fullmatch(key) else None
 
 
 def save(device_id: str, key: str) -> None:
