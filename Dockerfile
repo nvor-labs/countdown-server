@@ -112,9 +112,10 @@ COPY broker/ broker/
 COPY wsgi.py gunicorn.conf.py ./
 
 # Not root. The directories its volumes are mounted at are its own, so a new named volume is too; an older one, and the
-# database's directory on the host, are handed over by scripts/deploy-context.sh (BROKER_USER).
+# database's directory on the host, are handed over by scripts/deploy-context.sh (BROKER_USER). It has a home directory
+# because sigstore keeps its trust root there, without which no phone wizard can be verified (clients/attestations.py).
 RUN groupadd --system --gid 10002 broker \
-    && useradd --system --no-create-home --uid 10002 --gid broker broker \
+    && useradd --system --create-home --uid 10002 --gid broker broker \
     && install -d -o broker -g broker data db-viewer /srv/wizard /srv/bikes-map
 USER 10002:10002
 
