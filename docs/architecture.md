@@ -16,7 +16,7 @@ it; [the database](database.md) has the tables.
 | **Tinyauth** | this repository (prod) or home-stack (dev) | Answers Caddy's forward auth: checks the visitor's Pocket ID login and group against each app's `tinyauth.apps.*` labels, and passes the user on in `Remote-*` headers. |
 | **Pocket ID** | this repository (prod) or home-stack (dev) | The passkey-only identity provider, at `id.<domain>`. Users sign in here, with accounts an admin makes beforehand; the broker reads their groups through its API. |
 | **Redis** | this repository | The store between the broker, the providers and the render pool. A cache: nothing on disk. |
-| **Devi** | [devi](https://github.com/nvor-labs/devi), on another host | Shows the touchscreens live, from their latest states in Redis (`v1:device-status`), which it reads over the tailnet as a Redis user of its own. |
+| **Devi** | [devi](https://github.com/nvor-labs/devi), on dev's host | Shows the touchscreens live, from their latest states in Redis (`v1:device-status`), which it reads at the host's Tailscale address, as a Redis user of its own. |
 | **Fluent Bit, VictoriaLogs, VictoriaMetrics** | this repository | Logs and metrics from the containers, the render pool and the screens. |
 | **countdown-api** | [countdown-api](https://github.com/nvor-labs/countdown-api), the `vendor/countdown-api` submodule | The store contract: every Redis key shared with countdown, the models of their values, and the fixtures both sides test against. |
 
@@ -81,11 +81,12 @@ containers are in compose projects of their own and reach three services by name
 None of the three is published, not even on loopback. To look in Redis on the host, go through its container (see
 [Redis](../README.md#redis)).
 
-Devi is on another host, so where `REDIS_TAILNET` is on, Redis also answers on this host's Tailscale address, port 6379,
-and on no other. Two small containers carry it there. `redis-tailnet`, on the host's network, waits for the interface
-`tailscale0` to have an address and listens on it; `redis-tailnet-relay`, on the compose network, connects to Redis by
-its name. The two share a Unix socket in a volume. Redis has no part in it and doesn't wait for it, so a host whose
-Tailscale is down, or not up yet, costs Devi its view and nothing else.
+Devi is in a project of its own on dev's host, and would read production's Redis from there, so where `REDIS_TAILNET` is
+on, Redis also answers on this host's Tailscale address, port 6379, and on no other. Two small containers carry it
+there. `redis-tailnet`, on the host's network, waits for the interface `tailscale0` to have an address and listens on
+it; `redis-tailnet-relay`, on the compose network, connects to Redis by its name. The two share a Unix socket in a
+volume. Redis has no part in it and doesn't wait for it, so a host whose Tailscale is down, or not up yet, costs Devi
+its view and nothing else.
 
 A request on the broker's internal port bypasses Caddy, which is what strips and sets the login's `Remote-*` headers. So
 the broker answers 404 there for any path outside `/internal` (`OnlyInternalOnItsPort`, `broker/internal_auth.py`). It

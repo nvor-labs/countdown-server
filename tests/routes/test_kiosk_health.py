@@ -255,6 +255,17 @@ def test_what_the_kiosk_logged_is_forwarded_at_its_own_level_and_time(client, ki
     ]
 
 
+def test_a_line_that_names_no_unit_is_forwarded_without_one(client, kiosk, shipped):
+    _, secret = kiosk
+    line = {"at": "2026-12-22T09:14:02Z", "level": "warn", "_msg": "low memory", "unit": None}
+
+    _report(client, secret, _with_problem(None) | {"errors": [line]})
+
+    [record] = _logs(shipped)
+    assert record["_msg"] == "low memory"
+    assert "unit" not in record
+
+
 def test_a_problem_is_logged_when_it_appears_changes_and_clears(client, kiosk, shipped):
     device_id, secret = kiosk
 

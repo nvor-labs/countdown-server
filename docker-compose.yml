@@ -231,7 +231,7 @@ services:
   # minutes or rebuilt from the broker's database, so it keeps nothing on disk. Upstream's image, pinned
   # here. The broker and the bikes map provider reach it as `redis` on the default network, and countdown (not in this
   # project) by the same name on countdown_internal. The password is the only guard inside the networks, and nothing is
-  # published, so on the host it's `docker exec redis redis-cli`. Devi, on another host, comes in over the tailnet where
+  # published, so on the host it's `docker exec redis redis-cli`. Devi comes in by the host's Tailscale address where
   # REDIS_TAILNET is on (redis-tailnet, below).
   redis:
     image: docker.io/library/redis:8.12-alpine
@@ -473,16 +473,18 @@ services:
       tinyauth.apps.redis.oauth.groups: admins
       tinyauth.apps.redis.oauth.whitelist: /.*/
 
-  # Redis on the tailnet, for Devi (nvor-labs/devi), which runs on another host and shows the tablets' latest states: port
-  # 6379 of this host's Tailscale address, and of no other. In the profile `redis-tailnet`, which deploy-context.sh turns
-  # on where config/<environment>.env has REDIS_TAILNET=true. Nothing depends on these two, so Redis starts, and the
-  # broker and countdown's providers have it, whatever becomes of them. That is why Redis's own port isn't published on
-  # the address: Docker won't start a container whose address isn't up yet, as at boot before tailscaled.
+  # Redis on the tailnet, for Devi (nvor-labs/devi), which shows the tablets' latest states: port 6379 of this host's
+  # Tailscale address, and of no other. Devi runs on dev's host, in a project of its own, so it reaches dev's Redis
+  # there without leaving the host, and would reach production's over the tailnet, by the same kind of address. In the
+  # profile `redis-tailnet`, which deploy-context.sh turns on where config/<environment>.env has REDIS_TAILNET=true.
+  # Nothing depends on these two, so Redis starts, and the broker and countdown's providers have it, whatever becomes of
+  # them. That is why Redis's own port isn't published on the address: Docker won't start a container whose address
+  # isn't up yet, as at boot before tailscaled.
   #
   # Two containers, as neither network has both ends. This one is on the host's, where it waits for tailscale0 to have an
   # address and listens on it; it can't look `redis` up there, so it hands each connection to the relay on a socket in a
   # volume they share. Neither has a password: Redis asks for one, and Devi's user may only read the states. The
-  # tailnet's access rules say who may reach the port.
+  # tailnet's access rules say what else on it may reach the port.
   redis-tailnet:
     image: docker.io/alpine/socat:1.8.1.3
     container_name: redis-tailnet

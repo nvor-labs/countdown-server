@@ -30,7 +30,7 @@ Routes and access rules are Docker labels on the service they belong to, not a s
 | `bikes-map-provider` | Cuts the Bikes tab's map round each touchscreen's bike-share position (`broker/providers/bikes_map.py`) into the `countdown_bikes_map` volume, which the broker serves `GET /api/devices/bikes/map` from: when a position is new, and again monthly. |
 | `caddy`, `tinyauth`, `pocket-id`, `socket-proxy` | The edge, in the compose profile `edge` (prod only): [caddy-docker-proxy](https://github.com/lucaslorentz/caddy-docker-proxy), the login in front of protected routes, the passkey-only identity provider behind it, and the read-only Docker socket proxy the first two use. |
 | `redis` | The store shared with countdown. A cache only: nothing on disk. Reached as `redis` on the compose network and, by countdown, on `countdown_internal`; not published. |
-| `redis-tailnet`, `redis-tailnet-relay` | The way in to `redis` for Devi, on another host: port 6379 of this host's Tailscale address, in the compose profile `redis-tailnet` (dev only for now; see [Redis](#redis)). |
+| `redis-tailnet`, `redis-tailnet-relay` | The way in to `redis` for Devi: port 6379 of this host's Tailscale address, in the compose profile `redis-tailnet` (dev only for now; see [Redis](#redis)). |
 | `fluent-bit`, `fluent-bit-otlp`, `victoria-logs`, `victoria-metrics` | Logs and metrics from every container, the render pool and the screens. `fluent-bit` is on the host's network, for the host's own metrics; `fluent-bit-otlp` takes the render pool's on `countdown_internal`. |
 | `db-viewer` | [sqlite-web](https://github.com/coleifer/sqlite-web) on a copy of the broker's database made every minute, read-only, in the compose profile `db-viewer` (dev/QA only; see [Database](#database)). |
 | `redis-viewer` | [Redis Insight](https://redis.io/insight/) on the store, in the compose profile `redis-viewer` (dev/QA only; see [Redis](#redis)). |
@@ -795,21 +795,34 @@ cache can take. It keeps nothing between restarts and can't add other connection
 Redis with the deploy. An environment where `REDIS_TAILNET` is off (production) has no such password in
 `secrets-map.json`, and its Redis no such user.
 
-Devi runs on another host, so where `REDIS_TAILNET=true` (dev) Redis also answers on this host's Tailscale address, port
-6379, and on no other: `redis://devi:<password>@<the host's name on the tailnet>:6379`. Two small socat containers carry
-it there, `redis-tailnet` and `redis-tailnet-relay`. The first finds the address on the interface `tailscale0` and waits
-for it, so there is no address to set. Redis doesn't wait for either. The tailnet's access rules have to let Devi's host
-reach the port, and should let nothing else: `REDIS_PASSWORD` works there too. If the host's Tailscale address ever
-changes, `redis-tailnet` turns unhealthy; `docker restart redis-tailnet` finds the new one.
+Where `REDIS_TAILNET=true` (dev), Redis also answers on this host's Tailscale address, port 6379, and on no other:
+`redis://devi:<password>@<the host's name on the tailnet>:6379`. Devi runs on dev's host too, in a compose project of
+its own, so it reaches dev's Redis there without leaving the host; production's it would reach over the tailnet. Two
+small socat containers carry Redis there, `redis-tailnet` and `redis-tailnet-relay`. The first finds the address on the
+interface `tailscale0` and waits for it, so there is no address to set. Redis doesn't wait for either. If the host's
+Tailscale address ever changes, `redis-tailnet` turns unhealthy; `docker restart redis-tailnet` finds the new one.
 
-The port has to be free on that address, which can only be checked on the host. Before the first deploy that turns this
-on, `sudo ss -ltnp 'sport = :6379'` there should list nothing on `0.0.0.0`, `*` or the Tailscale address. (Redis itself
-isn't in the list, as its port isn't published.)
+The rest of the tailnet can reach the port too, unless its access rules say otherwise, and `REDIS_PASSWORD` works there
+as well as Devi's. So they should let nothing but Devi in, and above all not the touchscreens (`tag:kiosk`). On dev's
+host Devi doesn't need a rule, as its traffic never enters the tailnet.
+
+Two things can only be checked on the host:
+
+- Before the first deploy that turns this on, that the port is free: `sudo ss -ltnp 'sport = :6379'` should list nothing
+  on `0.0.0.0`, `*` or the Tailscale address. (Redis itself isn't in the list, as its port isn't published.)
+- After it, in dev, that a container on another Docker network gets through, which a firewall on the host may stop. This
+  should print `-NOAUTH Authentication required.`:
+
+  ```bash
+  docker run --rm --entrypoint sh docker.io/alpine/socat:1.8.1.3 -c \
+    "printf 'PING\r\n' | socat -t 3 - TCP4:$(tailscale ip -4):6379,connect-timeout=3"
+  ```
 
 Production has it off, as its host isn't on the tailnet. To turn it on:
 
 1. Join the host to the tailnet, so that `ip addr show tailscale0` there has an address.
-2. Let Devi's host reach its port 6379 in the tailnet's access rules, and check that the port is free there (above).
+2. In the tailnet's access rules, let dev's host, where Devi runs, reach its port 6379, and nothing else. Check that the
+   port is free there (above).
 3. Create the key `devi_password` in OpenBao's `secret/countdown/prod/redis`.
 4. Add it to `prod` in `secrets-map.json`, as `dev` has it:
    `"redis-devi.env": {"REDIS_DEVI_PASSWORD": "countdown/prod/redis#devi_password"}`.

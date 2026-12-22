@@ -1,8 +1,8 @@
 """Each tablet's latest state in Redis, `v1:device-status`, which Devi shows live.
 
-Devi (nvor-labs/devi) is another app, on another host, that reads this Redis as a user of its own, `devi`, which may
-read this hash and follow this channel and nothing else (docker-compose.yml). So the layout below is between this server
-and Devi. It is not in the store contract (countdown-api), which is what this server shares with countdown; countdown
+Devi (nvor-labs/devi) is another app, which reads this Redis as a user of its own, `devi`. That user may read this
+hash and follow this channel, and nothing else (docker-compose.yml). So the layout below is between this server and
+Devi. It is not in the store contract (countdown-api), which is what this server shares with countdown; countdown
 neither reads nor writes it. Change it here and in Devi together.
 
 - Hash `v1:device-status`: a field for each paired touchscreen that has reported its health
