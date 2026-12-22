@@ -640,7 +640,7 @@ its own database, when a start has a migration to run (see [Backups](#backups)).
 On dev, the broker, the bikes map provider, Redis and the two viewers run on the home server's k3s cluster (`IN_CLUSTER=true`),
 from [cluster](https://github.com/nvor-labs/cluster)'s `countdown/`, with the same database directory. A change here to how
 one of them runs (its settings, secrets, volumes or ports) has to be made there too. A release moves their version there
-with a pull request that merges itself, for which `COUNTDOWN_API_BUMP_TOKEN` has to reach that repository too.
+with a pull request, which is yours to merge and for which `COUNTDOWN_API_BUMP_TOKEN` has to reach that repository too.
 
 The rest stays in Compose, where `docker-compose.cluster.yml` puts a small forwarder in the place of the broker and of each
 viewer, with the same name and labels, so Caddy and the login work as in production. The two sides find each other at
