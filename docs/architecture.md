@@ -133,7 +133,7 @@ broker to trust them. The broker has no user table: the Pocket ID user id is sto
 | **Tinyauth's Pocket ID client** | operator | OpenBao (`tinyauth.env`) | The OIDC client id and secret Pocket ID issued for Tinyauth. |
 | **Pocket ID's `ENCRYPTION_KEY`** | operator | OpenBao (`pocket-id.env`) | Encrypts what Pocket ID stores. Never changed after first start. |
 | **`REDIS_PASSWORD`** | operator | OpenBao (`redis.env`) | Used by everything that talks to Redis, including countdown, but Devi. |
-| **`REDIS_DEVI_PASSWORD`** | operator | OpenBao (`redis-devi.env`), given to Redis alone, and Devi's own settings | The Redis user `devi`'s, which may read `v1:device-status` and follow `v1:device-status:changed`, and nothing else. Redis is told its SHA-256. Unset, there is no such user. |
+| **`REDIS_DEVI_PASSWORD`** | operator | OpenBao (`redis-devi.env`, dev only for now), given to Redis alone, and Devi's own settings | The Redis user `devi`'s, which may read `v1:device-status` and follow `v1:device-status:changed`, and nothing else. Redis is told its SHA-256. Unset, there is no such user. |
 | **`LOGS_INGEST_TOKEN`** | operator | OpenBao (`caddy.env`) | Bearer for the ingest paths on `logs.` and `metrics.`. The broker forwards inside the network without it. The routes' labels name it as Caddy's `{env.LOGS_INGEST_TOKEN}` placeholder, so the value is never in a label or in `.env`. |
 
 No credential is ever written to Redis: configs carry only flags like `glowmarkt.enabled`, and the providers write only

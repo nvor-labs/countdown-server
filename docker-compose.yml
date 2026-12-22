@@ -241,10 +241,12 @@ services:
     networks: [default, countdown_internal]
     # Not root. The image's entrypoint only drops to this user when the command is redis-server itself.
     user: redis
-    # redis-devi.env is Devi's password, which nothing else here needs.
+    # redis-devi.env is Devi's password, which nothing else here needs. Only the environments that secrets-map.json has it
+    # for get the file: those with REDIS_TAILNET on (a test checks).
     env_file:
       - redis.env
-      - redis-devi.env
+      - path: redis-devi.env
+        required: false
     # The config arrives on stdin (`redis-server -`), so the passwords never show in the process list.
     # volatile-lru: when full, evict only keys with a TTL (the providers' data, refetched anyway), never
     # what has none (the subscriptions, which say what to fetch).

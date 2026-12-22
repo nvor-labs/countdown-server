@@ -96,9 +96,22 @@ def test_only_dev_runs_the_redis_viewer():
 
 
 def test_only_dev_lets_devi_reach_redis_over_the_tailnet():
-    """Production's host isn't known to be on the tailnet; on it, this is the one setting to change."""
+    """Production's host isn't on the tailnet."""
     assert _settings(CONFIG / "prod.env")["REDIS_TAILNET"] == "false"
     assert _settings(CONFIG / "dev.env")["REDIS_TAILNET"] == "true"
+
+
+def test_devis_password_is_fetched_where_redis_is_on_the_tailnet_and_nowhere_else():
+    """The deploy fails on a secret in the map that OpenBao hasn't got: dev's must, and production doesn't need it yet.
+
+    Compose starts Redis without redis-devi.env, so an environment turned on with it left out would only lack the user.
+    """
+    secrets_map = json.loads((ROOT / "secrets-map.json").read_text())
+    for target, files in secrets_map.items():
+        turned_on = _settings(CONFIG / f"{target}.env")["REDIS_TAILNET"] == "true"
+        assert files.get("redis-devi.env") == (
+            {"REDIS_DEVI_PASSWORD": f"countdown/{target}/redis#devi_password"} if turned_on else None
+        ), target
 
 
 def test_every_compose_profile_is_turned_on_by_a_setting():

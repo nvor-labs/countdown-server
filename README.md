@@ -691,7 +691,7 @@ for what both share (Spotify, TfL), and `infra/...` for what other projects shar
 `openbao/mapping.tsv` is the layout, and which role reads each path. `secrets-map.json` says which `<path>#<key>` fills
 which variable of which `.env` file (`broker.env`, `caddy.env` (the log ingest token), `internal.env` (the token the
 providers call the broker's internal API with), `redis.env`, `redis-devi.env` (the password of Devi's Redis user, which
-only Redis is given) and, where this repo runs the edge, `tinyauth.env` and `pocket-id.env`); `.env.example` lists the broker's for local development. Settings
+only Redis is given, dev only for now) and, where this repo runs the edge, `tinyauth.env` and `pocket-id.env`); `.env.example` lists the broker's for local development. Settings
 that aren't secret are in `config/<environment>.env` and `docker-compose.yml`. The key the broker reads
 users' groups in Pocket ID with is `POCKET_ID_API_KEY` (`broker.env`), beside `POCKET_ID_URL` (a setting).
 
@@ -791,8 +791,9 @@ cache can take. It keeps nothing between restarts and can't add other connection
 
 **Devi's access.** Devi reads [the tablets' latest states](#the-tablets-latest-states-for-devi) as the Redis user
 `devi`, whose password is `REDIS_DEVI_PASSWORD` (`redis-devi.env`; OpenBao's `countdown/<environment>/redis`, key
-`devi_password`). It may read that hash and follow that channel; anything else is a `NOPERM`. With no password set there
-is no such user. A new password restarts Redis with the deploy.
+`devi_password`). It may read that hash and follow that channel; anything else is a `NOPERM`. A new password restarts
+Redis with the deploy. An environment where `REDIS_TAILNET` is off (production) has no such password in
+`secrets-map.json`, and its Redis no such user.
 
 Devi runs on another host, so where `REDIS_TAILNET=true` (dev) Redis also answers on this host's Tailscale address, port
 6379, and on no other: `redis://devi:<password>@<the host's name on the tailnet>:6379`. Two small socat containers carry
@@ -801,12 +802,21 @@ for it, so there is no address to set. Redis doesn't wait for either. The tailne
 reach the port, and should let nothing else: `REDIS_PASSWORD` works there too. If the host's Tailscale address ever
 changes, `redis-tailnet` turns unhealthy; `docker restart redis-tailnet` finds the new one.
 
-Production has it off, as its host isn't known to be on the tailnet. To turn it on:
+The port has to be free on that address, which can only be checked on the host. Before the first deploy that turns this
+on, `sudo ss -ltnp 'sport = :6379'` there should list nothing on `0.0.0.0`, `*` or the Tailscale address. (Redis itself
+isn't in the list, as its port isn't published.)
+
+Production has it off, as its host isn't on the tailnet. To turn it on:
 
 1. Join the host to the tailnet, so that `ip addr show tailscale0` there has an address.
-2. Let Devi's host reach its port 6379 in the tailnet's access rules.
-3. Set `REDIS_TAILNET=true` in `config/prod.env`, release, and promote. If the host isn't on the tailnet, the deploy
-   fails on `redis-tailnet`'s healthcheck, with everything else up.
+2. Let Devi's host reach its port 6379 in the tailnet's access rules, and check that the port is free there (above).
+3. Create the key `devi_password` in OpenBao's `secret/countdown/prod/redis`.
+4. Add it to `prod` in `secrets-map.json`, as `dev` has it:
+   `"redis-devi.env": {"REDIS_DEVI_PASSWORD": "countdown/prod/redis#devi_password"}`.
+5. Set `REDIS_TAILNET=true` in `config/prod.env`, and update the test that says only dev has it
+   (`tests/test_config_envs.py`).
+6. Release and promote. If the host isn't on the tailnet, the deploy fails on `redis-tailnet`'s healthcheck, with
+   everything else up.
 
 ### The edge
 

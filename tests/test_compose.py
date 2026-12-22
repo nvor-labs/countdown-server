@@ -138,7 +138,7 @@ def test_the_redis_viewer_runs_only_in_its_profile_behind_the_admins_login():
 
 def _env_files(service: dict) -> list[str]:
     files = service.get("env_file", [])
-    return [files] if isinstance(files, str) else files
+    return [f if isinstance(f, str) else f["path"] for f in ([files] if isinstance(files, str) else files)]
 
 
 def test_only_redis_has_the_password_of_devis_user():
@@ -146,6 +146,39 @@ def test_only_redis_has_the_password_of_devis_user():
     assert {n for n, s in COMPOSE["services"].items() if "redis-devi.env" in _env_files(s)} == {"redis"}
     assert "REDIS_DEVI_PASSWORD" in _env_file_names({"env_file": ["redis-devi.env"]})
     assert "REDIS_DEVI_PASSWORD" not in _env_file_names({"env_file": ["redis.env"]})
+
+
+@pytest.mark.parametrize(
+    ("target", "profiles", "has_devi"),
+    [("dev", "db-viewer,redis-viewer,redis-tailnet", True), ("prod", "edge", False)],
+)
+def test_compose_takes_the_file_with_the_env_files_the_deploy_fetches(tmp_path, target, profiles, has_devi):
+    """Staged as deploy-context.sh does: a service's env file that isn't there fails the deploy, unless it's optional.
+
+    Production has no redis-devi.env until Devi may read its Redis, which starts without it, with no such user
+    (tests/test_redis_devi_user.py).
+    """
+    if subprocess.run(["docker", "compose", "version"], capture_output=True, check=False).returncode != 0:  # noqa: S607
+        pytest.skip("no docker compose installed")
+    settings = (ROOT / "config" / f"{target}.env").read_text()
+    (tmp_path / "docker-compose.yml").write_text((ROOT / "docker-compose.yml").read_text())
+    (tmp_path / "settings.env").write_text(settings)
+    (tmp_path / ".env").write_text(f"{settings}\nCOMPOSE_PROFILES={profiles}\n")
+    for env_file, variables in SECRETS_MAP[target].items():
+        (tmp_path / env_file).write_text("".join(f"{name}=secret\n" for name in variables))
+
+    result = subprocess.run(
+        ["docker", "compose", "config", "--format", "json"],  # noqa: S607
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    environment = json.loads(result.stdout)["services"]["redis"]["environment"]
+    assert "REDIS_PASSWORD" in environment
+    assert ("REDIS_DEVI_PASSWORD" in environment) == has_devi
 
 
 # What lets Devi reach Redis over the tailnet: the listener on the host's network, and the relay beside Redis.
