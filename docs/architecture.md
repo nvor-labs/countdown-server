@@ -16,7 +16,8 @@ it; [the database](database.md) has the tables.
 | **Tinyauth** | this repository (prod) or home-stack (dev) | Answers Caddy's forward auth: checks the visitor's Pocket ID login and group against each app's `tinyauth.apps.*` labels, and passes the user on in `Remote-*` headers. |
 | **Pocket ID** | this repository (prod) or home-stack (dev) | The passkey-only identity provider, at `id.<domain>`. Users sign in here, with accounts an admin makes beforehand; the broker reads their groups through its API. |
 | **Redis** | this repository | The store between the broker, the providers and the render pool. A cache: nothing on disk. |
-| **Devi** | [devi](https://github.com/nvor-labs/devi), on dev's host | Shows the touchscreens live, from their latest states in Redis (`v1:device-status`), which it reads at the host's Tailscale address, as a Redis user of its own. |
+| **Mosquitto** | this repository (dev only for now) | The MQTT broker that keeps each touchscreen's latest state, which countdown-server publishes, for Devi. |
+| **Devi** | [devi](https://github.com/nvor-labs/devi), on dev's host | Shows the touchscreens live, from Mosquitto, which it reaches at the host's Tailscale address as a user of its own. |
 | **Fluent Bit, VictoriaLogs, VictoriaMetrics** | this repository | Logs and metrics from the containers, the render pool and the screens. |
 | **countdown-api** | [countdown-api](https://github.com/nvor-labs/countdown-api), the `vendor/countdown-api` submodule | The store contract: every Redis key shared with countdown, the models of their values, and the fixtures both sides test against. |
 
@@ -43,6 +44,7 @@ flowchart TB
         RP["Render pool"]
     end
     API["Third-party APIs"]
+    MQ["Mosquitto"]
     DV["Devi"]
 
     PH -- "settings" --> CD
@@ -54,7 +56,7 @@ flowchart TB
     BR -- "frame" --> CD
     BR -- "settings" --> DB
     BR -- "positions (/internal)" --> BP
-    BR -- "configs, subscriptions, render jobs,<br/>tablets' latest states" --> RD
+    BR -- "configs, subscriptions, render jobs" --> RD
     RD -- "frame" --> BR
     BR -- "linked accounts (/internal)" --> PP
     RD -- "subscriptions" --> PP
@@ -63,7 +65,8 @@ flowchart TB
     RP -- "frame" --> RD
     API --> BP
     API --> PP
-    RD -- "tablets' latest states (tailnet)" --> DV
+    BR -- "tablets' latest states (MQTT)" --> MQ
+    MQ -- "over the tailnet" --> DV
 
     linkStyle 3,5,9,14 stroke:#2f81f7,stroke-width:3px
 ```
@@ -81,12 +84,12 @@ containers are in compose projects of their own and reach three services by name
 None of the three is published, not even on loopback. To look in Redis on the host, go through its container (see
 [Redis](../README.md#redis)).
 
-Devi is in a project of its own on dev's host, and would read production's Redis from there, so where `REDIS_TAILNET` is
-on, Redis also answers on this host's Tailscale address, port 6379, and on no other. Two small containers carry it
-there. `redis-tailnet`, on the host's network, waits for the interface `tailscale0` to have an address and listens on
-it; `redis-tailnet-relay`, on the compose network, connects to Redis by its name. The two share a Unix socket in a
-volume. Redis has no part in it and doesn't wait for it, so a host whose Tailscale is down, or not up yet, costs Devi
-its view and nothing else.
+Devi is in a project of its own on dev's host, and would read production's Mosquitto from there. So where `MQTT` is on,
+Mosquitto answers on this host's Tailscale address, port 1883, and on no other. `mosquitto-tailnet`, a small container on
+the host's network, waits for the interface `tailscale0` to have an address, listens on it, and hands each connection to
+Mosquitto on a Unix socket in a volume the two share. The broker reaches Mosquitto by name on the compose network. Nothing
+waits for either: without Mosquitto the broker starts, takes the tablets' reports and unpairs them all the same, and a
+host whose Tailscale is down costs Devi its view and nothing else.
 
 A request on the broker's internal port bypasses Caddy, which is what strips and sets the login's `Remote-*` headers. So
 the broker answers 404 there for any path outside `/internal` (`OnlyInternalOnItsPort`, `broker/internal_auth.py`). It
@@ -133,8 +136,9 @@ broker to trust them. The broker has no user table: the Pocket ID user id is sto
 | **`POCKET_ID_API_KEY`** | operator | OpenBao (`broker.env`) | A Pocket ID admin API key, with only the scope `users:read`: which groups a touchscreen's owner is in. |
 | **Tinyauth's Pocket ID client** | operator | OpenBao (`tinyauth.env`) | The OIDC client id and secret Pocket ID issued for Tinyauth. |
 | **Pocket ID's `ENCRYPTION_KEY`** | operator | OpenBao (`pocket-id.env`) | Encrypts what Pocket ID stores. Never changed after first start. |
-| **`REDIS_PASSWORD`** | operator | OpenBao (`redis.env`) | Used by everything that talks to Redis, including countdown, but Devi. |
-| **`REDIS_DEVI_PASSWORD`** | operator | OpenBao (`redis-devi.env`, dev only for now), given to Redis alone, and Devi's own settings | The Redis user `devi`'s, which may read `v1:device-status` and follow `v1:device-status:changed`, and nothing else. Redis is told its SHA-256. Unset, there is no such user. |
+| **`REDIS_PASSWORD`** | operator | OpenBao (`redis.env`) | Used by everything that talks to Redis, including countdown. |
+| **`MQTT_PASSWORD`** | operator | OpenBao (`mqtt.env`, dev only for now), given to the broker and Mosquitto | Mosquitto's user `countdown-server`, which may only write `v1/devices/+/status`. |
+| **`MQTT_DEVI_PASSWORD`** | operator | OpenBao (`mqtt-devi.env`, dev only for now), given to Mosquitto; Devi's deploy reads the same copy | Mosquitto's user `devi`, which may only read `v1/devices/+/status`. |
 | **`LOGS_INGEST_TOKEN`** | operator | OpenBao (`caddy.env`) | Bearer for the ingest paths on `logs.` and `metrics.`. The broker forwards inside the network without it. The routes' labels name it as Caddy's `{env.LOGS_INGEST_TOKEN}` placeholder, so the value is never in a label or in `.env`. |
 
 No credential is ever written to Redis: configs carry only flags like `glowmarkt.enabled`, and the providers write only
@@ -341,8 +345,8 @@ sequenceDiagram
   screen gets a `404` and keeps its picture until the pool draws it again, within the minute.
 - The screen's logs and metrics are forwarded to VictoriaLogs and VictoriaMetrics in the background
   (`broker/services/telemetry.py`), as the numbers and logs of a touchscreen kiosk's health report are
-  (`POST /api/devices/health`, every 15 minutes or so). Its latest state goes to Redis too, for Devi
-  (`v1:device-status`, `broker/services/device_status.py`).
+  (`POST /api/devices/health`, every 15 minutes or so). Its latest state is published to Mosquitto, for Devi
+  (`broker/services/device_status.py`).
 - `devices.last_seen_at` and `display_last_seen_at` move with the screen's calls, at most once a minute.
 
 ## Saving settings

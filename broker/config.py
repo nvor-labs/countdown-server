@@ -116,5 +116,12 @@ def load(app: Flask) -> None:
         os.environ.get("DB_VIEWER_SNAPSHOT", "/app/db-viewer/broker.db") if db_viewer else ""
     )
 
+    # Mosquitto, where the tablets' latest states are published for Devi (services/device_status.py). Only where MQTT
+    # (settings.env) turns it on, as docker-compose.yml then runs one; empty elsewhere, and nothing is published. The
+    # password (mqtt.env) is that of its user countdown-server, a server secret.
+    app.config["MQTT_HOST"] = os.environ.get("MQTT_HOST", "127.0.0.1") if os.environ.get("MQTT") == "true" else ""
+    app.config["MQTT_PORT"] = int(os.environ.get("MQTT_PORT", "1883"))
+    app.config["MQTT_PASSWORD"] = os.environ.get("MQTT_PASSWORD", "")
+
     # For debugging sign-in redirects only (request_log.py).
     app.config["LOG_REQUEST_HEADERS"] = os.environ.get("LOG_REQUEST_HEADERS", "").lower() in ("1", "true")

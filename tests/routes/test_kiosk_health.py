@@ -1,6 +1,6 @@
 """A touchscreen kiosk's health report (POST /api/devices/health): how it is now, and what it logged.
 
-Its latest state in Redis is tests/services/test_device_status.py's; here, that a report writes it. The forwarding
+Its latest state, for Devi, is tests/services/test_device_status.py's; here, that a report publishes it. The forwarding
 itself (best-effort, in the background, a failing destination logged) is services/telemetry.py's, which
 tests/routes/test_frames.py covers through the screens' polls; here, what a kiosk's report becomes.
 """
@@ -14,7 +14,7 @@ from countdown_api import fixtures
 
 from broker.db import db
 from broker.models import Device
-from broker.services import device_status, pairing, telemetry
+from broker.services import device_keys, pairing, telemetry
 from tests.conftest import name_screen
 
 # From a kiosk on a version from before status, vitals and errors, with a failed update; and an ordinary one with all
@@ -286,12 +286,25 @@ def test_a_report_with_no_status_says_nothing_of_a_problem(client, kiosk, shippe
     _, secret = kiosk
     _report(client, secret, _with_problem("No sound"))
 
-    _report(client, secret, STATUS_REPORT | {"status": None})
+    _report(client, secret, STATUS_REPORT | {"status": None, "errors": None})
+    assert _problems(shipped) == [("warn", "problem: No sound")]
+
+    _report(client, secret, _with_problem(None))
+    assert _problems(shipped)[1:] == [("info", "problem cleared: No sound")]
+
+
+def test_the_next_owner_isnt_told_of_a_problem_the_last_one_had(app, client, kiosk, shipped):
+    device_id, secret = kiosk
+    _report(client, secret, _with_problem("No sound"))
+    with app.app_context():
+        device_keys.forget(device_id)
+
+    _report(client, secret, _with_problem(None))
 
     assert _problems(shipped) == [("warn", "problem: No sound")]
 
 
-def test_a_report_is_the_kiosks_latest_state_in_redis_and_is_announced(app, client, kiosk, fake_redis, shipped):
+def test_a_report_is_published_as_the_kiosks_latest_state(app, client, kiosk, mqtt, shipped):
     device_id, secret = kiosk
     with app.app_context():
         db.session.get_one(Device, device_id).device_name = "Kitchen"
@@ -299,19 +312,20 @@ def test_a_report_is_the_kiosks_latest_state_in_redis_and_is_announced(app, clie
 
     assert _report(client, secret, STATUS_REPORT).status_code == 204
 
-    stored = json.loads(fake_redis.statuses[device_id])
-    assert datetime.now(UTC) - datetime.fromisoformat(stored.pop("received_at")) < timedelta(minutes=1)
-    assert stored == {
+    [(topic, payload, _)] = mqtt.sent
+    state = json.loads(payload)
+    assert topic == f"v1/devices/{device_id}/status"
+    assert datetime.now(UTC) - datetime.fromisoformat(state.pop("received_at")) < timedelta(minutes=1)
+    assert state == {
         "name": "Kitchen",
         "version": "2026.12.3",
         "status": STATUS_REPORT["status"],
         "vitals": STATUS_REPORT["vitals"],
     }
-    assert fake_redis.published == [(device_status.CHANGED, device_id)]
 
 
 @pytest.mark.parametrize("name", [None, "", "  "])
-def test_an_older_kiosk_with_no_name_still_has_every_key(app, client, kiosk, fake_redis, shipped, name):
+def test_an_older_kiosk_with_no_name_still_has_every_key(app, client, kiosk, mqtt, shipped, name):
     device_id, secret = kiosk
     with app.app_context():
         db.session.get_one(Device, device_id).device_name = name
@@ -319,22 +333,20 @@ def test_an_older_kiosk_with_no_name_still_has_every_key(app, client, kiosk, fak
 
     _report(client, secret)
 
-    stored = json.loads(fake_redis.statuses[device_id])
-    assert stored.pop("received_at")
-    assert stored == {"name": None, "version": "2026.12.1", "status": None, "vitals": None}
+    [(_, payload, _)] = mqtt.sent
+    state = json.loads(payload)
+    assert state.pop("received_at")
+    assert state == {"name": None, "version": "2026.12.1", "status": None, "vitals": None}
 
 
-def test_redis_being_down_is_logged_and_the_rest_still_forwarded(client, kiosk, fake_redis, shipped, caplog):
+def test_with_mqtt_off_the_rest_is_forwarded_all_the_same(app, client, kiosk, shipped):
     device_id, secret = kiosk
-    fake_redis.fail = True
+    assert app.extensions["mqtt"] is None
 
     assert _report(client, secret, STATUS_REPORT).status_code == 204
 
-    assert "ConnectionError" in caplog.text
-    assert "Spotify isn't answering" not in caplog.text
     assert _metrics(shipped).startswith(f"kiosk,device_id={device_id},version=2026.12.3 up=1i,")
-    # Whether its problem is new can't be told, so it's said once Redis answers again.
-    assert _problems(shipped) == []
+    assert _problems(shipped) == [("warn", "problem: Spotify isn't answering")]
 
 
 def test_a_report_needs_the_devices_secret(client, kiosk, shipped):
@@ -343,14 +355,14 @@ def test_a_report_needs_the_devices_secret(client, kiosk, shipped):
     assert shipped == []
 
 
-def test_a_kiosk_no_one_has_paired_is_refused(client, unpaired_kiosk, fake_redis, shipped):
+def test_a_kiosk_no_one_has_paired_is_refused(client, unpaired_kiosk, mqtt, shipped):
     _, secret = unpaired_kiosk
 
     response = _report(client, secret)
 
     assert response.status_code == 403
     assert shipped == []
-    assert fake_redis.statuses == {}
+    assert mqtt.sent == []
 
 
 def test_an_epaper_screen_reports_with_its_poll_instead(client, register_device, shipped):

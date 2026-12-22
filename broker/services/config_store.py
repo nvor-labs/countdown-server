@@ -26,7 +26,7 @@ from sqlalchemy import select
 
 from broker.db import db
 from broker.models import Device
-from broker.services import device_status, render_jobs, render_screens, renderer_config
+from broker.services import render_jobs, render_screens, renderer_config
 
 logger = logging.getLogger(__name__)
 
@@ -52,13 +52,11 @@ def publish(device_id: str) -> None:
 def publish_all() -> None:
     """Rebuild every device's copy from the database, and remove those of devices that should have none.
 
-    The tablets' states (services/device_status.py) that no paired tablet has any more go too: they have no TTL either.
     Queues a render only of the screens whose copy changed. Needs an app context; an unreachable Redis is logged, not
     raised.
     """
     wanted = {key(device.device_id): _stored(device) for device in db.session.scalars(select(Device))}
     _queue(_write(wanted, sweep=True))
-    device_status.sweep()
 
 
 def resync_forever(app: Flask, stop: threading.Event, interval_s: float = RESYNC_S) -> None:

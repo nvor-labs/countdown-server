@@ -2,8 +2,8 @@
 
 The kiosk's web app sends it (POST /api/devices/health, the store contract's reportHealth, a KioskHealthReport) every
 15 minutes or so. A kiosk on a version from before `status`, `vitals` and `errors` sends none of the three. The broker
-stamps the device's id on it, keeps the latest in Redis for Devi (services/device_status.py) and forwards the rest
-(services/telemetry.py):
+stamps the device's id on it, publishes it as the kiosk's latest state, for Devi (services/device_status.py), and
+forwards the rest (services/telemetry.py):
 
 - to VictoriaMetrics, one line a report, `kiosk,device_id=<id>,version=<version> up=1i,...`: `up` always (vmui's
   `kiosk_up`), so the last sample is when the kiosk was last seen, then each of the vitals it could read and, with a
@@ -40,10 +40,10 @@ KIOSK_LOG_SERVICE = "countdown-kiosk"
 @require_device_auth
 @spec.validate(json=KioskHealthReport, resp=Response(HTTP_204=None, HTTP_403=ErrorBody, HTTP_409=ErrorBody))
 def report_health(device_id: str) -> tuple[FlaskResponse | str, int]:
-    """Take a touchscreen kiosk's health report: keep it as the kiosk's latest state, and forward its numbers and logs.
+    """Take a touchscreen kiosk's health report: publish its latest state, and forward its numbers and logs.
 
-    204 once taken, whether or not it could be kept or forwarded: both are best-effort. An e-paper screen reports with
-    its poll (POST /api/frame), so is a 409, and a touchscreen no one has paired a 403.
+    204 once taken, whether or not it could be published or forwarded: both are best-effort. An e-paper screen reports
+    with its poll (POST /api/frame), so is a 409, and a touchscreen no one has paired a 403.
     """
     device = db.session.get_one(Device, device_id)
     if device.type != "touchscreen":
@@ -52,9 +52,7 @@ def report_health(device_id: str) -> tuple[FlaskResponse | str, int]:
         return jsonify(error="the device isn't paired yet"), 403
     report = parsed_json(KioskHealthReport)
     received_at = datetime.now(UTC)
-    problem = device_status.record(
-        device_id, device_status.of(report, name=device.device_name, received_at=received_at)
-    )
+    device_status.publish(device_id, device_status.of(report, name=device.device_name, received_at=received_at))
     telemetry.forward_metrics(
         telemetry.metric_line(
             KIOSK_MEASUREMENT,
@@ -67,7 +65,7 @@ def report_health(device_id: str) -> tuple[FlaskResponse | str, int]:
         )
     )
     records = [line_record(line, device_id) for line in report.errors or []]
-    if problem is not None:
+    if (problem := device_status.problem_change(device_id, report.status)) is not None:
         records.append(problem_record(problem, device_id, received_at))
     if report.update_failure is not None:
         records += failure_records(report.update_failure, device_id)

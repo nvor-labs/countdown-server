@@ -68,6 +68,14 @@ def test_the_broker_gets_its_compose_environment_too(tmp_path):
     assert check_image_starts.command(_on_broker_image()["countdown-server"])[0] == "gunicorn"
 
 
+def test_an_env_file_only_some_environments_have_is_given_too(tmp_path):
+    """`required: false`: dev's settings, which the check starts the image with, turn on what it's for."""
+    options = check_image_starts.run_options("countdown-server", _on_broker_image()["countdown-server"], tmp_path)
+
+    assert "--env=MQTT=true" in options
+    assert "--env=MQTT_PASSWORD=ci" in options
+
+
 def test_the_stand_in_secrets_are_ones_the_real_env_files_have():
     secrets_map = json.loads((ROOT / "secrets-map.json").read_text())
     for env_file, values in check_image_starts.ENV_FILES.items():

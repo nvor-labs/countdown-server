@@ -156,11 +156,10 @@ jobs:
           cache-dependency-glob: "uv.lock"
 
       - name: Install redis-server
-        # For the tests against a real Redis, the render queue's script's (tests/services/test_render_jobs.py) and Devi's
-        # user's (tests/test_redis_devi_user.py): each starts its own, and skips without it. A redis-server on the PATH
-        # that runs the image docker-compose.yml runs (read from it, so Renovate's bumps reach CI), on the host network,
-        # so the tests get production's Redis without apt (whose Ubuntu mirror can be unreachable). With its stdin (-i),
-        # where docker-compose.yml's command writes Redis's config.
+        # For the render queue's script's tests against a real Redis (tests/services/test_render_jobs.py starts its
+        # own; they skip without it). A redis-server on the PATH that runs the image docker-compose.yml runs (read
+        # from it, so Renovate's bumps reach CI), on the host network, so the tests get production's Redis without apt
+        # (whose Ubuntu mirror can be unreachable).
         run: |
           REDIS_IMAGE="$(grep -oP 'image: \Kdocker.io/library/redis:\S+' docker-compose.yml)"
           test -n "$REDIS_IMAGE"
@@ -168,9 +167,17 @@ jobs:
           docker pull --quiet "$REDIS_IMAGE"
           sudo tee /usr/local/bin/redis-server >/dev/null <<EOF
           #!/bin/sh
-          exec docker run --rm --interactive --network host $REDIS_IMAGE redis-server "\$@"
+          exec docker run --rm --network host $REDIS_IMAGE redis-server "\$@"
           EOF
           sudo chmod +x /usr/local/bin/redis-server
+
+      - name: Pull Mosquitto
+        # For the tests of the tablets' states on a real one (tests/test_mosquitto.py), which start docker-compose.yml's
+        # service with Docker Compose. Pulled here, so that a slow registry doesn't run into a test's timeout.
+        run: |
+          MOSQUITTO_IMAGE="$(grep -oP 'image: \Kdocker.io/library/eclipse-mosquitto:\S+' docker-compose.yml)"
+          test -n "$MOSQUITTO_IMAGE"
+          docker pull --quiet "$MOSQUITTO_IMAGE"
 
       # Exactly what uv.lock pins, dev group included, into .venv.
       - name: Install dependencies

@@ -1,61 +1,52 @@
-"""Each tablet's latest state in Redis, `v1:device-status`, which Devi shows live.
+"""Each tablet's latest state over MQTT, which Devi shows live.
 
-Devi (nvor-labs/devi) is another app, which reads this Redis as a user of its own, `devi`. That user may read this
-hash and follow this channel, and nothing else (docker-compose.yml). So the layout below is between this server and
-Devi. It is not in the store contract (countdown-api), which is what this server shares with countdown; countdown
-neither reads nor writes it. Change it here and in Devi together.
+Devi (nvor-labs/devi) is another app, which subscribes to these topics on Mosquitto (docker-compose.yml) as a user of
+its own, `devi`. That user may read them and nothing else. So the layout below is between this server and Devi. It is
+not in the store contract (countdown-api), which is what this server shares with countdown; countdown has no part in it.
+Change it here and in Devi together.
 
-- Hash `v1:device-status`: a field for each paired touchscreen that has reported its health
-  (routes/kiosk_health.py), named by its device id, 12 hex digits. The value is a JSON object, always with all five
-  keys (DeviceStatus):
+Topic `v1/devices/<device id>/status`, for each paired touchscreen that has reported its health
+(routes/kiosk_health.py), by its device id, 12 hex digits. MQTT 5, QoS 1, retained, so that a new subscriber gets each
+tablet's last at once. The payload is a JSON object, always with all five keys (DeviceStatus):
 
-      received_at  when the broker took the report, by its own clock: ISO 8601, UTC
-      name         what its owner calls it (devices.device_name); null if they haven't said, or it's blank
-      version      the version it runs
-      status       what it is doing: the report's KioskStatus object as it is, or null if it sent none
-      vitals       its Raspberry Pi: the report's KioskVitals object as it is, or null if it sent none
+    received_at  when the broker took the report, by its own clock: ISO 8601, UTC
+    name         what its owner calls it (devices.device_name); null if they haven't said, or it's blank
+    version      the version it runs
+    status       what it is doing: the report's KioskStatus object as it is, or null if it sent none
+    vitals       its Raspberry Pi: the report's KioskVitals object as it is, or null if it sent none
 
-  Each report overwrites its tablet's field.
-- Channel `v1:device-status:changed`: the message is a device id, as plain text, published after every write to that
-  field, its deletion included. A reader that then finds no field drops the tablet.
+Each report replaces its tablet's message. An empty message means the tablet was removed: it was unpaired, got another
+owner or was forgotten (forget, which device_keys.forget calls). Each message lapses after 30 days (EXPIRY_S), which is
+the backstop for a removal that never reached Mosquitto.
 
-The hash has no TTL, so nothing in it lapses by itself. A tablet's field is deleted when it's unpaired, gets another
-owner or is forgotten (forget, which device_keys.forget calls), and the configs' rewrite, every minute, deletes any
-that is no paired touchscreen's (sweep): one deleted from the database while Redis couldn't be asked would otherwise
-stay. A Redis that restarts has lost the hash (it keeps nothing on disk), and has each tablet again from its next
-report.
+Publishing is best effort (clients/mqtt.py): a Mosquitto that is down or slow never delays or fails a report or an
+unpairing. It's off, and all of this does nothing, where the setting MQTT is.
 
-A Redis that can't be asked is logged by the error's type (never a failed command's text, which quotes what it was
-storing) and not raised: a tablet's report is taken anyway.
+What a tablet said was wrong in its last report is kept here too, in memory, for its log to say when that changes
+(problem_change).
 """
 
-import logging
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
 from countdown_api.models import KioskStatus, KioskVitals  # noqa: TC002 -- pydantic reads the model's annotations
 from flask import current_app
-from pydantic import AwareDatetime, BaseModel, ValidationError
-from redis import Redis, RedisError
-from sqlalchemy import select
-
-from broker.db import db
-from broker.models import Device
+from pydantic import AwareDatetime, BaseModel
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
     from datetime import datetime
 
     from countdown_api.models import KioskHealthReport
 
-logger = logging.getLogger(__name__)
+    from broker.clients.mqtt import Publisher
 
-KEY = "v1:device-status"
-CHANGED = "v1:device-status:changed"
+EXPIRY_S = 30 * 24 * 60 * 60
+# How long a command waits for Mosquitto as it ends (flush).
+FLUSH_S = 5
 
 
 class DeviceStatus(BaseModel):
-    """A tablet's latest state, as its field in the hash has it."""
+    """A tablet's latest state, as its topic has it."""
 
     received_at: AwareDatetime
     name: str | None
@@ -72,6 +63,11 @@ class ProblemChange:
     now: str | None
 
 
+def topic(device_id: str) -> str:
+    """Return the topic a tablet's state is on."""
+    return f"v1/devices/{device_id}/status"
+
+
 def of(report: KioskHealthReport, *, name: str | None, received_at: datetime) -> DeviceStatus:
     """Return the state a health report gives of the tablet called `name`."""
     return DeviceStatus(
@@ -83,71 +79,48 @@ def of(report: KioskHealthReport, *, name: str | None, received_at: datetime) ->
     )
 
 
-def record(device_id: str, state: DeviceStatus) -> ProblemChange | None:
-    """Make `state` the tablet's latest and announce it; return how its problem differs from the one stored before.
-
-    None if it doesn't, if the report says nothing of one (it has no status), or if Redis can't be asked: then the state
-    stored stays as it was, so the next report that gets through tells the change. Needs an app context.
-    """
-    redis = _redis()
-    try:
-        # A client with decode_responses, so text; redis-py types it as either.
-        stored = cast("str | None", redis.hget(KEY, device_id))
-        with redis.pipeline(transaction=True) as pipe:
-            pipe.hset(KEY, device_id, state.model_dump_json())
-            pipe.publish(CHANGED, device_id)
-            pipe.execute()
-    except RedisError as error:
-        logger.warning("Couldn't write a tablet's state to Redis (%s)", type(error).__name__)
-        return None
-    if state.status is None:
-        return None
-    change = ProblemChange(before=_problem(stored), now=state.status.problem)
-    return change if change.before != change.now else None
+def publish(device_id: str, state: DeviceStatus) -> None:
+    """Make `state` the tablet's latest. Needs an app context; never waits for Mosquitto."""
+    if (publisher := _publisher()) is not None:
+        publisher.publish(topic(device_id), state.model_dump_json().encode(), expiry_s=EXPIRY_S)
 
 
 def forget(device_id: str) -> None:
-    """Delete a device's state and announce it (a device with none too: its readers find no field either way)."""
-    try:
-        _delete([device_id])
-    except RedisError as error:
-        logger.warning("Couldn't delete a tablet's state from Redis (%s); sweep will", type(error).__name__)
+    """Remove a device's state (one that has none too), and forget its problem. Needs an app context, as publish."""
+    _problems().pop(device_id, None)
+    if (publisher := _publisher()) is not None:
+        publisher.publish(topic(device_id), b"")
 
 
-def sweep() -> None:
-    """Delete the states of devices that aren't paired touchscreens, by the database, and announce them."""
-    try:
-        stored = cast("list[str]", _redis().hkeys(KEY))
-        if not stored:
-            return
-        paired = set(
-            db.session.scalars(
-                select(Device.device_id).where(Device.type == "touchscreen", Device.paired_at.is_not(None))
-            )
-        )
-        _delete([device_id for device_id in stored if device_id not in paired])
-    except RedisError as error:
-        logger.warning("Couldn't check the tablets' states in Redis (%s)", type(error).__name__)
+def flush() -> bool:
+    """Wait a few seconds for Mosquitto to have all that was published; return whether it has.
+
+    For a command (cli.py), whose process would take what is still waiting with it as it ends.
+    """
+    publisher = _publisher()
+    return publisher is None or publisher.flush(FLUSH_S)
 
 
-def _redis() -> Redis:
-    return current_app.extensions["redis"]
+def problem_change(device_id: str, status: KioskStatus | None) -> ProblemChange | None:
+    """Return how a tablet's problem differs from the one in its last report; None if it doesn't.
 
-
-def _delete(device_ids: Iterable[str]) -> None:
-    with _redis().pipeline(transaction=True) as pipe:
-        for device_id in device_ids:
-            pipe.hdel(KEY, device_id)
-            pipe.publish(CHANGED, device_id)
-        pipe.execute()
-
-
-def _problem(stored: str | None) -> str | None:
-    """Return the problem in a stored state; None if it has none, or isn't one this release can read."""
-    if stored is None:
+    A report with no status says nothing of one. The last ones are in this process's memory, so the first report after a
+    restart with a problem tells it again, and one with none tells nothing.
+    """
+    if status is None:
         return None
-    try:
-        status = DeviceStatus.model_validate_json(stored).status
-    except ValidationError:
-        return None
-    return status.problem if status is not None else None
+    problems = _problems()
+    change = ProblemChange(before=problems.get(device_id), now=status.problem)
+    if status.problem is None:
+        problems.pop(device_id, None)
+    else:
+        problems[device_id] = status.problem
+    return change if change.before != change.now else None
+
+
+def _publisher() -> Publisher | None:
+    return current_app.extensions["mqtt"]
+
+
+def _problems() -> dict[str, str]:
+    return current_app.extensions["kiosk_problems"]

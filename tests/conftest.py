@@ -110,8 +110,8 @@ class FakeRedis:
     """Just enough of Redis to see what a config save writes: sets, strings (configs, pairing keys), what's published.
 
     `jobs` are the render jobs queued (services/render_jobs.py), oldest first and each device once, as the real script
-    queues them (tests/services/test_render_jobs.py runs it), for the screens in `pooled` (`v1:render:screens`), and
-    `statuses` the tablets' latest states (services/device_status.py). TTLs are ignored, so a job's flag never lapses.
+    queues them (tests/services/test_render_jobs.py runs it), for the screens in `pooled` (`v1:render:screens`). TTLs
+    are ignored, so a job's flag never lapses.
     """
 
     def __init__(self):
@@ -120,11 +120,7 @@ class FakeRedis:
         self.published: list[tuple[str, str]] = []
         self.jobs: list[str] = []
         self.pooled: dict[str, str] = {}
-        self.statuses: dict[str, str] = {}
         self.fail = False
-
-    def _hash(self, key) -> dict[str, str]:
-        return {render_jobs.SCREENS: self.pooled, "v1:device-status": self.statuses}[key]
 
     def _check(self):
         if self.fail:
@@ -163,21 +159,15 @@ class FakeRedis:
         self._check()
         return [key for key in [*self.strings, *self.sets] if fnmatch.fnmatchcase(key, match)]
 
-    def hget(self, key, field):
-        self._check()
-        return self._hash(key).get(field)
-
     def hmget(self, key, fields):
         self._check()
-        return [self._hash(key).get(field) for field in fields]
+        assert key == render_jobs.SCREENS
+        return [self.pooled.get(field) for field in fields]
 
     def hgetall(self, key):
         self._check()
-        return dict(self._hash(key))
-
-    def hkeys(self, key):
-        self._check()
-        return list(self._hash(key))
+        assert key == render_jobs.SCREENS
+        return dict(self.pooled)
 
     def register_script(self, script):
         assert script == render_jobs._ENQUEUE, "only the render queue's enqueue is faked"
@@ -228,8 +218,8 @@ class FakePipeline:
     def publish(self, channel, message):
         self.ops.append(("publish", channel, message))
 
-    def hset(self, key, field=None, value=None, mapping=None):
-        self.ops.append(("hset", key, mapping if field is None else {field: value}))
+    def hset(self, key, mapping):
+        self.ops.append(("hset", key, mapping))
 
     def hdel(self, key, *fields):
         self.ops.append(("hdel", key, fields))
@@ -249,12 +239,12 @@ class FakePipeline:
             elif op == "sadd":
                 self.server.sets.setdefault(key, set()).update(rest[0])
             elif op in {"hset", "hdel"}:
-                stored = self.server._hash(key)
+                assert key == render_jobs.SCREENS
                 if op == "hset":
-                    stored.update(rest[0])
+                    self.server.pooled.update(rest[0])
                 else:
                     for field in rest[0]:
-                        stored.pop(field, None)
+                        self.server.pooled.pop(field, None)
             else:
                 self.server.published.append((key, rest[0]))
         self.ops = []
@@ -267,6 +257,30 @@ def fake_redis(app):
     fake = FakeRedis()
     app.extensions["redis"] = fake
     return fake
+
+
+class FakeMqtt:
+    """Stands in for the broker's connection to Mosquitto (clients/mqtt.py): keeps what is published.
+
+    `sent` is each (topic, payload, expiry in seconds), oldest first; `arrives` is what flush says of it.
+    """
+
+    def __init__(self):
+        self.sent: list[tuple[str, bytes, int | None]] = []
+        self.arrives = True
+
+    def publish(self, topic, payload, *, expiry_s=None):
+        self.sent.append((topic, payload, expiry_s))
+
+    def flush(self, timeout_s):  # noqa: ARG002
+        return self.arrives
+
+
+@pytest.fixture
+def mqtt(app):
+    """Turn the tablets' states on (MQTT), with a stand-in for Mosquitto, and return it."""
+    app.extensions["mqtt"] = FakeMqtt()
+    return app.extensions["mqtt"]
 
 
 USER = "user-1"

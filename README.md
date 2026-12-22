@@ -30,10 +30,10 @@ Routes and access rules are Docker labels on the service they belong to, not a s
 | `bikes-map-provider` | Cuts the Bikes tab's map round each touchscreen's bike-share position (`broker/providers/bikes_map.py`) into the `countdown_bikes_map` volume, which the broker serves `GET /api/devices/bikes/map` from: when a position is new, and again monthly. |
 | `caddy`, `tinyauth`, `pocket-id`, `socket-proxy` | The edge, in the compose profile `edge` (prod only): [caddy-docker-proxy](https://github.com/lucaslorentz/caddy-docker-proxy), the login in front of protected routes, the passkey-only identity provider behind it, and the read-only Docker socket proxy the first two use. |
 | `redis` | The store shared with countdown. A cache only: nothing on disk. Reached as `redis` on the compose network and, by countdown, on `countdown_internal`; not published. |
-| `redis-tailnet`, `redis-tailnet-relay` | The way in to `redis` for Devi: port 6379 of this host's Tailscale address, in the compose profile `redis-tailnet` (dev only for now; see [Redis](#redis)). |
 | `fluent-bit`, `fluent-bit-otlp`, `victoria-logs`, `victoria-metrics` | Logs and metrics from every container, the render pool and the screens. `fluent-bit` is on the host's network, for the host's own metrics; `fluent-bit-otlp` takes the render pool's on `countdown_internal`. |
 | `db-viewer` | [sqlite-web](https://github.com/coleifer/sqlite-web) on a copy of the broker's database made every minute, read-only, in the compose profile `db-viewer` (dev/QA only; see [Database](#database)). |
 | `redis-viewer` | [Redis Insight](https://redis.io/insight/) on the store, in the compose profile `redis-viewer` (dev/QA only; see [Redis](#redis)). |
+| `mosquitto`, `mosquitto-tailnet` | The tablets' latest states over MQTT, for Devi, and the way in to them: port 1883 of this host's Tailscale address. In the compose profile `mqtt` (dev only for now; see [Mosquitto](#mosquitto)). |
 
 The bikes map provider runs the broker's own image with another command, but none of the broker's secrets and no
 database: it asks the broker over its internal API (`/internal/providers/*`, `broker/routes/internal`) for the
@@ -262,9 +262,9 @@ of the day, each named by its SHA-256. The screen loads each as a plain image fr
   journal lines.
 
 A kiosk on a version from before `status`, `vitals` and `errors` sends none of the three. The route
-(`broker/routes/kiosk_health.py`) keeps the latest status and vitals in Redis (`v1:device-status`, see
-[What's in Redis](#whats-in-redis)) and, like a screen's poll, forwards the rest in the background
-(`broker/services/telemetry.py`). A failure of any of it never fails the report. What it forwards:
+(`broker/routes/kiosk_health.py`) publishes the latest status and vitals for Devi (see
+[The tablets' latest states](#the-tablets-latest-states-for-devi)) and, like a screen's poll, forwards the rest in the
+background (`broker/services/telemetry.py`). A failure of any of it never fails the report. What it forwards:
 
 - to VictoriaMetrics, one line a report, `kiosk,device_id=<id>,version=<version> up=1i,...`. vmui's `kiosk_up` is always
   there, so its last sample is when the kiosk was last seen. Then come the vitals the kiosk could read (`kiosk_cpu_temp_c`,
@@ -274,7 +274,7 @@ A kiosk on a version from before `status`, `vitals` and `errors` sends none of t
 - to VictoriaLogs, as `service=countdown-kiosk`, `host=<device id>`:
   - each of `errors`, at its own level and time, with its systemd `unit`;
   - when what is wrong isn't what the last report said, a line with the new problem (`warn`), or that the last one
-    cleared (`info`);
+    cleared (`info`). The last ones are in the broker's memory, so a problem is logged again after a restart;
   - with a failed update, an `info` line saying which version failed and how, then each of the update's journal lines;
     these carry the failed `version` and the `update_result` (`failed` or `rolled_back`).
 
@@ -416,11 +416,11 @@ is credited as the data's source where its stops are shown).
 
 When a device changes hands (`unpair`, `forget`, or paired by someone else) or an account is removed from its settings,
 the providers' data for it is deleted from Redis too (`broker/services/device_keys.py`), and in the first case a
-touchscreen's latest state.
+touchscreen's latest state is removed from Mosquitto.
 
 ## What's in Redis
 
-SQLite is the source of truth; Redis holds what countdown reads, and what Devi does. The broker writes:
+SQLite is the source of truth; Redis holds what countdown reads. The broker writes:
 
 - `v1:sub:<source>`: what the providers should fetch (stops, weather places, postcodes, household addresses, devices,
   and the bike-share positions of the paired touchscreens with it on, each rounded to 4 decimal places), then
@@ -432,8 +432,7 @@ SQLite is the source of truth; Redis holds what countdown reads, and what Devi d
 - `v1:config:<device id>`: each paired screen's config (no credentials in it);
 - `v1:pairing:<device id>`: the config with the live pairing code, for its 10 minutes;
 - `v1:render:screens`: the screens the pool draws (device id to slug), leaving out any not seen for 24 hours;
-- render jobs on `v1:render:jobs`, for each screen whose config changed;
-- `v1:device-status`: each paired touchscreen's latest state, for Devi (below).
+- render jobs on `v1:render:jobs`, for each screen whose config changed.
 
 The subscriptions are rewritten in full on every config save, when the broker starts and by `flask config publish`.
 The configs and the screen list are rewritten then too, and also every minute, writing only what differs. A failed
@@ -441,37 +440,37 @@ write is logged and the save still succeeds. The providers
 write their data with a TTL, and the broker reads each screen's frame (`v1:frame:<device id>`) and pace hints
 (`v1:pace:<source>:<id>`) from the pool and providers.
 
-Every key shared with countdown, its value and TTL is in the store contract,
-[countdown-api](https://github.com/nvor-labs/countdown-api), used here as the `vendor/countdown-api` submodule. Its fixtures are what both sides' tests read
+Every key, its value and TTL is in the store contract, [countdown-api](https://github.com/nvor-labs/countdown-api), used
+here as the `vendor/countdown-api` submodule. Its fixtures are what both sides' tests read
 (`tests/test_store_contract.py`). To change a stored shape, change countdown-api first, then bump the submodule here
 (`git -C vendor/countdown-api checkout <commit>`, `uv lock`). Add fields rather than change them: older readers ignore
 fields they don't know.
 
-### The tablets' latest states, for Devi
+## The tablets' latest states, for Devi
 
-[Devi](https://github.com/nvor-labs/devi) shows the touchscreens live. What it reads is not in the store contract, as
-countdown has no part in it: it is between this server and Devi, and defined in `broker/services/device_status.py`.
-Change it in both together.
+[Devi](https://github.com/nvor-labs/devi) shows the touchscreens live, from what the broker publishes over MQTT to
+Mosquitto where the setting `MQTT` is on (see [Mosquitto](#mosquitto)). The layout is between this server and Devi, so
+it isn't in the store contract: it's defined in `broker/services/device_status.py`. Change it in both together.
 
-- **Hash `v1:device-status`**: a field for each paired touchscreen that has reported its health, named by its device id
-  (12 hex digits). The value is a JSON object, always with all five keys:
+**Topic `v1/devices/<device id>/status`**, for each paired touchscreen that has reported its health, by its device id
+(12 hex digits). MQTT 5, QoS 1 and retained, so a new subscriber gets each tablet's last at once. The payload is a JSON
+object, always with all five keys:
 
-  | Key | Value |
-  |---|---|
-  | `received_at` | When the broker took the report, by its own clock: ISO 8601, UTC. |
-  | `name` | What its owner calls it (`device_name`); `null` if they haven't said, or it's blank. |
-  | `version` | The version it runs. |
-  | `status` | The report's `KioskStatus` object, or `null` if it sent none. |
-  | `vitals` | The report's `KioskVitals` object, or `null` if it sent none. |
+| Key | Value |
+|---|---|
+| `received_at` | When the broker took the report, by its own clock: ISO 8601, UTC. |
+| `name` | What its owner calls it (`device_name`); `null` if they haven't said, or it's blank. |
+| `version` | The version it runs. |
+| `status` | The report's `KioskStatus` object, or `null` if it sent none. |
+| `vitals` | The report's `KioskVitals` object, or `null` if it sent none. |
 
-  Each report overwrites the field. The hash has no TTL.
-- **Channel `v1:device-status:changed`**: the message is a device id, as plain text, published after every write to the
-  hash, a field's deletion included. A reader that then finds no field drops the tablet.
+Each report replaces its tablet's message. **An empty message means the tablet was removed:** it was unpaired, got
+another owner or was forgotten. Each message lapses after 30 days, in case a removal never reached Mosquitto.
 
-The field goes when the touchscreen is unpaired, gets another owner or is forgotten. If Redis couldn't be asked just
-then, the configs' rewrite deletes it within a minute. After Redis restarts, each tablet is back with its next report.
-
-Devi reads it as a Redis user of its own, `devi`, which can do nothing else (see [Redis](#redis)).
+Publishing never holds up a report or an unpairing (`broker/clients/mqtt.py`). One connection, which comes back by
+itself, sends in the background; while Mosquitto is down, the last message of each tablet waits in the broker's memory.
+A `flask devices` command that removes a tablet waits up to 5 seconds for Mosquitto as it ends, and says so if it
+couldn't be reached.
 
 ## Other endpoints
 
@@ -546,9 +545,9 @@ uv run deptry .
 
 External APIs are mocked and Redis is fakeredis, which runs no Lua: there the render queue's script is a stand-in in
 Python (`tests/fake_store.py`). The script itself is tested against a real `redis-server` when one is installed (CI
-has one; `brew install redis` locally), and the stand-in by the same tests. So is what Devi's Redis user may do, with
-Redis started by `docker-compose.yml`'s own command (`tests/test_redis_devi_user.py`). `node --test tests/browser/*.test.cjs`
-tests the pages' JavaScript.
+has one; `brew install redis` locally), and the stand-in by the same tests. What reaches Devi is tested on a real
+Mosquitto, `docker-compose.yml`'s own service, where there's Docker (`tests/test_mosquitto.py`).
+`node --test tests/browser/*.test.cjs` tests the pages' JavaScript.
 
 **Browser tests.** `npm run test:e2e` opens the broker's own pages in a touchscreen's setup on its owner's phone (the
 pairing page, the wait for the phone wizard, Spotify's answer, a Soloist key it already has) in a real
@@ -690,8 +689,8 @@ domain rather than by repository: `countdown/dev/...` and `countdown/prod/...` f
 for what both share (Spotify, TfL), and `infra/...` for what other projects share too. cloud-stack's
 `openbao/mapping.tsv` is the layout, and which role reads each path. `secrets-map.json` says which `<path>#<key>` fills
 which variable of which `.env` file (`broker.env`, `caddy.env` (the log ingest token), `internal.env` (the token the
-providers call the broker's internal API with), `redis.env`, `redis-devi.env` (the password of Devi's Redis user, which
-only Redis is given, dev only for now) and, where this repo runs the edge, `tinyauth.env` and `pocket-id.env`); `.env.example` lists the broker's for local development. Settings
+providers call the broker's internal API with), `redis.env`, `mqtt.env` and `mqtt-devi.env` (the passwords of
+Mosquitto's two users, dev only for now) and, where this repo runs the edge, `tinyauth.env` and `pocket-id.env`); `.env.example` lists the broker's for local development. Settings
 that aren't secret are in `config/<environment>.env` and `docker-compose.yml`. The key the broker reads
 users' groups in Pocket ID with is `POCKET_ID_API_KEY` (`broker.env`), beside `POCKET_ID_URL` (a setting).
 
@@ -715,7 +714,7 @@ What differs between environments and isn't secret is in `config/<environment>.e
 `LOGS_HOST`, `METRICS_HOST`, the bare `APEX_HOST`, which redirects to `APP_HOST`, and `LEGACY_HOST`, the `auth.` name the
 settings site and the API shared before: it still answers the API for boards flashed then and redirects everything else
 to `APP_HOST`), `POCKET_ID_URL`, whether this environment runs its own edge
-(`EDGE_OWNED`), whether it runs the database viewer (`DB_VIEWER`, at `DB_VIEWER_HOST`) and the Redis viewer (`REDIS_VIEWER`, at `REDIS_VIEWER_HOST`), whether Redis answers on the tailnet for Devi (`REDIS_TAILNET`), and the Spotify redirect URI. `deploy-context.sh` stages the environment's file as `settings.env`
+(`EDGE_OWNED`), whether it runs the database viewer (`DB_VIEWER`, at `DB_VIEWER_HOST`) and the Redis viewer (`REDIS_VIEWER`, at `REDIS_VIEWER_HOST`), whether it publishes the tablets' states for Devi (`MQTT`), and the Spotify redirect URI. `deploy-context.sh` stages the environment's file as `settings.env`
 next to `docker-compose.yml`, where the services list it in their `env_file`, and copies it into `.env`, where
 Compose fills the names into the labels. One image and one compose file serve every environment. Each name needs an
 A record to its environment's edge before Caddy can get a certificate for it (`infra/cloudflare`), and the Spotify redirect URI has to be registered in the
@@ -789,46 +788,48 @@ streams (`v1:github:changes`), or run commands in its CLI or Workbench. Unlike t
 cache can take. It keeps nothing between restarts and can't add other connections. Production doesn't run it
 (`REDIS_VIEWER=false`, and there's no DNS record).
 
-**Devi's access.** Devi reads [the tablets' latest states](#the-tablets-latest-states-for-devi) as the Redis user
-`devi`, whose password is `REDIS_DEVI_PASSWORD` (`redis-devi.env`; OpenBao's `countdown/<environment>/redis`, key
-`devi_password`). It may read that hash and follow that channel; anything else is a `NOPERM`. A new password restarts
-Redis with the deploy. An environment where `REDIS_TAILNET` is off (production) has no such password in
-`secrets-map.json`, and its Redis no such user.
+### Mosquitto
 
-Where `REDIS_TAILNET=true` (dev), Redis also answers on this host's Tailscale address, port 6379, and on no other:
-`redis://devi:<password>@<the host's name on the tailnet>:6379`. Devi runs on dev's host too, in a compose project of
-its own, so it reaches dev's Redis there without leaving the host; production's it would reach over the tailnet. Two
-small socat containers carry Redis there, `redis-tailnet` and `redis-tailnet-relay`. The first finds the address on the
-interface `tailscale0` and waits for it, so there is no address to set. Redis doesn't wait for either. If the host's
-Tailscale address ever changes, `redis-tailnet` turns unhealthy; `docker restart redis-tailnet` finds the new one.
+Where `MQTT=true` (dev), [Mosquitto](https://mosquitto.org/) keeps [the tablets' latest
+states](#the-tablets-latest-states-for-devi) for Devi. It has two users: `countdown-server`, the broker, may only write
+them, and `devi` may only read them. No one gets in without a password. Their passwords are in OpenBao, as the key
+`password` of `countdown/<environment>/mqtt` and of `countdown/<environment>/mqtt-devi`; the second has a path of its
+own as Devi's deploy reads it too. The messages are in the volume `mosquitto_data`, saved at each change, and need no
+backup: each tablet's is back with its next report.
 
-The rest of the tailnet can reach the port too, unless its access rules say otherwise, and `REDIS_PASSWORD` works there
-as well as Devi's. So they should let nothing but Devi in, and above all not the touchscreens (`tag:kiosk`). On dev's
-host Devi doesn't need a rule, as its traffic never enters the tailnet.
+It answers at port 1883 of this host's Tailscale address and on no other:
+`mqtt://devi:<password>@<the host's name on the tailnet>:1883`, without TLS, as Tailscale encrypts it. Devi runs on
+dev's host too, in a compose project of its own, so it reaches dev's there without leaving the host; production's it
+would reach over the tailnet. `mosquitto-tailnet`, a small socat container, carries it there: it finds the address on the
+interface `tailscale0` and waits for it, so there is no address to set. If the host's Tailscale address ever changes, it
+turns unhealthy; `docker restart mosquitto-tailnet` finds the new one.
+
+The rest of the tailnet can reach the port too, unless its access rules say otherwise. They should let nothing but Devi
+in, and above all not the touchscreens (`tag:kiosk`). On dev's host Devi doesn't need a rule, as its traffic never enters
+the tailnet.
 
 Two things can only be checked on the host:
 
-- Before the first deploy that turns this on, that the port is free: `sudo ss -ltnp 'sport = :6379'` should list nothing
-  on `0.0.0.0`, `*` or the Tailscale address. (Redis itself isn't in the list, as its port isn't published.)
+- Before the first deploy that turns this on, that the port is free: `sudo ss -ltnp 'sport = :1883'` should list nothing
+  on `0.0.0.0`, `*` or the Tailscale address. (Mosquitto itself isn't in the list, as its port isn't published.)
 - After it, in dev, that a container on another Docker network gets through, which a firewall on the host may stop. This
-  should print `-NOAUTH Authentication required.`:
+  should say `Connection Refused: not authorised`:
 
   ```bash
-  docker run --rm --entrypoint sh docker.io/alpine/socat:1.8.1.3 -c \
-    "printf 'PING\r\n' | socat -t 3 - TCP4:$(tailscale ip -4):6379,connect-timeout=3"
+  docker run --rm docker.io/library/eclipse-mosquitto:2.1.4-alpine \
+    mosquitto_pub -h "$(tailscale ip -4)" -t health -n
   ```
 
 Production has it off, as its host isn't on the tailnet. To turn it on:
 
 1. Join the host to the tailnet, so that `ip addr show tailscale0` there has an address.
-2. In the tailnet's access rules, let dev's host, where Devi runs, reach its port 6379, and nothing else. Check that the
+2. In the tailnet's access rules, let dev's host, where Devi runs, reach its port 1883, and nothing else. Check that the
    port is free there (above).
-3. Create the key `devi_password` in OpenBao's `secret/countdown/prod/redis`.
-4. Add it to `prod` in `secrets-map.json`, as `dev` has it:
-   `"redis-devi.env": {"REDIS_DEVI_PASSWORD": "countdown/prod/redis#devi_password"}`.
-5. Set `REDIS_TAILNET=true` in `config/prod.env`, and update the test that says only dev has it
-   (`tests/test_config_envs.py`).
-6. Release and promote. If the host isn't on the tailnet, the deploy fails on `redis-tailnet`'s healthcheck, with
+3. In OpenBao, create the key `password` in `secret/countdown/prod/mqtt` and in `secret/countdown/prod/mqtt-devi`, both
+   added to cloud-stack's `openbao/mapping.tsv` first (see [Secrets](#secrets)).
+4. Add both to `prod` in `secrets-map.json`, as `dev` has them (`mqtt.env` and `mqtt-devi.env`).
+5. Set `MQTT=true` in `config/prod.env`, and update the test that says only dev has it (`tests/test_config_envs.py`).
+6. Release and promote. If the host isn't on the tailnet, the deploy fails on `mosquitto-tailnet`'s healthcheck, with
    everything else up.
 
 ### The edge

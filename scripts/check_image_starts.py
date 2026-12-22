@@ -53,6 +53,8 @@ ENV_FILES = {
     "redis.env": {"REDIS_PASSWORD": "ci"},
     # The token the providers call the broker's internal API with (broker/internal_auth.py).
     "internal.env": {"INTERNAL_API_TOKEN": "ci"},
+    # What the broker publishes the tablets' states to Mosquitto with. It connects with the first one, so never here.
+    "mqtt.env": {"MQTT_PASSWORD": "ci"},
 }
 
 # And the real settings, which aren't secret: dev's, as the other environments' have the same keys.
@@ -123,7 +125,9 @@ def run_options(name: str, service: dict, deploy_dir: Path) -> list[str]:
     # answers on 127.0.0.1:5000, and `redis` is loopback, where nothing listens: as on a host whose Redis is down.
     options += ["--network", service.get("network_mode", "host"), "--add-host", "redis:127.0.0.1"]
     env_files = service.get("env_file", [])
-    for env_file in [env_files] if isinstance(env_files, str) else env_files:
+    for entry in [env_files] if isinstance(env_files, str) else env_files:
+        # An optional one (`required: false`) is a mapping.
+        env_file = entry if isinstance(entry, str) else entry["path"]
         if env_file == "settings.env":
             options += [f"--env={key}={value}" for key, value in settings().items()]
             continue

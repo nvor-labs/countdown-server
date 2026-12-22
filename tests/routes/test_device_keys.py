@@ -12,7 +12,7 @@ from countdown_api import keys as store_keys
 
 from broker.db import db
 from broker.models import Device, GitHubToken, GlowmarktCredentials, ParcelKey, SpotifyToken
-from broker.services import config_store, device_keys, device_status, frame_record, pairing
+from broker.services import config_store, device_keys, frame_record, pairing
 from tests.conftest import account_of
 
 GLOWMARKT = {"interval": "15", "glowmarkt_username": "someone@example.com", "glowmarkt_password": "hunter2"}
@@ -146,19 +146,19 @@ def test_giving_the_device_an_owner_deletes_its_data_unless_it_was_theirs(store,
     assert _left(store, device_id) == left
 
 
-# A tablet's latest state (services/device_status.py) goes the same ways. It has no TTL, so a way that missed it would
-# leave the last owner's there for good.
+# A tablet's latest state (services/device_status.py) goes the same ways: an empty message takes it from Mosquitto,
+# which would otherwise keep it for a month.
 
 
 @pytest.fixture
-def tablet(app, store, client):
-    """Register a touchscreen, pair user-1 with it and give it a state; return its device id."""
+def tablet(app, store, client, mqtt):
+    """Register a touchscreen and pair user-1 with it; return its device id."""
     registration = {"secret": "a-very-long-tablet-secret-value", "type": "touchscreen", "width": 1280, "height": 800}
     device_id = client.post("/api/devices/register", json=registration).get_json()["device_id"]
     with app.app_context():
         code = pairing.issue_code(device_id)
     assert client.post("/pair/add", data={"code": code}).status_code == 302
-    store.hset(device_status.KEY, device_id, "{}")
+    mqtt.sent.clear()
     return device_id
 
 
@@ -182,23 +182,29 @@ def _pair_as_someone_else(app, cli, device_id):
 
 
 @pytest.mark.parametrize("change", [_unpair, _forget, _give, _pair_as_someone_else])
-def test_a_tablet_that_changes_hands_loses_its_state_and_its_reader_is_told(app, store, cli, tablet, change):
-    listener = store.pubsub(ignore_subscribe_messages=True)
-    listener.subscribe(device_status.CHANGED)
-    listener.get_message()
-
+def test_a_tablet_that_changes_hands_has_its_state_removed(app, cli, mqtt, tablet, change):
     change(app, cli, tablet)
 
-    assert not store.hexists(device_status.KEY, tablet)
-    assert tablet in [message["data"] for message in iter(listener.get_message, None)]
+    assert mqtt.sent == [(f"v1/devices/{tablet}/status", b"", None)]
 
 
-def test_a_tablet_paired_again_by_its_owner_keeps_its_state(store, client, cli, tablet):
+def test_a_tablet_paired_again_by_its_owner_keeps_its_state(client, cli, mqtt, tablet):
     code = cli("code", tablet).output.split(":")[0]
 
     assert client.post("/pair/add", data={"code": code}).status_code == 302
 
-    assert store.hexists(device_status.KEY, tablet)
+    assert mqtt.sent == []
+
+
+@pytest.mark.parametrize("arrives", [True, False])
+def test_a_command_waits_for_the_removal_and_says_so_if_it_didnt_arrive(cli, mqtt, tablet, arrives):
+    """The command's process ends with it, and a message not sent yet would end with that."""
+    mqtt.arrives = arrives
+
+    result = cli("forget", tablet)
+
+    assert result.exit_code == 0
+    assert ("Mosquitto" in result.stderr) != arrives
 
 
 # --- An account removed or replaced on the settings page ------------------------------------------------------------

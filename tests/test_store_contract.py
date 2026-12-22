@@ -6,9 +6,6 @@ other modules' tests round-trip most of the values through those examples (test_
 test_render_screens, test_render_jobs, test_frame_record, test_weather_place); here are the subscriptions, the places
 beside them, the pace hints, and the keys themselves. The panels' data (energy, music, developer, parcels, podcasts) is
 written by countdown's providers, which have the contract tests of their own.
-
-One key is not the contract's, as countdown neither reads nor writes it: the tablets' latest states, `v1:device-status`,
-with its channel. They are between this server and Devi (services/device_status.py, whose tests pin their layout).
 """
 
 import json

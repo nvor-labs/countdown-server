@@ -12,7 +12,7 @@ countdown_api.keys):
     v1:parcels-status:<device id> and whether Parcel takes the device's key (a day)
     v1:podcasts:<device id>       the NRK provider's podcasts, from the owner's NRK session (6 h)
 
-Four others are the device's, and are looked after where they're written:
+Three other keys are the device's, and are looked after where they're written:
 
 - `v1:config:<device id>` is config_store's: publish() removes it for a device that's unpaired or gone;
 - `v1:frame:<device id>`, the screen's latest picture, is the render pool's (services/frame_record.py):
@@ -20,10 +20,10 @@ Four others are the device's, and are looked after where they're written:
   over it at the render the change queues, and deleting it first would only leave the screen with no frame;
 - `v1:pairing:<device id>`, its live pairing code, is services/pairing_key.py's: it lapses with the code, goes when
   the code is used or the device paired, and forget() deletes it too (a device unpaired, handed on or gone has no code
-  left: its codes go with the change);
-- its field in the hash `v1:device-status`, a tablet's latest state, is services/device_status.py's: forget() deletes it
-  too, and tells the hash's reader. It alone has no TTL, so what a Redis that can't be asked keeps is deleted within the
-  minute instead (device_status.sweep).
+  left: its codes go with the change).
+
+A tablet's latest state isn't in the store but in Mosquitto (services/device_status.py), and goes with these: forget()
+removes it too.
 
 Left alone, each key lasts until its TTL, so an account unlinked, or a screen handed to someone else, could still show
 the old account's data until then. So whenever the broker removes or replaces an account it deletes the keys made from

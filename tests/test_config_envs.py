@@ -2,6 +2,8 @@ import json
 import re
 from pathlib import Path
 
+from tests import staged_compose
+
 ROOT = Path(__file__).parent.parent
 CONFIG = ROOT / "config"
 
@@ -95,32 +97,38 @@ def test_only_dev_runs_the_redis_viewer():
     assert _settings(CONFIG / "dev.env")["REDIS_VIEWER"] == "true"
 
 
-def test_only_dev_lets_devi_reach_redis_over_the_tailnet():
-    """Production's host isn't on the tailnet."""
-    assert _settings(CONFIG / "prod.env")["REDIS_TAILNET"] == "false"
-    assert _settings(CONFIG / "dev.env")["REDIS_TAILNET"] == "true"
+def test_only_dev_publishes_the_tablets_states():
+    """Production's host isn't on the tailnet, which is Devi's way to them."""
+    assert _settings(CONFIG / "prod.env")["MQTT"] == "false"
+    assert _settings(CONFIG / "dev.env")["MQTT"] == "true"
 
 
-def test_devis_password_is_fetched_where_redis_is_on_the_tailnet_and_nowhere_else():
-    """The deploy fails on a secret in the map that OpenBao hasn't got: dev's must, and production doesn't need it yet.
+def test_the_mqtt_passwords_are_fetched_where_mqtt_is_on_and_nowhere_else():
+    """The deploy fails on a secret in the map that OpenBao hasn't got: dev's must, and production has no need of them.
 
-    Compose starts Redis without redis-devi.env, so an environment turned on with it left out would only lack the user.
+    Devi's has a path of its own, as Devi's own deploy reads it there.
     """
     secrets_map = json.loads((ROOT / "secrets-map.json").read_text())
     for target, files in secrets_map.items():
-        turned_on = _settings(CONFIG / f"{target}.env")["REDIS_TAILNET"] == "true"
-        assert files.get("redis-devi.env") == (
-            {"REDIS_DEVI_PASSWORD": f"countdown/{target}/redis#devi_password"} if turned_on else None
+        fetched = {name: files[name] for name in ("mqtt.env", "mqtt-devi.env") if name in files}
+        is_on = _settings(CONFIG / f"{target}.env")["MQTT"] == "true"
+        assert fetched == (
+            {
+                "mqtt.env": {"MQTT_PASSWORD": f"countdown/{target}/mqtt#password"},
+                "mqtt-devi.env": {"MQTT_DEVI_PASSWORD": f"countdown/{target}/mqtt-devi#password"},
+            }
+            if is_on
+            else {}
         ), target
 
 
 def test_every_compose_profile_is_turned_on_by_a_setting():
     """deploy-context.sh fills COMPOSE_PROFILES in from the settings: a profile it doesn't know never runs."""
     compose = (ROOT / "docker-compose.yml").read_text()
-    profiles = set(re.findall(r"^    profiles: \[(.+)\]$", compose, re.MULTILINE))
     script = (ROOT / "scripts" / "deploy-context.sh").read_text()
-    turned_on = dict(re.findall(r'if \[ "\$(\w+)" = true \]; then profiles="(?:[^"]*\})?([a-z-]+)"; fi', script))
     settings = dict(re.findall(r"^(\w+)=\"\$\(sed -n 's/\^([A-Z_]+)=//p' settings\.env\)\"$", script, re.MULTILINE))
+    turned_on = re.findall(r'if \[ "\$(\w+)" = true \]; then profiles="(?:[^"]*\})?([a-z-]+)"; fi', script)
 
-    assert set(turned_on.values()) == profiles
-    assert {settings[variable] for variable in turned_on} <= set(_settings(CONFIG / "dev.env"))
+    assert {settings[variable]: profile for variable, profile in turned_on} == staged_compose.PROFILES
+    assert set(staged_compose.PROFILES.values()) == set(re.findall(r"^    profiles: \[(.+)\]$", compose, re.MULTILINE))
+    assert set(staged_compose.PROFILES) <= set(_settings(CONFIG / "dev.env"))
