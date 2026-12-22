@@ -162,16 +162,16 @@ def test_the_broker_publishes_to_mosquitto_by_its_name():
     assert "default" in _networks(broker) & _networks(mosquitto)
 
 
+@pytest.mark.parametrize("is_on", [True, False], ids=["mqtt", "no mqtt"])
 @pytest.mark.parametrize("target", ["dev", "prod"])
-def test_compose_takes_the_file_with_the_env_files_the_deploy_fetches(tmp_path, target):
-    """An env file that isn't there fails the deploy, unless it's optional: production has no MQTT password yet."""
+def test_compose_takes_the_file_with_the_env_files_the_deploy_fetches(tmp_path, target, is_on):
+    """An env file that isn't there fails the deploy, unless it's optional: with MQTT off there's no password for it."""
     staged_compose.needs("compose", "version")
-    staged_compose.stage(tmp_path, target, secret="secret")
+    staged_compose.stage(tmp_path, target, secret="secret", mqtt=is_on)
 
     config = staged_compose.compose(tmp_path, "config", "--format", "json")
 
     services = json.loads(config)["services"]
-    is_on = "\nMQTT=true\n" in (ROOT / "config" / f"{target}.env").read_text()
     assert {"mosquitto", "mosquitto-tailnet"} & set(services) == (
         {"mosquitto", "mosquitto-tailnet"} if is_on else set()
     )

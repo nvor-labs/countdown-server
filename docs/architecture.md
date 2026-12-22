@@ -16,7 +16,7 @@ it; [the database](database.md) has the tables.
 | **Tinyauth** | this repository (prod) or home-stack (dev) | Answers Caddy's forward auth: checks the visitor's Pocket ID login and group against each app's `tinyauth.apps.*` labels, and passes the user on in `Remote-*` headers. |
 | **Pocket ID** | this repository (prod) or home-stack (dev) | The passkey-only identity provider, at `id.<domain>`. Users sign in here, with accounts an admin makes beforehand; the broker reads their groups through its API. |
 | **Redis** | this repository | The store between the broker, the providers and the render pool. A cache: nothing on disk. |
-| **Mosquitto** | this repository (dev only for now) | The MQTT broker that keeps each touchscreen's latest state, which countdown-server publishes, for Devi. |
+| **Mosquitto** | this repository | The MQTT broker that keeps each touchscreen's latest state, which countdown-server publishes, for Devi. |
 | **Devi** | [devi](https://github.com/nvor-labs/devi), on dev's host | Shows the touchscreens live, from Mosquitto, which it reaches at the host's Tailscale address as a user of its own. |
 | **Fluent Bit, VictoriaLogs, VictoriaMetrics** | this repository | Logs and metrics from the containers, the render pool and the screens. |
 | **countdown-api** | [countdown-api](https://github.com/nvor-labs/countdown-api), the `vendor/countdown-api` submodule | The store contract: every Redis key shared with countdown, the models of their values, and the fixtures both sides test against. |
@@ -84,7 +84,7 @@ containers are in compose projects of their own and reach three services by name
 None of the three is published, not even on loopback. To look in Redis on the host, go through its container (see
 [Redis](../README.md#redis)).
 
-Devi is in a project of its own on dev's host, and would read production's Mosquitto from there. So where `MQTT` is on,
+Devi is in a project of its own on dev's host, and reads production's Mosquitto from there too. So where `MQTT` is on,
 Mosquitto answers on this host's Tailscale address, port 1883, and on no other. `mosquitto-tailnet`, a small container on
 the host's network, waits for the interface `tailscale0` to have an address, listens on it, and hands each connection to
 Mosquitto on a Unix socket in a volume the two share. The broker reaches Mosquitto by name on the compose network. Nothing
@@ -137,8 +137,8 @@ broker to trust them. The broker has no user table: the Pocket ID user id is sto
 | **Tinyauth's Pocket ID client** | operator | OpenBao (`tinyauth.env`) | The OIDC client id and secret Pocket ID issued for Tinyauth. |
 | **Pocket ID's `ENCRYPTION_KEY`** | operator | OpenBao (`pocket-id.env`) | Encrypts what Pocket ID stores. Never changed after first start. |
 | **`REDIS_PASSWORD`** | operator | OpenBao (`redis.env`) | Used by everything that talks to Redis, including countdown. |
-| **`MQTT_PASSWORD`** | operator | OpenBao (`mqtt.env`, dev only for now), given to the broker and Mosquitto | Mosquitto's user `countdown-server`, which may only write `v1/devices/+/status`. |
-| **`MQTT_DEVI_PASSWORD`** | operator | OpenBao (`mqtt-devi.env`, dev only for now), given to Mosquitto; Devi's deploy reads the same copy | Mosquitto's user `devi`, which may only read `v1/devices/+/status`. |
+| **`MQTT_PASSWORD`** | operator | OpenBao (`mqtt.env`), given to the broker and Mosquitto | Mosquitto's user `countdown-server`, which may only write `v1/devices/+/status`. |
+| **`MQTT_DEVI_PASSWORD`** | operator | OpenBao (`mqtt-devi.env`), given to Mosquitto; Devi's deploy reads the same copy | Mosquitto's user `devi`, which may only read `v1/devices/+/status`. |
 | **`LOGS_INGEST_TOKEN`** | operator | OpenBao (`caddy.env`) | Bearer for the ingest paths on `logs.` and `metrics.`. The broker forwards inside the network without it. The routes' labels name it as Caddy's `{env.LOGS_INGEST_TOKEN}` placeholder, so the value is never in a label or in `.env`. |
 
 No credential is ever written to Redis: configs carry only flags like `glowmarkt.enabled`, and the providers write only

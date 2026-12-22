@@ -33,7 +33,7 @@ Routes and access rules are Docker labels on the service they belong to, not a s
 | `fluent-bit`, `fluent-bit-otlp`, `victoria-logs`, `victoria-metrics` | Logs and metrics from every container, the render pool and the screens. `fluent-bit` is on the host's network, for the host's own metrics; `fluent-bit-otlp` takes the render pool's on `countdown_internal`. |
 | `db-viewer` | [sqlite-web](https://github.com/coleifer/sqlite-web) on a copy of the broker's database made every minute, read-only, in the compose profile `db-viewer` (dev/QA only; see [Database](#database)). |
 | `redis-viewer` | [Redis Insight](https://redis.io/insight/) on the store, in the compose profile `redis-viewer` (dev/QA only; see [Redis](#redis)). |
-| `mosquitto`, `mosquitto-tailnet` | The tablets' latest states over MQTT, for Devi, and the way in to them: port 1883 of this host's Tailscale address. In the compose profile `mqtt` (dev only for now; see [Mosquitto](#mosquitto)). |
+| `mosquitto`, `mosquitto-tailnet` | The tablets' latest states over MQTT, for Devi, and the way in to them: port 1883 of this host's Tailscale address. In the compose profile `mqtt` (see [Mosquitto](#mosquitto)). |
 
 The bikes map provider runs the broker's own image with another command, but none of the broker's secrets and no
 database: it asks the broker over its internal API (`/internal/providers/*`, `broker/routes/internal`) for the
@@ -690,7 +690,7 @@ for what both share (Spotify, TfL), and `infra/...` for what other projects shar
 `openbao/mapping.tsv` is the layout, and which role reads each path. `secrets-map.json` says which `<path>#<key>` fills
 which variable of which `.env` file (`broker.env`, `caddy.env` (the log ingest token), `internal.env` (the token the
 providers call the broker's internal API with), `redis.env`, `mqtt.env` and `mqtt-devi.env` (the passwords of
-Mosquitto's two users, dev only for now) and, where this repo runs the edge, `tinyauth.env` and `pocket-id.env`); `.env.example` lists the broker's for local development. Settings
+Mosquitto's two users) and, where this repo runs the edge, `tinyauth.env` and `pocket-id.env`); `.env.example` lists the broker's for local development. Settings
 that aren't secret are in `config/<environment>.env` and `docker-compose.yml`. The key the broker reads
 users' groups in Pocket ID with is `POCKET_ID_API_KEY` (`broker.env`), beside `POCKET_ID_URL` (a setting).
 
@@ -790,7 +790,7 @@ cache can take. It keeps nothing between restarts and can't add other connection
 
 ### Mosquitto
 
-Where `MQTT=true` (dev), [Mosquitto](https://mosquitto.org/) keeps [the tablets' latest
+Where `MQTT=true` (dev and production), [Mosquitto](https://mosquitto.org/) keeps [the tablets' latest
 states](#the-tablets-latest-states-for-devi) for Devi. It has two users: `countdown-server`, the broker, may only write
 them, and `devi` may only read them. No one gets in without a password. Their passwords are in OpenBao, as the key
 `password` of `countdown/<environment>/mqtt` and of `countdown/<environment>/mqtt-devi`; the second has a path of its
@@ -799,38 +799,50 @@ backup: each tablet's is back with its next report.
 
 It answers at port 1883 of this host's Tailscale address and on no other:
 `mqtt://devi:<password>@<the host's name on the tailnet>:1883`, without TLS, as Tailscale encrypts it. Devi runs on
-dev's host too, in a compose project of its own, so it reaches dev's there without leaving the host; production's it
-would reach over the tailnet. `mosquitto-tailnet`, a small socat container, carries it there: it finds the address on the
+dev's host too, in a compose project of its own, so it reaches dev's there without leaving the host, and
+production's over the tailnet. `mosquitto-tailnet`, a small socat container, carries it there: it finds the address on the
 interface `tailscale0` and waits for it, so there is no address to set. If the host's Tailscale address ever changes, it
 turns unhealthy; `docker restart mosquitto-tailnet` finds the new one.
 
-The rest of the tailnet can reach the port too, unless its access rules say otherwise. They should let nothing but Devi
-in, and above all not the touchscreens (`tag:kiosk`). On dev's host Devi doesn't need a rule, as its traffic never enters
-the tailnet.
+The rest of the tailnet can reach the port too, unless its access rules say otherwise. They should let nothing in but
+Devi's host and the admin's own devices, and above all not the touchscreens (`tag:kiosk`). On dev's host Devi doesn't
+need a rule, as its traffic never enters the tailnet; for production they have to let dev's host in.
 
-Two things can only be checked on the host:
+An environment that turns this on needs, before the deploy that does:
 
-- Before the first deploy that turns this on, that the port is free: `sudo ss -ltnp 'sport = :1883'` should list nothing
-  on `0.0.0.0`, `*` or the Tailscale address. (Mosquitto itself isn't in the list, as its port isn't published.)
-- After it, in dev, that a container on another Docker network gets through, which a firewall on the host may stop. This
-  should say `Connection Refused: not authorised`:
+1. Its host on the tailnet, so that `ip addr show tailscale0` there has an address. The host's own DNS doesn't matter
+   here, so it can join with `--accept-dns=false`: `mosquitto-tailnet` looks up no names, and Docker answers for
+   `mosquitto`.
+2. The access rules above.
+3. The port free there: `sudo ss -ltnp 'sport = :1883'` should list nothing on `0.0.0.0`, `*` or the Tailscale address.
+   (Mosquitto itself isn't in the list, as its port isn't published.)
+4. Both passwords in OpenBao, at paths that cloud-stack's `openbao/mapping.tsv` lets the environment's role read (see
+   [Secrets](#secrets)), and in `secrets-map.json`.
 
-  ```bash
-  docker run --rm docker.io/library/eclipse-mosquitto:2.1.4-alpine \
-    mosquitto_pub -h "$(tailscale ip -4)" -t health -n
-  ```
+Without the passwords the deploy fails before it changes anything. Without the tailnet or the port it fails on
+`mosquitto-tailnet`'s healthcheck, with everything else up.
 
-Production has it off, as its host isn't on the tailnet. To turn it on:
+That healthcheck runs on the host, so it doesn't show whether another one gets through. After the deploy, ask from dev's
+host, in a container, as Devi is. Each of these should say `Connection Refused: not authorised`:
 
-1. Join the host to the tailnet, so that `ip addr show tailscale0` there has an address.
-2. In the tailnet's access rules, let dev's host, where Devi runs, reach its port 1883, and nothing else. Check that the
-   port is free there (above).
-3. In OpenBao, create the key `password` in `secret/countdown/prod/mqtt` and in `secret/countdown/prod/mqtt-devi`, both
-   added to cloud-stack's `openbao/mapping.tsv` first (see [Secrets](#secrets)).
-4. Add both to `prod` in `secrets-map.json`, as `dev` has them (`mqtt.env` and `mqtt-devi.env`).
-5. Set `MQTT=true` in `config/prod.env`, and update the test that says only dev has it (`tests/test_config_envs.py`).
-6. Release and promote. If the host isn't on the tailnet, the deploy fails on `mosquitto-tailnet`'s healthcheck, with
-   everything else up.
+```bash
+image=docker.io/library/eclipse-mosquitto:2.1.4-alpine
+docker run --rm $image mosquitto_pub -h "$(tailscale ip -4)" -t health -n                 # dev's
+docker run --rm $image mosquitto_pub -h "$(tailscale ip -4 countdown-prod)" -t health -n  # production's
+```
+
+If one hangs or says there's no route, look at the firewall of the host it asks. One that rejects by default, as Oracle
+Cloud's images have, doesn't block the port by itself: Tailscale puts its own rules first, and they accept all that comes
+in on `tailscale0` (what may come is the access rules' to say). But they are gone after something reloads the firewall
+(`netfilter-persistent reload`, say), until `tailscaled` restarts, and were never there if it runs with
+`--netfilter-mode=off`. This should print `-A INPUT -j ts-input` before any `REJECT` or `DROP`, then
+`-A ts-input -i tailscale0 -j ACCEPT`:
+
+```bash
+sudo iptables -S INPUT; sudo iptables -S ts-input
+```
+
+The port needs no opening in Oracle Cloud's own network rules, and shouldn't have one.
 
 ### The edge
 
