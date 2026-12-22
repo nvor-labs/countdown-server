@@ -93,3 +93,21 @@ def test_only_dev_runs_the_redis_viewer():
     """It can change the store; production's is never served."""
     assert _settings(CONFIG / "prod.env")["REDIS_VIEWER"] == "false"
     assert _settings(CONFIG / "dev.env")["REDIS_VIEWER"] == "true"
+
+
+def test_only_dev_lets_devi_reach_redis_over_the_tailnet():
+    """Production's host isn't known to be on the tailnet; on it, this is the one setting to change."""
+    assert _settings(CONFIG / "prod.env")["REDIS_TAILNET"] == "false"
+    assert _settings(CONFIG / "dev.env")["REDIS_TAILNET"] == "true"
+
+
+def test_every_compose_profile_is_turned_on_by_a_setting():
+    """deploy-context.sh fills COMPOSE_PROFILES in from the settings: a profile it doesn't know never runs."""
+    compose = (ROOT / "docker-compose.yml").read_text()
+    profiles = set(re.findall(r"^    profiles: \[(.+)\]$", compose, re.MULTILINE))
+    script = (ROOT / "scripts" / "deploy-context.sh").read_text()
+    turned_on = dict(re.findall(r'if \[ "\$(\w+)" = true \]; then profiles="(?:[^"]*\})?([a-z-]+)"; fi', script))
+    settings = dict(re.findall(r"^(\w+)=\"\$\(sed -n 's/\^([A-Z_]+)=//p' settings\.env\)\"$", script, re.MULTILINE))
+
+    assert set(turned_on.values()) == profiles
+    assert {settings[variable] for variable in turned_on} <= set(_settings(CONFIG / "dev.env"))

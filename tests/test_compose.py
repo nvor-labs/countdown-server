@@ -1,8 +1,11 @@
 import json
+import os
 import re
 import runpy
+import subprocess
 from pathlib import Path
 
+import pytest
 import yaml
 
 from broker.internal_auth import INTERNAL_PORT
@@ -131,6 +134,86 @@ def test_the_redis_viewer_runs_only_in_its_profile_behind_the_admins_login():
     assert viewer["environment"]["RI_REDIS_HOST"] == "redis"
     assert viewer["environment"]["RI_DATABASE_MANAGEMENT"] == "false"
     assert "REDIS_PASSWORD" in _env_file_names({"env_file": [viewer["env_file"]]})
+
+
+def _env_files(service: dict) -> list[str]:
+    files = service.get("env_file", [])
+    return [files] if isinstance(files, str) else files
+
+
+def test_only_redis_has_the_password_of_devis_user():
+    """Its own env file, as redis.env goes to everything that talks to Redis."""
+    assert {n for n, s in COMPOSE["services"].items() if "redis-devi.env" in _env_files(s)} == {"redis"}
+    assert "REDIS_DEVI_PASSWORD" in _env_file_names({"env_file": ["redis-devi.env"]})
+    assert "REDIS_DEVI_PASSWORD" not in _env_file_names({"env_file": ["redis.env"]})
+
+
+# What lets Devi reach Redis over the tailnet: the listener on the host's network, and the relay beside Redis.
+TAILNET = {"redis-tailnet", "redis-tailnet-relay"}
+
+
+def test_redis_is_on_the_tailnet_only_in_a_profile_and_nothing_waits_for_it():
+    """Off unless deploy-context.sh turns its profile on (REDIS_TAILNET), and Redis starts whatever becomes of it."""
+    services = COMPOSE["services"]
+    assert {name for name, service in services.items() if service.get("profiles") == ["redis-tailnet"]} == TAILNET
+    for name, service in services.items():
+        assert name in TAILNET or not TAILNET & set(service.get("depends_on", [])), name
+    assert _mounts_of("redis_tailnet") == TAILNET
+    # Redis itself is as reachable as it was: by name, over the networks its callers share with it.
+    assert "ports" not in services["redis"]
+    assert _networks(services["redis"]) == {"default", "countdown_internal"}
+
+
+def test_the_way_to_redis_from_the_tailnet_has_no_secrets_and_publishes_nothing():
+    listener, relay = (COMPOSE["services"][name] for name in ("redis-tailnet", "redis-tailnet-relay"))
+    for service in (listener, relay):
+        assert not {"env_file", "environment", "ports", "labels"} & set(service)
+        assert service["cap_drop"] == ["ALL"]
+        assert service["read_only"] is True
+    assert listener["network_mode"] == "host"
+    assert _networks(relay) == {"default"}
+
+
+def _tailnet_listener(tmp_path: Path, ip: str) -> str:
+    """Run redis-tailnet's script with stand-ins: `ip` is a shell script, and socat prints what it's asked for."""
+    # Its sleep, so that waiting takes no time.
+    for name, script in {"ip": ip, "socat": 'echo "socat $*"', "sleep": 'echo "sleep $*"'}.items():
+        command = tmp_path / name
+        command.write_text(f"#!/bin/sh\n{script}\n")
+        command.chmod(0o755)
+    shell, flag, script = COMPOSE["services"]["redis-tailnet"]["entrypoint"]
+    return subprocess.run(  # noqa: S603 -- the compose file's own command
+        [shell, flag, script.replace("$$", "$")],
+        env={"PATH": f"{tmp_path}:{os.environ['PATH']}", "STATE": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=20,
+    ).stdout
+
+
+# What busybox's `ip -4 -o addr show dev tailscale0` says, and that there's no such interface.
+ON_THE_TAILNET = "echo '7: tailscale0    inet 192.0.2.7/32 scope global tailscale0        valid_lft forever'"
+NOT_YET = "echo no such device >&2"
+
+
+def test_the_listener_binds_the_hosts_tailscale_address_and_no_other(tmp_path):
+    listened = [line for line in _tailnet_listener(tmp_path, ON_THE_TAILNET).splitlines() if line[:6] == "socat "]
+
+    assert len(listened) == 1
+    *_, listen, connect = listened[0].split()
+    assert listen.split(",")[:2] == ["TCP4-LISTEN:6379", "bind=192.0.2.7"]
+    assert connect.startswith("UNIX-CONNECT:/run/redis-tailnet/")
+
+
+@pytest.mark.parametrize("before", [NOT_YET, "true"], ids=["no interface", "no address"])
+def test_the_listener_waits_for_tailscale_to_be_up(tmp_path, before):
+    """At boot, say, Docker can start before tailscaled: it binds nothing until the address is there."""
+    ip = f'if [ ! -e "$STATE/up" ]; then touch "$STATE/up"; {before}; else {ON_THE_TAILNET}; fi'
+
+    lines = _tailnet_listener(tmp_path, ip).splitlines()
+
+    assert [line.split()[0] for line in lines if line.split()[0] in {"sleep", "socat"}] == ["sleep", "socat"]
 
 
 def test_caddy_has_every_variable_the_labels_read_from_its_environment():
