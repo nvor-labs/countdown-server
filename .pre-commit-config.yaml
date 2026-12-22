@@ -4,6 +4,12 @@ repos:
     rev: v6.0.0
     hooks:
       - id: check-yaml
+        # It has Compose's own tags (!reset, !override), which only the check for syntax takes.
+        exclude: ^docker-compose\.cluster\.yml$
+      - id: check-yaml
+        name: check yaml (syntax only)
+        args: [--unsafe]
+        files: ^docker-compose\.cluster\.yml$
       - id: check-toml
       - id: check-json
       - id: check-merge-conflict

@@ -37,7 +37,8 @@ def stage(directory: Path, target: str, *, secret: str, mqtt: bool = True, in_cl
     files = ["docker-compose.yml", *(["docker-compose.cluster.yml"] if in_cluster else [])]
     for file in files:
         (directory / file).write_text((ROOT / file).read_text())
-    (directory / ".env").write_text(f"{settings}\nCOMPOSE_PROFILES={profiles}\nCOMPOSE_FILE={':'.join(files)}\n")
+    compose_file = f"COMPOSE_FILE={':'.join(files)}\n" if in_cluster else ""
+    (directory / ".env").write_text(f"{settings}\nCOMPOSE_PROFILES={profiles}\n{compose_file}")
     for env_file, variables in json.loads((ROOT / "secrets-map.json").read_text())[target].items():
         if mqtt or env_file not in {"mqtt.env", "mqtt-telegraf.env", "mqtt-devi.env"}:
             (directory / env_file).write_text("".join(f"{name}='{secret}'\n" for name in variables))
