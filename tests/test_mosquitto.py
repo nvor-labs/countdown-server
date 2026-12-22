@@ -240,6 +240,25 @@ def test_no_one_else_gets_in(mosquitto, username, password):
         assert str(other.reason) == "Not authorized"
 
 
+def test_a_message_mosquitto_refuses_is_logged_and_holds_up_none_behind_it(mosquitto, broker, topic, caplog):
+    broker.publish("not/a/state", STATE)
+    broker.publish(topic, STATE)
+
+    assert broker.flush(10)
+    assert "Mosquitto refused a message (Not authorized)" in caplog.text
+    assert _retained(mosquitto, topic) == [STATE]
+
+
+def test_a_password_mosquitto_doesnt_take_is_logged(mosquitto, topic, caplog):
+    broker = Publisher("127.0.0.1", mosquitto.port, username="countdown-server", password="wrong")
+
+    broker.publish(topic, STATE)
+
+    assert not broker.flush(1)
+    assert "No connection to Mosquitto (Not authorized)" in caplog.text
+    assert "wrong" not in caplog.text
+
+
 def test_the_longest_message_the_broker_sends_is_taken(mosquitto, broker, topic):
     broker.publish(topic, b"x" * MAX_PAYLOAD_BYTES)
 
