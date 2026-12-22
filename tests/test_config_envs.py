@@ -31,7 +31,8 @@ def test_each_environment_has_secrets_to_match():
 def test_every_name_the_compose_labels_and_settings_use_is_a_setting_or_secret():
     """A name in neither would be empty in production, and a site with no address won't load."""
     compose = (ROOT / "docker-compose.yml").read_text()
-    names = set(re.findall(r"\$\{([A-Z_]+)[:}?-]", compose))
+    # `$${...}` is Compose's escape, left for the container to fill (Telegraf's config), not a name of its own.
+    names = set(re.findall(r"(?<!\$)\$\{([A-Z_]+)[:}?-]", compose))
     known = set(_settings(CONFIG / "dev.env")) | {
         "COMPOSE_PROFILES",
         "EDGE_NETWORK_EXTERNAL",
