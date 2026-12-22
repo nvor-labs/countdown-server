@@ -20,6 +20,8 @@ dependencies = [
     # Not the broker's: scripts/check_image_starts.py reads docker-compose.yml with the image's PyYAML (see deptry below).
     "pyyaml",
     "redis",
+    # Publishes the tablets' latest states to Mosquitto (broker/clients/mqtt.py).
+    "paho-mqtt",
     # The store contract: the vendor/countdown-api submodule (see [tool.uv.sources]).
     "countdown-api",    # Validates the providers' stored values against the contract's models (broker/services/panels.py).
     "pydantic",

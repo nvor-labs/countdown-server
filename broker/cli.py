@@ -24,7 +24,7 @@ from itertools import islice
 import click
 from countdown_api import keys as store_keys
 from flask import current_app
-from flask.cli import AppGroup
+from flask.cli import AppGroup, with_appcontext
 from redis import RedisError
 from sqlalchemy import select
 
@@ -36,6 +36,7 @@ from .services import (
     assignments,
     config_store,
     device_keys,
+    device_status,
     frame_record,
     pairing,
     pairing_key,
@@ -47,6 +48,17 @@ devices = AppGroup("devices", help="Manual device admin for development.")
 config = AppGroup("config", help="The screens' configs in the store.")
 store = AppGroup("redis", help="Look at what the broker keeps in Redis.")
 backgrounds = AppGroup("backgrounds", help="The weather panel's AI-made backgrounds.")
+
+
+@devices.result_callback()
+@with_appcontext
+def wait_for_mosquitto(_result: object) -> None:
+    """Give a removal (device_status.forget) the time to reach Mosquitto, before the command's process ends with it."""
+    if not device_status.flush():
+        click.echo(
+            "Mosquitto couldn't be reached, so Devi may go on showing the device, for up to 30 days.",
+            err=True,
+        )
 
 
 def publish_store() -> None:

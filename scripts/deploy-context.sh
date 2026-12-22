@@ -49,12 +49,14 @@ cp "$release/config/$target.env" settings.env
 edge_owned="$(sed -n 's/^EDGE_OWNED=//p' settings.env)"
 db_viewer="$(sed -n 's/^DB_VIEWER=//p' settings.env)"
 redis_viewer="$(sed -n 's/^REDIS_VIEWER=//p' settings.env)"
+mqtt="$(sed -n 's/^MQTT=//p' settings.env)"
 # The compose profiles this environment runs: `edge` where it owns the reverse proxy, `db-viewer` where DB_VIEWER is on,
-# `redis-viewer` where REDIS_VIEWER is.
+# `redis-viewer` where REDIS_VIEWER is, `mqtt` where MQTT is.
 profiles=""
 if [ "$edge_owned" = true ]; then profiles="edge"; fi
 if [ "$db_viewer" = true ]; then profiles="${profiles:+$profiles,}db-viewer"; fi
 if [ "$redis_viewer" = true ]; then profiles="${profiles:+$profiles,}redis-viewer"; fi
+if [ "$mqtt" = true ]; then profiles="${profiles:+$profiles,}mqtt"; fi
 (
   umask 077
   # Every version pin the compose file has, at the release's tag.

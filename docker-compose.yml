@@ -37,6 +37,10 @@ x-after-the-broker: &after-the-broker
   redis:
     condition: service_healthy
 
+# Mosquitto by its name, `mosquitto`, on the default network, where MQTT (config/<environment>.env) is on.
+x-mqtt-host: &mqtt-host
+  MQTT_HOST: mosquitto
+
 # Where the broker forwards the screens' logs and metrics: VictoriaLogs and VictoriaMetrics by their service names on
 # the default network (the broker no longer shares the host's loopback, which is what its built-in defaults assume).
 x-victoria-urls: &victoria-urls
@@ -94,8 +98,12 @@ services:
       - redis.env
       - settings.env
       - internal.env
+      # The password the broker publishes the tablets' states to Mosquitto with. Only the environments with MQTT on have
+      # it in secrets-map.json (a test checks), so the others get no such file.
+      - path: mqtt.env
+        required: false
     environment:
-      <<: [*request-logging, *redis-url, *victoria-urls]
+      <<: [*request-logging, *redis-url, *mqtt-host, *victoria-urls]
       SESSION_COOKIE_SECURE: "true"
       SESSION_COOKIE_SAMESITE: Lax
     # Up means serving with the database migrated and readable (the app migrates it as it starts, before gunicorn takes a
@@ -457,6 +465,150 @@ services:
       tinyauth.apps.redis.oauth.groups: admins
       tinyauth.apps.redis.oauth.whitelist: /.*/
 
+  # Mosquitto (upstream's image, pinned): the tablets' latest states over MQTT, for Devi (nvor-labs/devi), which shows them
+  # live. The broker publishes each on a topic of its own (broker/services/device_status.py has the layout), and Mosquitto
+  # keeps the last of each for whoever subscribes. In the profile `mqtt`, which deploy-context.sh turns on where
+  # config/<environment>.env has MQTT=true; the broker publishes there and nowhere else. Nothing depends on it: the broker
+  # starts without it, and takes the tablets' reports whether it answers or not.
+  #
+  # The broker reaches it as `mosquitto` on the default network. Its port isn't published: Devi comes in by the host's
+  # Tailscale address, through mosquitto-tailnet below and the socket they share.
+  mosquitto:
+    image: docker.io/library/eclipse-mosquitto:2.1.4-alpine
+    container_name: mosquitto
+    profiles: [mqtt]
+    logging: *logging
+    restart: unless-stopped
+    networks: [default]
+    user: mosquitto
+    # The password of each user, countdown-server's and devi's.
+    env_file:
+      - mqtt.env
+      - mqtt-devi.env
+    volumes:
+      - mosquitto_data:/mosquitto/data
+      - mosquitto_socket:/run/mosquitto
+    # The passwords go to mosquitto_passwd on its stdin, so they never show in the process list, and into its file as
+    # hashes, so no character in one can break it. With one missing it doesn't start.
+    #
+    # - Two ways in, both with a password: the network's, and the socket. Each takes 32 connections at most, so what is on
+    #   the tailnet can't use up the broker's.
+    # - Each user may do its one thing: countdown-server writes the states and devi reads them.
+    # - Every change is saved as it comes: at Mosquitto's own pace (half an hour) a power cut could bring back a tablet
+    #   that was removed.
+    # - max_packet_size is above the longest message the broker sends (broker/clients/mqtt.py's MAX_PAYLOAD_BYTES).
+    entrypoint:
+      - sh
+      - -c
+      - |
+        set -eu
+        umask 077
+        cd /mosquitto/config
+        [ -n "$$MQTT_PASSWORD" ] && [ -n "$$MQTT_DEVI_PASSWORD" ] || { echo "a password is empty" >&2; exit 1; }
+        printf '%s\n%s\n' "$$MQTT_PASSWORD" "$$MQTT_PASSWORD" | mosquitto_passwd -c passwords countdown-server >/dev/null
+        printf '%s\n%s\n' "$$MQTT_DEVI_PASSWORD" "$$MQTT_DEVI_PASSWORD" | mosquitto_passwd passwords devi >/dev/null
+        cat > acl <<EOF
+        user countdown-server
+        topic write v1/devices/+/status
+
+        user devi
+        topic read v1/devices/+/status
+        EOF
+        cat > mosquitto.conf <<EOF
+        listener 1883 0.0.0.0
+        max_connections 32
+        listener 0 /run/mosquitto/mosquitto.sock
+        max_connections 32
+        allow_anonymous false
+        password_file /mosquitto/config/passwords
+        acl_file /mosquitto/config/acl
+        persistence true
+        persistence_location /mosquitto/data/
+        autosave_on_changes true
+        autosave_interval 1
+        persistent_client_expiration 1d
+        max_packet_size 20480
+        memory_limit 50331648
+        sys_interval 0
+        connection_messages false
+        log_dest stdout
+        log_type error
+        log_type warning
+        log_type notice
+        EOF
+        exec mosquitto -c /mosquitto/config/mosquitto.conf
+    read_only: true
+    tmpfs: [/tmp, /mosquitto/log, "/mosquitto/config:uid=1883,gid=1883,mode=0700"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 96m
+    # Up means it answers, and that no one gets in without a password.
+    healthcheck:
+      test: ["CMD-SHELL", "mosquitto_pub -h 127.0.0.1 -t health -n 2>&1 | grep -qi 'not authori'"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+      start_interval: 1s
+
+  # Mosquitto on the tailnet: port 1883 of this host's Tailscale address, and of no other. Devi runs on dev's host, in a
+  # project of its own, so it reaches dev's Mosquitto there without leaving the host, and would reach production's over the
+  # tailnet. In the profile `mqtt` too.
+  #
+  # Mosquitto's own port isn't published on the address, as Docker won't start a container whose address isn't up yet, as
+  # at boot before tailscaled. This one is on the host's network, where it waits for tailscale0 to have an address and
+  # listens on it. It hands each connection to Mosquitto on a socket in a volume they share, as it can't look `mosquitto`
+  # up there. It has no password: Mosquitto asks for one. The tailnet's access rules say what else on it may reach the
+  # port.
+  mosquitto-tailnet:
+    image: docker.io/alpine/socat:1.8.1.3
+    container_name: mosquitto-tailnet
+    profiles: [mqtt]
+    logging: *logging
+    restart: unless-stopped
+    network_mode: host
+    # Mosquitto's user, whose the socket is.
+    user: "1883:1883"
+    # Reaps socat's child for each connection, and ends the wait below when Docker stops the container.
+    init: true
+    volumes:
+      - mosquitto_socket:/run/mosquitto:ro
+    # -d0: errors only, as by default it also logs a warning for each connection that ends. The keepalive ends the
+    # connections whose client went away without closing.
+    entrypoint:
+      - sh
+      - -c
+      - |
+        address() { ip -4 -o addr show dev tailscale0 2>/dev/null | awk '{ sub("/.*", "", $$4); print $$4; exit }'; }
+        until address="$$(address)" && [ -n "$$address" ]; do
+          echo "waiting for tailscale0 to have an address"
+          sleep 5
+        done
+        echo "listening on tailscale0's address"
+        exec socat -d0 \
+          "TCP4-LISTEN:1883,bind=$$address,reuseaddr,fork,max-children=32,keepalive,keepidle=60,keepintvl=20,keepcnt=3" \
+          UNIX-CONNECT:/run/mosquitto/mosquitto.sock
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 64m
+    # All the way through: Mosquitto, sent a CONNECT with no user at the address tailscale0 has now, refuses it (a CONNACK
+    # with the code 5). So a deploy that turns this on where there's no tailnet fails, with everything else up.
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          address="$$(ip -4 -o addr show dev tailscale0 | awk '{ sub("/.*", "", $$4); print $$4; exit }')";
+          printf '\020\014\000\004MQTT\004\002\000\074\000\000'
+          | socat -t 3 - "TCP4:$$address:1883,connect-timeout=3" | od -An -tx1 | grep -q '20 02 00 05'
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+      start_interval: 1s
+    depends_on:
+      - mosquitto
+
   # ---- The login (every environment) and the reverse proxy (profile `edge`: prod's own; dev uses home-stack's). ----
 
   # The only way to the Docker socket, for Caddy (to read the labels) and Tinyauth (to read its apps): read-only
@@ -634,6 +786,18 @@ volumes:
   # backing up. The bikes map provider writes it and the broker only reads it.
   countdown_bikes_map:
     name: countdown_bikes_map
+  # Mosquitto's retained messages, the tablets' latest states. Nothing to back up: each tablet's is back with its next
+  # report. Kept so that a restart doesn't empty Devi's list until then.
+  mosquitto_data:
+    name: mosquitto_data
+  # The socket between Mosquitto and mosquitto-tailnet, in memory, for Mosquitto's user alone.
+  mosquitto_socket:
+    name: mosquitto_socket
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: uid=1883,gid=1883,mode=0700,size=1m
   # Fixed names so the volumes don't depend on the compose project (directory) name.
   caddy_data:
     name: caddy_data

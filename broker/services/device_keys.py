@@ -22,6 +22,9 @@ Three other keys are the device's, and are looked after where they're written:
   the code is used or the device paired, and forget() deletes it too (a device unpaired, handed on or gone has no code
   left: its codes go with the change).
 
+A tablet's latest state isn't in the store but in Mosquitto (services/device_status.py), and goes with these: forget()
+removes it too.
+
 Left alone, each key lasts until its TTL, so an account unlinked, or a screen handed to someone else, could still show
 the old account's data until then. So whenever the broker removes or replaces an account it deletes the keys made from
 it, and whenever a device is unpaired, gets an owner other than the one it had, or is forgotten, it deletes them all.
@@ -38,7 +41,7 @@ from countdown_api import keys as store_keys
 from flask import current_app
 from redis import Redis, RedisError
 
-from broker.services import pairing_key
+from broker.services import device_status, pairing_key
 
 logger = logging.getLogger(__name__)
 
@@ -81,7 +84,10 @@ def delete(keys: list[str]) -> None:
 
 
 def forget(device_id: str) -> None:
-    """Delete the providers' keys for the device, and its pairing code's: for one unpaired, handed on or gone."""
+    """Delete the providers' keys for the device, its pairing code's and its latest state (device_status).
+
+    For one unpaired, handed on or gone.
+    """
     delete(
         [
             *energy(device_id),
@@ -92,3 +98,4 @@ def forget(device_id: str) -> None:
             pairing_key.key(device_id),
         ]
     )
+    device_status.forget(device_id)

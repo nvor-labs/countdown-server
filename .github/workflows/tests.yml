@@ -171,6 +171,14 @@ jobs:
           EOF
           sudo chmod +x /usr/local/bin/redis-server
 
+      - name: Pull Mosquitto
+        # For the tests of the tablets' states on a real one (tests/test_mosquitto.py), which start docker-compose.yml's
+        # service with Docker Compose. Pulled here, so that a slow registry doesn't run into a test's timeout.
+        run: |
+          MOSQUITTO_IMAGE="$(grep -oP 'image: \Kdocker.io/library/eclipse-mosquitto:\S+' docker-compose.yml)"
+          test -n "$MOSQUITTO_IMAGE"
+          docker pull --quiet "$MOSQUITTO_IMAGE"
+
       # Exactly what uv.lock pins, dev group included, into .venv.
       - name: Install dependencies
         run: uv sync --locked

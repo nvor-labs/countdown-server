@@ -1,19 +1,26 @@
-"""A touchscreen kiosk's health report (POST /api/devices/health): a ping, and a failed update's logs.
+"""A touchscreen kiosk's health report (POST /api/devices/health): how it is now, and what it logged.
 
-The forwarding itself (best-effort, in the background, a failing destination logged) is services/telemetry.py's, which
+Its latest state, for Devi, is tests/services/test_device_status.py's; here, that a report publishes it. The forwarding
+itself (best-effort, in the background, a failing destination logged) is services/telemetry.py's, which
 tests/routes/test_frames.py covers through the screens' polls; here, what a kiosk's report becomes.
 """
 
 import copy
 import json
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from countdown_api import fixtures
 
-from broker.services import pairing, telemetry
+from broker.db import db
+from broker.models import Device
+from broker.services import device_keys, pairing, telemetry
 from tests.conftest import name_screen
 
+# From a kiosk on a version from before status, vitals and errors, with a failed update; and an ordinary one with all
+# three.
 REPORT = fixtures.load("kiosk_health.json")["report"]
+STATUS_REPORT = fixtures.load("kiosk_health.json")["status_report"]
 TOUCHSCREEN = fixtures.load("touchscreen.json")
 URL = "/api/devices/health"
 LOGS_URL = "http://127.0.0.1:9428/insert/jsonline?_stream_fields=service,host&_msg_field=_msg&_time_field=_time"
@@ -81,6 +88,19 @@ def _logs(shipped):
     return [json.loads(line) for line in call["data"].decode().split("\n")]
 
 
+def _problems(shipped):
+    """Return the log lines about the kiosk's problem: those with no systemd unit, which its own lines have."""
+    calls = [kwargs for url, kwargs in shipped if url == LOGS_URL]
+    lines = [json.loads(line) for call in calls for line in call["data"].decode().split("\n")]
+    return [(line["level"], line["_msg"]) for line in lines if "unit" not in line]
+
+
+def _with_problem(problem):
+    body = copy.deepcopy(STATUS_REPORT)
+    body["status"]["problem"] = problem
+    return body
+
+
 def test_a_ping_is_one_kiosk_up_line_for_the_device_and_no_logs(client, kiosk, shipped):
     device_id, secret = kiosk
 
@@ -89,7 +109,7 @@ def test_a_ping_is_one_kiosk_up_line_for_the_device_and_no_logs(client, kiosk, s
     assert response.status_code == 204
     assert response.data == b""
     assert [url for url, _ in shipped] == [METRICS_URL]
-    assert _metrics(shipped) == f"kiosk,device_id={device_id} up=1i"
+    assert _metrics(shipped) == f"kiosk,device_id={device_id},version=2026.12.1 up=1i"
 
 
 def test_a_failed_update_is_a_ping_and_its_logs(client, kiosk, shipped):
@@ -97,7 +117,7 @@ def test_a_failed_update_is_a_ping_and_its_logs(client, kiosk, shipped):
 
     assert _report(client, secret).status_code == 204
 
-    assert _metrics(shipped) == f"kiosk,device_id={device_id} up=1i"
+    assert _metrics(shipped) == f"kiosk,device_id={device_id},version=2026.12.1 up=1i"
     summary, *lines = _logs(shipped)
     stamp = {
         "service": "countdown-kiosk",
@@ -149,19 +169,200 @@ def test_a_failure_before_the_kiosk_knew_the_version_leaves_it_out(client, kiosk
     assert "version" not in summary
 
 
+def test_the_status_and_vitals_are_fields_of_the_kiosk_line(client, kiosk, shipped):
+    device_id, secret = kiosk
+
+    assert _report(client, secret, STATUS_REPORT).status_code == 204
+
+    assert _metrics(shipped) == (
+        f"kiosk,device_id={device_id},version=2026.12.3 up=1i,cpu_temp_c=61.3,throttled=0i,under_voltage=1i,"
+        "uptime_s=432010i,disk_free_mb=20480i,memory_available_mb=5120i,wifi_rssi_dbm=-58i,player_ready=1i,"
+        "player_active=0i,spotify_signed_in=1i,screen_awake=0i,tailscale_joined=1i,has_problem=1i"
+    )
+
+
+def test_a_vital_the_kiosk_couldnt_read_is_left_out(client, kiosk, shipped):
+    device_id, secret = kiosk
+    body = {**STATUS_REPORT, "status": None, "vitals": {**dict.fromkeys(STATUS_REPORT["vitals"]), "throttled": True}}
+
+    _report(client, secret, body)
+
+    assert _metrics(shipped) == f"kiosk,device_id={device_id},version=2026.12.3 up=1i,throttled=1i"
+
+
+@pytest.mark.parametrize("number", ["NaN", "Infinity", "-Infinity"])
+def test_a_vital_that_is_no_number_is_left_out(client, kiosk, shipped, number):
+    # Python's JSON reads these, and VictoriaMetrics would drop the whole line, the ping with it.
+    device_id, secret = kiosk
+    vitals = {**dict.fromkeys(STATUS_REPORT["vitals"]), "cpu_temp_c": 12345.5}
+    body = json.dumps({"version": "1", "update_failure": None, "vitals": vitals}).replace("12345.5", number)
+
+    response = client.post(
+        URL, data=body, headers={"Authorization": f"Bearer {secret}", "Content-Type": "application/json"}
+    )
+
+    assert response.status_code == 204
+    assert _metrics(shipped) == f"kiosk,device_id={device_id},version=1 up=1i"
+
+
+@pytest.mark.parametrize(
+    ("version", "tag"),
+    [
+        pytest.param("v1.2.3+4567abc", ",version=v1.2.3+4567abc", id="ordinary"),
+        pytest.param("1,host=other", r",version=1\,host\=other", id="another-tag"),
+        pytest.param("1 up=0i,x=1i", r",version=1\ up\=0i\,x\=1i", id="other-fields"),
+        pytest.param(
+            "1 up=1i\nkiosk,device_id=0 up=1i", r",version=1\ up\=1i\ kiosk\,device_id\=0\ up\=1i", id="newline"
+        ),
+        pytest.param("1\r\n\t2\u20283\x004", r",version=1\ 2\ 3\ 4", id="other-controls"),
+        # A backslash at the end would escape the space before the fields.
+        pytest.param("1\\", ",version=1\\\\", id="backslash"),
+        pytest.param("\n", "", id="nothing-left"),
+    ],
+)
+def test_the_version_cant_add_tags_fields_or_lines(client, kiosk, shipped, version, tag):
+    device_id, secret = kiosk
+
+    assert _report(client, secret, {"version": version, "update_failure": None}).status_code == 204
+
+    assert _metrics(shipped) == f"kiosk,device_id={device_id}{tag} up=1i"
+
+
+def test_what_the_kiosk_logged_is_forwarded_at_its_own_level_and_time(client, kiosk, shipped):
+    device_id, secret = kiosk
+
+    _report(client, secret, _with_problem(None) | {"errors": STATUS_REPORT["errors"]})
+
+    stamp = {
+        "service": "countdown-kiosk",
+        "host": device_id,
+        "device_id": device_id,
+        "unit": "kiosk-server.service",
+    }
+    assert _logs(shipped) == [
+        {
+            **stamp,
+            "_time": "2026-12-22T09:14:02.000+00:00",
+            "_msg": "app warn (sonos): the group's coordinator didn't answer",
+            "level": "warn",
+        },
+        {
+            **stamp,
+            "_time": "2026-12-22T09:14:31.000+00:00",
+            "_msg": "app error (player): Spotify isn't answering",
+            "level": "error",
+        },
+    ]
+
+
+def test_a_line_that_names_no_unit_is_forwarded_without_one(client, kiosk, shipped):
+    _, secret = kiosk
+    line = {"at": "2026-12-22T09:14:02Z", "level": "warn", "_msg": "low memory", "unit": None}
+
+    _report(client, secret, _with_problem(None) | {"errors": [line]})
+
+    [record] = _logs(shipped)
+    assert record["_msg"] == "low memory"
+    assert "unit" not in record
+
+
+def test_a_problem_is_logged_when_it_appears_changes_and_clears(client, kiosk, shipped):
+    device_id, secret = kiosk
+
+    for problem in (None, "No sound", "No sound", "No Wi-Fi", None, None):
+        _report(client, secret, _with_problem(problem) | {"errors": None})
+
+    assert _problems(shipped) == [
+        ("warn", "problem: No sound"),
+        ("warn", "problem: No Wi-Fi"),
+        ("info", "problem cleared: No Wi-Fi"),
+    ]
+    first = json.loads(next(kwargs for url, kwargs in shipped if url == LOGS_URL)["data"])
+    assert (first["service"], first["host"], first["device_id"]) == ("countdown-kiosk", device_id, device_id)
+    assert datetime.now(UTC) - datetime.fromisoformat(first["_time"]) < timedelta(minutes=1)
+
+
+def test_a_report_with_no_status_says_nothing_of_a_problem(client, kiosk, shipped):
+    _, secret = kiosk
+    _report(client, secret, _with_problem("No sound"))
+
+    _report(client, secret, STATUS_REPORT | {"status": None, "errors": None})
+    assert _problems(shipped) == [("warn", "problem: No sound")]
+
+    _report(client, secret, _with_problem(None))
+    assert _problems(shipped)[1:] == [("info", "problem cleared: No sound")]
+
+
+def test_the_next_owner_isnt_told_of_a_problem_the_last_one_had(app, client, kiosk, shipped):
+    device_id, secret = kiosk
+    _report(client, secret, _with_problem("No sound"))
+    with app.app_context():
+        device_keys.forget(device_id)
+
+    _report(client, secret, _with_problem(None))
+
+    assert _problems(shipped) == [("warn", "problem: No sound")]
+
+
+def test_a_report_is_published_as_the_kiosks_latest_state(app, client, kiosk, mqtt, shipped):
+    device_id, secret = kiosk
+    with app.app_context():
+        db.session.get_one(Device, device_id).device_name = "Kitchen"
+        db.session.commit()
+
+    assert _report(client, secret, STATUS_REPORT).status_code == 204
+
+    [(topic, payload, _)] = mqtt.sent
+    state = json.loads(payload)
+    assert topic == f"v1/devices/{device_id}/status"
+    assert datetime.now(UTC) - datetime.fromisoformat(state.pop("received_at")) < timedelta(minutes=1)
+    assert state == {
+        "name": "Kitchen",
+        "version": "2026.12.3",
+        "status": STATUS_REPORT["status"],
+        "vitals": STATUS_REPORT["vitals"],
+    }
+
+
+@pytest.mark.parametrize("name", [None, "", "  "])
+def test_an_older_kiosk_with_no_name_still_has_every_key(app, client, kiosk, mqtt, shipped, name):
+    device_id, secret = kiosk
+    with app.app_context():
+        db.session.get_one(Device, device_id).device_name = name
+        db.session.commit()
+
+    _report(client, secret)
+
+    [(_, payload, _)] = mqtt.sent
+    state = json.loads(payload)
+    assert state.pop("received_at")
+    assert state == {"name": None, "version": "2026.12.1", "status": None, "vitals": None}
+
+
+def test_with_mqtt_off_the_rest_is_forwarded_all_the_same(app, client, kiosk, shipped):
+    device_id, secret = kiosk
+    assert app.extensions["mqtt"] is None
+
+    assert _report(client, secret, STATUS_REPORT).status_code == 204
+
+    assert _metrics(shipped).startswith(f"kiosk,device_id={device_id},version=2026.12.3 up=1i,")
+    assert _problems(shipped) == [("warn", "problem: Spotify isn't answering")]
+
+
 def test_a_report_needs_the_devices_secret(client, kiosk, shipped):
     assert client.post(URL, json=REPORT).status_code == 401
     assert _report(client, "not-a-secret-anyone-registered").status_code == 401
     assert shipped == []
 
 
-def test_a_kiosk_no_one_has_paired_is_refused(client, unpaired_kiosk, shipped):
+def test_a_kiosk_no_one_has_paired_is_refused(client, unpaired_kiosk, mqtt, shipped):
     _, secret = unpaired_kiosk
 
     response = _report(client, secret)
 
     assert response.status_code == 403
     assert shipped == []
+    assert mqtt.sent == []
 
 
 def test_an_epaper_screen_reports_with_its_poll_instead(client, register_device, shipped):
@@ -185,6 +386,8 @@ def test_an_epaper_screen_reports_with_its_poll_instead(client, register_device,
             lambda body: body["update_failure"].update(logs=body["update_failure"]["logs"] * 167), id="too-many-logs"
         ),
         pytest.param(lambda body: body.update(extra=1), id="unknown-field"),
+        # Half a surrogate pair, which UTF-8 can't write.
+        pytest.param(lambda body: body.update(version="\ud800"), id="version-not-text"),
     ],
 )
 def test_a_report_the_contract_does_not_allow_is_a_400_and_forwards_nothing(client, kiosk, shipped, change):

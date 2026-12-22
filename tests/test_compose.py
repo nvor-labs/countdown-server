@@ -1,11 +1,16 @@
 import json
+import os
 import re
 import runpy
+import subprocess
 from pathlib import Path
 
+import pytest
 import yaml
 
+from broker.clients.mqtt import MAX_PAYLOAD_BYTES
 from broker.internal_auth import INTERNAL_PORT
+from tests import staged_compose
 
 ROOT = Path(__file__).parent.parent
 COMPOSE = yaml.safe_load((ROOT / "docker-compose.yml").read_text())
@@ -15,6 +20,12 @@ SECRETS_MAP = json.loads((ROOT / "secrets-map.json").read_text())
 REQUIRED = re.findall(r'os\.environ\["(\w+)"\]', (ROOT / "broker" / "config.py").read_text())
 
 
+def _env_files(service: dict) -> list[str]:
+    """Return the names of a service's env_files, the optional ones (`required: false`) included."""
+    files = service.get("env_file", [])
+    return [f if isinstance(f, str) else f["path"] for f in ([files] if isinstance(files, str) else files)]
+
+
 def _env_file_names(service: dict) -> set[str]:
     """Return the variables a service's env_files provide.
 
@@ -22,7 +33,7 @@ def _env_file_names(service: dict) -> set[str]:
     writes), and for settings.env config/dev.env's (every environment's has the same).
     """
     names: set[str] = set()
-    for env_file in service.get("env_file", []):
+    for env_file in _env_files(service):
         if env_file == "settings.env":
             names |= set(re.findall(r"^([A-Z][A-Z0-9_]*)=", (ROOT / "config" / "dev.env").read_text(), re.MULTILINE))
             continue
@@ -131,6 +142,116 @@ def test_the_redis_viewer_runs_only_in_its_profile_behind_the_admins_login():
     assert viewer["environment"]["RI_REDIS_HOST"] == "redis"
     assert viewer["environment"]["RI_DATABASE_MANAGEMENT"] == "false"
     assert "REDIS_PASSWORD" in _env_file_names({"env_file": [viewer["env_file"]]})
+
+
+def test_only_the_broker_and_mosquitto_have_the_mqtt_passwords():
+    """Each user's in an env file of its own: the broker has no need of Devi's."""
+    services = COMPOSE["services"].items()
+    assert {name for name, service in services if "mqtt.env" in _env_files(service)} == {
+        "countdown-server",
+        "mosquitto",
+    }
+    assert {name for name, service in services if "mqtt-devi.env" in _env_files(service)} == {"mosquitto"}
+    assert _env_file_names({"env_file": ["mqtt.env"]}) == {"MQTT_PASSWORD"}
+    assert _env_file_names({"env_file": ["mqtt-devi.env"]}) == {"MQTT_DEVI_PASSWORD"}
+
+
+def test_the_broker_publishes_to_mosquitto_by_its_name():
+    broker, mosquitto = COMPOSE["services"]["countdown-server"], COMPOSE["services"]["mosquitto"]
+    assert broker["environment"]["MQTT_HOST"] == mosquitto["container_name"] == "mosquitto"
+    assert "default" in _networks(broker) & _networks(mosquitto)
+
+
+@pytest.mark.parametrize("target", ["dev", "prod"])
+def test_compose_takes_the_file_with_the_env_files_the_deploy_fetches(tmp_path, target):
+    """An env file that isn't there fails the deploy, unless it's optional: production has no MQTT password yet."""
+    staged_compose.needs("compose", "version")
+    staged_compose.stage(tmp_path, target, secret="secret")
+
+    config = staged_compose.compose(tmp_path, "config", "--format", "json")
+
+    services = json.loads(config)["services"]
+    is_on = "\nMQTT=true\n" in (ROOT / "config" / f"{target}.env").read_text()
+    assert {"mosquitto", "mosquitto-tailnet"} & set(services) == (
+        {"mosquitto", "mosquitto-tailnet"} if is_on else set()
+    )
+    environment = services["countdown-server"]["environment"]
+    assert environment["MQTT"] == ("true" if is_on else "false")
+    assert ("MQTT_PASSWORD" in environment) == is_on
+    assert "MQTT_DEVI_PASSWORD" not in environment
+
+
+def test_mosquitto_runs_only_in_its_profile_and_nothing_waits_for_it():
+    """Off unless deploy-context.sh turns its profile on (MQTT), and the rest starts whatever becomes of it."""
+    services = COMPOSE["services"]
+    ours = {"mosquitto", "mosquitto-tailnet"}
+    assert {name for name, service in services.items() if service.get("profiles") == ["mqtt"]} == ours
+    for name, service in services.items():
+        assert name in ours or not ours & set(service.get("depends_on", [])), name
+    assert _networks(services["mosquitto"]) == {"default"}
+
+
+def test_mosquittos_messages_are_in_a_volume():
+    assert "mosquitto_data:/mosquitto/data" in COMPOSE["services"]["mosquitto"]["volumes"]
+    assert _mounts_of("mosquitto_data") == {"mosquitto"}
+
+
+def test_mosquitto_takes_every_message_the_broker_sends():
+    """The broker drops what is over its own limit; Mosquitto would cut it off for what is over this one."""
+    [limit] = re.findall(r"max_packet_size (\d+)", COMPOSE["services"]["mosquitto"]["entrypoint"][-1])
+    # The topic and the rest of the packet are well under a kilobyte.
+    assert int(limit) >= MAX_PAYLOAD_BYTES + 1024
+
+
+def test_the_way_in_from_the_tailnet_has_no_secrets_and_publishes_nothing():
+    listener = COMPOSE["services"]["mosquitto-tailnet"]
+    assert not {"env_file", "environment", "ports", "labels"} & set(listener)
+    assert listener["network_mode"] == "host"
+    assert listener["cap_drop"] == ["ALL"]
+    assert listener["read_only"] is True
+    assert _mounts_of("mosquitto_socket") == {"mosquitto", "mosquitto-tailnet"}
+
+
+def _tailnet_listener(tmp_path: Path, ip: str) -> str:
+    """Run mosquitto-tailnet's script with stand-ins: `ip` is a shell script, and socat prints what it's asked for."""
+    # Its sleep, so that waiting takes no time.
+    for name, script in {"ip": ip, "socat": 'echo "socat $*"', "sleep": 'echo "sleep $*"'}.items():
+        command = tmp_path / name
+        command.write_text(f"#!/bin/sh\n{script}\n")
+        command.chmod(0o755)
+    shell, flag, script = COMPOSE["services"]["mosquitto-tailnet"]["entrypoint"]
+    return subprocess.run(  # noqa: S603 -- the compose file's own command
+        [shell, flag, script.replace("$$", "$")],
+        env={"PATH": f"{tmp_path}:{os.environ['PATH']}", "STATE": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=20,
+    ).stdout
+
+
+# What busybox's `ip -4 -o addr show dev tailscale0` says, and that there's no such interface.
+ON_THE_TAILNET = "echo '7: tailscale0    inet 192.0.2.7/32 scope global tailscale0        valid_lft forever'"
+NOT_YET = "echo no such device >&2"
+
+
+def test_the_listener_binds_the_hosts_tailscale_address_and_no_other(tmp_path):
+    listened = [line for line in _tailnet_listener(tmp_path, ON_THE_TAILNET).splitlines() if line[:6] == "socat "]
+
+    assert len(listened) == 1
+    *_, listen, connect = listened[0].split()
+    assert listen.split(",")[:2] == ["TCP4-LISTEN:1883", "bind=192.0.2.7"]
+    assert connect.startswith("UNIX-CONNECT:/run/mosquitto/")
+
+
+@pytest.mark.parametrize("before", [NOT_YET, "true"], ids=["no interface", "no address"])
+def test_the_listener_waits_for_tailscale_to_be_up(tmp_path, before):
+    """At boot, say, Docker can start before tailscaled: it binds nothing until the address is there."""
+    ip = f'if [ ! -e "$STATE/up" ]; then touch "$STATE/up"; {before}; else {ON_THE_TAILNET}; fi'
+
+    lines = _tailnet_listener(tmp_path, ip).splitlines()
+
+    assert [line.split()[0] for line in lines if line.split()[0] in {"sleep", "socat"}] == ["sleep", "socat"]
 
 
 def test_caddy_has_every_variable_the_labels_read_from_its_environment():

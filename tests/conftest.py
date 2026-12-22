@@ -259,6 +259,30 @@ def fake_redis(app):
     return fake
 
 
+class FakeMqtt:
+    """Stands in for the broker's connection to Mosquitto (clients/mqtt.py): keeps what is published.
+
+    `sent` is each (topic, payload, expiry in seconds), oldest first; `arrives` is what flush says of it.
+    """
+
+    def __init__(self):
+        self.sent: list[tuple[str, bytes, int | None]] = []
+        self.arrives = True
+
+    def publish(self, topic, payload, *, expiry_s=None):
+        self.sent.append((topic, payload, expiry_s))
+
+    def flush(self, timeout_s):  # noqa: ARG002
+        return self.arrives
+
+
+@pytest.fixture
+def mqtt(app):
+    """Turn the tablets' states on (MQTT), with a stand-in for Mosquitto, and return it."""
+    app.extensions["mqtt"] = FakeMqtt()
+    return app.extensions["mqtt"]
+
+
 USER = "user-1"
 USERNAME = "tester"
 DEVICE_SECRET = "a-very-long-device-secret-value"

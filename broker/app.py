@@ -14,6 +14,7 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 from . import api_docs, cli, config, cors, internal_auth, log_format, request_log
 from . import db as db_module
 from .auth import current_user, current_username
+from .clients import mqtt
 from .clients.tailscale import KEY_TTL_SECONDS
 from .routes import (
     account,
@@ -101,6 +102,20 @@ def create_app() -> Flask:
         socket_timeout=1,  # a dead Redis can't hang a screen's poll for long: it's told to ask again
         socket_connect_timeout=1,
     )
+
+    # The tablets' latest states, to Mosquitto for Devi (services/device_status.py): None where MQTT is off. It connects
+    # with the first message. And what each tablet said was wrong in its last report.
+    app.extensions["mqtt"] = (
+        mqtt.Publisher(
+            app.config["MQTT_HOST"],
+            app.config["MQTT_PORT"],
+            username="countdown-server",
+            password=app.config["MQTT_PASSWORD"],
+        )
+        if app.config["MQTT_HOST"]
+        else None
+    )
+    app.extensions["kiosk_problems"] = {}
 
     app.register_blueprint(devices.bp)
     app.register_blueprint(clips.bp)
