@@ -97,14 +97,14 @@ def test_only_dev_runs_the_redis_viewer():
     assert _settings(CONFIG / "dev.env")["REDIS_VIEWER"] == "true"
 
 
-def test_only_dev_publishes_the_tablets_states():
-    """Production's host isn't on the tailnet, which is Devi's way to them."""
-    assert _settings(CONFIG / "prod.env")["MQTT"] == "false"
+def test_both_environments_publish_the_tablets_states():
+    """Devi shows both's: the tablets on the stable channel report to production."""
+    assert _settings(CONFIG / "prod.env")["MQTT"] == "true"
     assert _settings(CONFIG / "dev.env")["MQTT"] == "true"
 
 
 def test_the_mqtt_passwords_are_fetched_where_mqtt_is_on_and_nowhere_else():
-    """The deploy fails on a secret in the map that OpenBao hasn't got: dev's must, and production has no need of them.
+    """The deploy fails on a secret in the map that OpenBao hasn't got: as it must where MQTT is on, and only there.
 
     Devi's has a path of its own, as Devi's own deploy reads it there.
     """

@@ -19,19 +19,23 @@ def needs(*command: str) -> None:
         pytest.skip(f"no `docker {' '.join(command)}` here")
 
 
-def stage(directory: Path, target: str, *, secret: str) -> None:
+def stage(directory: Path, target: str, *, secret: str, mqtt: bool = True) -> None:
     """Put the compose file in `directory` with `target`'s settings, and an env file for each its deploy fetches.
 
-    Every secret is `secret`, in single quotes, in which Compose takes each character for itself.
+    Every secret is `secret`, in single quotes, in which Compose takes each character for itself. Without `mqtt`, as
+    `target` would be with the setting MQTT off, and so its passwords out of secrets-map.json.
     """
     settings = (ROOT / "config" / f"{target}.env").read_text()
+    if not mqtt:
+        settings = settings.replace("\nMQTT=true\n", "\nMQTT=false\n")
     values = dict(line.split("=", 1) for line in settings.splitlines() if line and not line.startswith("#"))
     profiles = ",".join(profile for setting, profile in PROFILES.items() if values[setting] == "true")
     (directory / "docker-compose.yml").write_text((ROOT / "docker-compose.yml").read_text())
     (directory / "settings.env").write_text(settings)
     (directory / ".env").write_text(f"{settings}\nCOMPOSE_PROFILES={profiles}\n")
     for env_file, variables in json.loads((ROOT / "secrets-map.json").read_text())[target].items():
-        (directory / env_file).write_text("".join(f"{name}='{secret}'\n" for name in variables))
+        if mqtt or env_file not in {"mqtt.env", "mqtt-devi.env"}:
+            (directory / env_file).write_text("".join(f"{name}='{secret}'\n" for name in variables))
 
 
 def compose(directory: Path, *arguments: str) -> str:

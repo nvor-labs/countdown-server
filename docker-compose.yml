@@ -552,7 +552,7 @@ services:
       start_interval: 1s
 
   # Mosquitto on the tailnet: port 1883 of this host's Tailscale address, and of no other. Devi runs on dev's host, in a
-  # project of its own, so it reaches dev's Mosquitto there without leaving the host, and would reach production's over the
+  # project of its own, so it reaches dev's Mosquitto there without leaving the host, and production's over the
   # tailnet. In the profile `mqtt` too.
   #
   # Mosquitto's own port isn't published on the address, as Docker won't start a container whose address isn't up yet, as
