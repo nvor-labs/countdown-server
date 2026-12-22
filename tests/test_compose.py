@@ -198,19 +198,26 @@ def test_mosquitto_runs_only_in_its_profile_and_nothing_waits_for_it():
 
 def test_telegraf_reads_docker_through_the_socket_proxy_and_publishes_to_mosquitto_as_its_user():
     telegraf = COMPOSE["services"]["telegraf"]
-    config = COMPOSE["configs"]["telegraf"]["content"]
+    config = COMPOSE["services"]["telegraf"]["entrypoint"][-1]
     assert not any("docker.sock" in mount for mount in telegraf.get("volumes", []))
     assert _networks(telegraf) == {"default", "socket"}
     assert 'endpoint = "tcp://socket-proxy:2375"' in config
     assert 'servers = ["tcp://mosquitto:1883"]' in config
     assert 'username = "telegraf"' in config
-    # `$$` so Compose leaves it for Telegraf, which fills it from its environment (the env file).
+    # `$$` so Compose leaves it, and a quoted heredoc so the shell does: Telegraf fills it from its environment.
     assert 'password = "$${MQTT_TELEGRAF_PASSWORD}"' in config
+    assert "<<'EOF'" in config
+
+
+def test_no_read_only_service_takes_a_compose_config():
+    """Compose copies a config into the container, which a read-only one refuses: the deploy fails on it."""
+    for name, service in COMPOSE["services"].items():
+        assert not (service.get("read_only") and service.get("configs")), name
 
 
 def test_telegraf_tags_nothing_but_compose_labels():
     """It reads every container on the host, and another project's labels or environment can hold its secrets."""
-    config = COMPOSE["configs"]["telegraf"]["content"]
+    config = COMPOSE["services"]["telegraf"]["entrypoint"][-1]
     assert 'docker_label_include = ["com.docker.compose.project", "com.docker.compose.service"]' in config
     assert "tag_env = []" in config
 
