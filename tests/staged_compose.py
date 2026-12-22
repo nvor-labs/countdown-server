@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -19,20 +20,25 @@ def needs(*command: str) -> None:
         pytest.skip(f"no `docker {' '.join(command)}` here")
 
 
-def stage(directory: Path, target: str, *, secret: str, mqtt: bool = True) -> None:
+def stage(directory: Path, target: str, *, secret: str, mqtt: bool = True, in_cluster: bool = False) -> None:
     """Put the compose file in `directory` with `target`'s settings, and an env file for each its deploy fetches.
 
     Every secret is `secret`, in single quotes, in which Compose takes each character for itself. Without `mqtt`, as
-    `target` would be with the setting MQTT off, and so its passwords out of secrets-map.json.
+    `target` would be with the setting MQTT off, and so its passwords out of secrets-map.json. With `in_cluster`, as it
+    would be with IN_CLUSTER on, whatever its own setting is.
     """
     settings = (ROOT / "config" / f"{target}.env").read_text()
+    settings = re.sub(r"(?m)^IN_CLUSTER=.*$", f"IN_CLUSTER={str(in_cluster).lower()}", settings)
     if not mqtt:
         settings = settings.replace("\nMQTT=true\n", "\nMQTT=false\n")
     values = dict(line.split("=", 1) for line in settings.splitlines() if line and not line.startswith("#"))
     profiles = ",".join(profile for setting, profile in PROFILES.items() if values[setting] == "true")
-    (directory / "docker-compose.yml").write_text((ROOT / "docker-compose.yml").read_text())
     (directory / "settings.env").write_text(settings)
-    (directory / ".env").write_text(f"{settings}\nCOMPOSE_PROFILES={profiles}\n")
+    files = ["docker-compose.yml", *(["docker-compose.cluster.yml"] if in_cluster else [])]
+    for file in files:
+        (directory / file).write_text((ROOT / file).read_text())
+    compose_file = f"COMPOSE_FILE={':'.join(files)}\n" if in_cluster else ""
+    (directory / ".env").write_text(f"{settings}\nCOMPOSE_PROFILES={profiles}\n{compose_file}")
     for env_file, variables in json.loads((ROOT / "secrets-map.json").read_text())[target].items():
         if mqtt or env_file not in {"mqtt.env", "mqtt-telegraf.env", "mqtt-devi.env"}:
             (directory / env_file).write_text("".join(f"{name}='{secret}'\n" for name in variables))

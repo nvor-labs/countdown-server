@@ -50,6 +50,7 @@ edge_owned="$(sed -n 's/^EDGE_OWNED=//p' settings.env)"
 db_viewer="$(sed -n 's/^DB_VIEWER=//p' settings.env)"
 redis_viewer="$(sed -n 's/^REDIS_VIEWER=//p' settings.env)"
 mqtt="$(sed -n 's/^MQTT=//p' settings.env)"
+in_cluster="$(sed -n 's/^IN_CLUSTER=//p' settings.env)"
 # The compose profiles this environment runs: `edge` where it owns the reverse proxy, `db-viewer` where DB_VIEWER is on,
 # `redis-viewer` where REDIS_VIEWER is, `mqtt` where MQTT is.
 profiles=""
@@ -64,6 +65,11 @@ if [ "$mqtt" = true ]; then profiles="${profiles:+$profiles,}mqtt"; fi
   grep -o '\${[A-Z_]*_VERSION' docker-compose.yml | cut -c3- | sort -u | sed "s/\$/=$tag/" > .env
   grep -E '^[A-Z][A-Z0-9_]*=' settings.env >> .env
   printf 'COMPOSE_PROFILES=%s\n' "$profiles" >> .env
+  # Where the broker runs on the host's cluster, the file that stands in for it here.
+  if [ "$in_cluster" = true ]; then
+    cp "$release/docker-compose.cluster.yml" docker-compose.cluster.yml
+    printf 'COMPOSE_FILE=docker-compose.yml:docker-compose.cluster.yml\n' >> .env
+  fi
   if [ "$edge_owned" = true ]; then
     printf 'EDGE_NETWORK_EXTERNAL=false\n' >> .env
   else
@@ -145,6 +151,14 @@ if [ "$dry_run" = true ]; then
   echo "Dry run: this is what a deploy would do (containers: Recreate = replaced, Running = left alone)"
   docker compose --dry-run up -d --no-build --pull never
   exit 0
+fi
+
+# Only one broker may have the database open. On dev that's the cluster's, so a release from before it moved there, which
+# would start one here too, is refused while the cluster's answers (docker-compose.cluster.yml has its address).
+if [ "$target" = dev ] && [ "$in_cluster" != true ] &&
+  docker run --rm --network host docker.io/library/alpine:3.22 nc -z -w 2 172.17.0.1 15000; then
+  echo "The cluster runs dev's broker: turn it off there before deploying $tag, which would start another" >&2
+  exit 1
 fi
 
 # The broker's image ran as root once, a restored database may have any owner, and the host's directory is made by hand or

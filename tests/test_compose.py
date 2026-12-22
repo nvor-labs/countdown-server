@@ -186,6 +186,38 @@ def test_compose_takes_the_file_with_the_env_files_the_deploy_fetches(tmp_path, 
     assert "MQTT_DEVI_PASSWORD" not in environment
 
 
+def test_nothing_of_the_brokers_runs_where_the_cluster_has_it(tmp_path):
+    """Two brokers with the database open could corrupt it: in the cluster's place there are only ways in to it."""
+    staged_compose.needs("compose", "version")
+    staged_compose.stage(tmp_path, "dev", secret="secret", in_cluster=True)
+
+    services = json.loads(staged_compose.compose(tmp_path, "config", "--format", "json"))["services"]
+
+    assert not {"bikes-map-provider", "redis"} & set(services)
+    for name in ("countdown-server", "db-viewer", "redis-viewer"):
+        service = services[name]
+        assert service["image"].startswith("docker.io/alpine/socat:"), name
+        assert not {"volumes", "tmpfs", "environment", "ports", "depends_on"} & set(service), name
+        # Caddy and Tinyauth find what they did before: the same labels, and the port the labels send requests to.
+        assert set(service["labels"]) == set(COMPOSE["services"][name]["labels"]), name
+        assert "edge" in service["networks"], name
+        port = re.search(r"TCP4-LISTEN:(\d+)", service["command"][0])
+        assert port, name
+        assert f"{{{{upstreams {port[1]}}}}}" in json.dumps(COMPOSE["services"][name]["labels"]), name
+
+
+def test_what_the_cluster_uses_here_is_published_to_the_host_alone(tmp_path):
+    staged_compose.needs("compose", "version")
+    staged_compose.stage(tmp_path, "dev", secret="secret", in_cluster=True)
+
+    services = json.loads(staged_compose.compose(tmp_path, "config", "--format", "json"))["services"]
+
+    published = {name: {port["host_ip"] for port in service.get("ports", [])} for name, service in services.items()}
+    for name in ("mosquitto", "victoria-logs", "victoria-metrics", "fluent-bit-otlp"):
+        assert "172.17.0.1" in published[name], name
+    assert set().union(*published.values()) <= {"127.0.0.1", "172.17.0.1"}
+
+
 def test_mosquitto_runs_only_in_its_profile_and_nothing_waits_for_it():
     """Off unless deploy-context.sh turns its profile on (MQTT), and the rest starts whatever becomes of it."""
     services = COMPOSE["services"]

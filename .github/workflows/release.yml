@@ -269,3 +269,18 @@ jobs:
       tag: ${{ needs.tag.outputs.value }}
       wait_for_images: true
     secrets: inherit
+
+  # And what of dev runs on the home server's k3s cluster: the broker, its provider and the viewers. This moves their
+  # version in nvor-labs/cluster, whose Argo CD rolls it out, and ends once that's merged.
+  deploy-dev-cluster:
+    name: deploy (dev, cluster)
+    needs: [tag, images]
+    uses: nvor-labs/cluster/.github/workflows/bump.yml@206c704fc886281100290c2cc7cacaa05339fd1e
+    with:
+      app: countdown
+      images: ghcr.io/nvor-labs/countdown-server ghcr.io/nvor-labs/countdown-server-sqlite-web
+      tag: ${{ needs.tag.outputs.value }}
+      environment: dev
+    # A PAT that may push to nvor-labs/cluster too.
+    secrets:
+      token: ${{ secrets.COUNTDOWN_API_BUMP_TOKEN }}
