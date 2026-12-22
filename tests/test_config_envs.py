@@ -110,11 +110,12 @@ def test_the_mqtt_passwords_are_fetched_where_mqtt_is_on_and_nowhere_else():
     """
     secrets_map = json.loads((ROOT / "secrets-map.json").read_text())
     for target, files in secrets_map.items():
-        fetched = {name: files[name] for name in ("mqtt.env", "mqtt-devi.env") if name in files}
+        fetched = {name: files[name] for name in ("mqtt.env", "mqtt-telegraf.env", "mqtt-devi.env") if name in files}
         is_on = _settings(CONFIG / f"{target}.env")["MQTT"] == "true"
         assert fetched == (
             {
                 "mqtt.env": {"MQTT_PASSWORD": f"countdown/{target}/mqtt#password"},
+                "mqtt-telegraf.env": {"MQTT_TELEGRAF_PASSWORD": f"countdown/{target}/mqtt-telegraf#password"},
                 "mqtt-devi.env": {"MQTT_DEVI_PASSWORD": f"countdown/{target}/mqtt-devi#password"},
             }
             if is_on

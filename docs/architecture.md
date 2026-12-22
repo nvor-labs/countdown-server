@@ -138,7 +138,8 @@ broker to trust them. The broker has no user table: the Pocket ID user id is sto
 | **Pocket ID's `ENCRYPTION_KEY`** | operator | OpenBao (`pocket-id.env`) | Encrypts what Pocket ID stores. Never changed after first start. |
 | **`REDIS_PASSWORD`** | operator | OpenBao (`redis.env`) | Used by everything that talks to Redis, including countdown. |
 | **`MQTT_PASSWORD`** | operator | OpenBao (`mqtt.env`), given to the broker and Mosquitto | Mosquitto's user `countdown-server`, which may only write `v1/devices/+/status`. |
-| **`MQTT_DEVI_PASSWORD`** | operator | OpenBao (`mqtt-devi.env`), given to Mosquitto; Devi's deploy reads the same copy | Mosquitto's user `devi`, which may only read `v1/devices/+/status`. |
+| **`MQTT_TELEGRAF_PASSWORD`** | operator | OpenBao (`mqtt-telegraf.env`), given to Telegraf and Mosquitto | Mosquitto's user `telegraf`, which may only write `v1/hosts/+/containers/+`. |
+| **`MQTT_DEVI_PASSWORD`** | operator | OpenBao (`mqtt-devi.env`), given to Mosquitto; Devi's deploy reads the same copy | Mosquitto's user `devi`, which may only read `v1/devices/+/status` and `v1/hosts/+/containers/+`. |
 | **`LOGS_INGEST_TOKEN`** | operator | OpenBao (`caddy.env`) | Bearer for the ingest paths on `logs.` and `metrics.`. The broker forwards inside the network without it. The routes' labels name it as Caddy's `{env.LOGS_INGEST_TOKEN}` placeholder, so the value is never in a label or in `.env`. |
 
 No credential is ever written to Redis: configs carry only flags like `glowmarkt.enabled`, and the providers write only

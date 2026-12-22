@@ -144,15 +144,20 @@ def test_the_redis_viewer_runs_only_in_its_profile_behind_the_admins_login():
     assert "REDIS_PASSWORD" in _env_file_names({"env_file": [viewer["env_file"]]})
 
 
-def test_only_the_broker_and_mosquitto_have_the_mqtt_passwords():
-    """Each user's in an env file of its own: the broker has no need of Devi's."""
+def test_only_mosquitto_and_each_users_client_have_the_mqtt_passwords():
+    """Each user's in an env file of its own: the broker has no need of Telegraf's or Devi's."""
     services = COMPOSE["services"].items()
     assert {name for name, service in services if "mqtt.env" in _env_files(service)} == {
         "countdown-server",
         "mosquitto",
     }
+    assert {name for name, service in services if "mqtt-telegraf.env" in _env_files(service)} == {
+        "mosquitto",
+        "telegraf",
+    }
     assert {name for name, service in services if "mqtt-devi.env" in _env_files(service)} == {"mosquitto"}
     assert _env_file_names({"env_file": ["mqtt.env"]}) == {"MQTT_PASSWORD"}
+    assert _env_file_names({"env_file": ["mqtt-telegraf.env"]}) == {"MQTT_TELEGRAF_PASSWORD"}
     assert _env_file_names({"env_file": ["mqtt-devi.env"]}) == {"MQTT_DEVI_PASSWORD"}
 
 
@@ -172,23 +177,42 @@ def test_compose_takes_the_file_with_the_env_files_the_deploy_fetches(tmp_path, 
     config = staged_compose.compose(tmp_path, "config", "--format", "json")
 
     services = json.loads(config)["services"]
-    assert {"mosquitto", "mosquitto-tailnet"} & set(services) == (
-        {"mosquitto", "mosquitto-tailnet"} if is_on else set()
-    )
+    ours = {"mosquitto", "mosquitto-tailnet", "telegraf"}
+    assert ours & set(services) == (ours if is_on else set())
     environment = services["countdown-server"]["environment"]
     assert environment["MQTT"] == ("true" if is_on else "false")
     assert ("MQTT_PASSWORD" in environment) == is_on
+    assert "MQTT_TELEGRAF_PASSWORD" not in environment
     assert "MQTT_DEVI_PASSWORD" not in environment
 
 
 def test_mosquitto_runs_only_in_its_profile_and_nothing_waits_for_it():
     """Off unless deploy-context.sh turns its profile on (MQTT), and the rest starts whatever becomes of it."""
     services = COMPOSE["services"]
-    ours = {"mosquitto", "mosquitto-tailnet"}
+    ours = {"mosquitto", "mosquitto-tailnet", "telegraf"}
     assert {name for name, service in services.items() if service.get("profiles") == ["mqtt"]} == ours
     for name, service in services.items():
         assert name in ours or not ours & set(service.get("depends_on", [])), name
     assert _networks(services["mosquitto"]) == {"default"}
+
+
+def test_telegraf_reads_docker_through_the_socket_proxy_and_publishes_to_mosquitto_as_its_user():
+    telegraf = COMPOSE["services"]["telegraf"]
+    config = COMPOSE["configs"]["telegraf"]["content"]
+    assert not any("docker.sock" in mount for mount in telegraf.get("volumes", []))
+    assert _networks(telegraf) == {"default", "socket"}
+    assert 'endpoint = "tcp://socket-proxy:2375"' in config
+    assert 'servers = ["tcp://mosquitto:1883"]' in config
+    assert 'username = "telegraf"' in config
+    # `$$` so Compose leaves it for Telegraf, which fills it from its environment (the env file).
+    assert 'password = "$${MQTT_TELEGRAF_PASSWORD}"' in config
+
+
+def test_telegraf_tags_nothing_but_compose_labels():
+    """It reads every container on the host, and another project's labels or environment can hold its secrets."""
+    config = COMPOSE["configs"]["telegraf"]["content"]
+    assert 'docker_label_include = ["com.docker.compose.project", "com.docker.compose.service"]' in config
+    assert "tag_env = []" in config
 
 
 def test_mosquittos_messages_are_in_a_volume():

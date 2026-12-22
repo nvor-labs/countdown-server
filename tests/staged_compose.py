@@ -34,7 +34,7 @@ def stage(directory: Path, target: str, *, secret: str, mqtt: bool = True) -> No
     (directory / "settings.env").write_text(settings)
     (directory / ".env").write_text(f"{settings}\nCOMPOSE_PROFILES={profiles}\n")
     for env_file, variables in json.loads((ROOT / "secrets-map.json").read_text())[target].items():
-        if mqtt or env_file not in {"mqtt.env", "mqtt-devi.env"}:
+        if mqtt or env_file not in {"mqtt.env", "mqtt-telegraf.env", "mqtt-devi.env"}:
             (directory / env_file).write_text("".join(f"{name}='{secret}'\n" for name in variables))
 
 

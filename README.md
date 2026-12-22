@@ -34,6 +34,7 @@ Routes and access rules are Docker labels on the service they belong to, not a s
 | `db-viewer` | [sqlite-web](https://github.com/coleifer/sqlite-web) on a copy of the broker's database made every minute, read-only, in the compose profile `db-viewer` (dev/QA only; see [Database](#database)). |
 | `redis-viewer` | [Redis Insight](https://redis.io/insight/) on the store, in the compose profile `redis-viewer` (dev/QA only; see [Redis](#redis)). |
 | `mosquitto`, `mosquitto-tailnet` | The tablets' latest states over MQTT, for Devi, and the way in to them: port 1883 of this host's Tailscale address. In the compose profile `mqtt` (see [Mosquitto](#mosquitto)). |
+| `telegraf` | The state and health of every container on this host, published to Mosquitto for Devi. In the compose profile `mqtt` (see [The hosts' containers, for Devi](#the-hosts-containers-for-devi)). |
 
 The bikes map provider runs the broker's own image with another command, but none of the broker's secrets and no
 database: it asks the broker over its internal API (`/internal/providers/*`, `broker/routes/internal`) for the
@@ -472,6 +473,25 @@ itself, sends in the background; while Mosquitto is down, the last message of ea
 A `flask devices` command that removes a tablet waits up to 5 seconds for Mosquitto as it ends, and says so if it
 couldn't be reached.
 
+## The hosts' containers, for Devi
+
+Where `MQTT=true`, Telegraf (the service `telegraf`) reads every container on the host through the socket proxy, not
+only countdown's: on dev's host that includes home-stack's, media-stack's and Devi's. Each minute it publishes each
+container's state and health to Mosquitto, as the user `telegraf`.
+
+**Topic `v1/hosts/<host>/containers/<container name>`**, where `<host>` is the Docker host's own name. MQTT 5, QoS 1
+and retained, so Devi gets every container at once when it subscribes. Each message lapses after five minutes, so a
+removed container drops out on its own. The payload is Telegraf's JSON batch, `{"metrics": [...]}`, with two metrics:
+
+- `docker_container_status`: the tag `container_status` (`running`, `exited`, ...) and the fields `exitcode`,
+  `oomkilled`, `started_at`, `finished_at` and `uptime_ns`, among others.
+- `docker_container_health`: only for a container with a healthcheck, the field `health_status` (`healthy`,
+  `unhealthy`, `starting`) and `failing_streak`.
+
+Of a container's labels, only `com.docker.compose.project` and `com.docker.compose.service` become tags, and none of
+its environment: another project's labels can hold its secrets. The config is inline in `docker-compose.yml`
+(`configs.telegraf`).
+
 ## Other endpoints
 
 - **`/apidoc`** lists every route the broker serves, with its methods, path parameters and its view's docstring, as
@@ -689,8 +709,8 @@ domain rather than by repository: `countdown/dev/...` and `countdown/prod/...` f
 for what both share (Spotify, TfL), and `infra/...` for what other projects share too. cloud-stack's
 `openbao/mapping.tsv` is the layout, and which role reads each path. `secrets-map.json` says which `<path>#<key>` fills
 which variable of which `.env` file (`broker.env`, `caddy.env` (the log ingest token), `internal.env` (the token the
-providers call the broker's internal API with), `redis.env`, `mqtt.env` and `mqtt-devi.env` (the passwords of
-Mosquitto's two users) and, where this repo runs the edge, `tinyauth.env` and `pocket-id.env`); `.env.example` lists the broker's for local development. Settings
+providers call the broker's internal API with), `redis.env`, `mqtt.env`, `mqtt-telegraf.env` and `mqtt-devi.env` (the
+passwords of Mosquitto's three users) and, where this repo runs the edge, `tinyauth.env` and `pocket-id.env`); `.env.example` lists the broker's for local development. Settings
 that aren't secret are in `config/<environment>.env` and `docker-compose.yml`. The key the broker reads
 users' groups in Pocket ID with is `POCKET_ID_API_KEY` (`broker.env`), beside `POCKET_ID_URL` (a setting).
 
@@ -791,10 +811,11 @@ cache can take. It keeps nothing between restarts and can't add other connection
 ### Mosquitto
 
 Where `MQTT=true` (dev and production), [Mosquitto](https://mosquitto.org/) keeps [the tablets' latest
-states](#the-tablets-latest-states-for-devi) for Devi. It has two users: `countdown-server`, the broker, may only write
-them, and `devi` may only read them. No one gets in without a password. Their passwords are in OpenBao, as the key
-`password` of `countdown/<environment>/mqtt` and of `countdown/<environment>/mqtt-devi`; the second has a path of its
-own as Devi's deploy reads it too. The messages are in the volume `mosquitto_data`, saved at each change, and need no
+states](#the-tablets-latest-states-for-devi) and [the host's containers](#the-hosts-containers-for-devi) for Devi.
+It has three users: `countdown-server`, the broker, may only write the tablets' states, `telegraf` only the containers',
+and `devi` may only read both. No one gets in without a password. Their passwords are in OpenBao, as the key
+`password` of `countdown/<environment>/mqtt`, `countdown/<environment>/mqtt-telegraf` and
+`countdown/<environment>/mqtt-devi`; Devi's has a path of its own as Devi's deploy reads it too. The messages are in the volume `mosquitto_data`, saved at each change, and need no
 backup: each tablet's is back with its next report.
 
 It answers at port 1883 of this host's Tailscale address and on no other:
@@ -816,7 +837,7 @@ An environment that turns this on needs, before the deploy that does:
 2. The access rules above.
 3. The port free there: `sudo ss -ltnp 'sport = :1883'` should list nothing on `0.0.0.0`, `*` or the Tailscale address.
    (Mosquitto itself isn't in the list, as its port isn't published.)
-4. Both passwords in OpenBao, at paths that cloud-stack's `openbao/mapping.tsv` lets the environment's role read (see
+4. All three passwords in OpenBao, at paths that cloud-stack's `openbao/mapping.tsv` lets the environment's role read (see
    [Secrets](#secrets)), and in `secrets-map.json`.
 
 Without the passwords the deploy fails before it changes anything. Without the tailnet or the port it fails on
