@@ -489,8 +489,8 @@ removed container drops out on its own. The payload is Telegraf's JSON batch, `{
   `unhealthy`, `starting`) and `failing_streak`.
 
 Of a container's labels, only `com.docker.compose.project` and `com.docker.compose.service` become tags, and none of
-its environment: another project's labels can hold its secrets. The config is inline in `docker-compose.yml`
-(`configs.telegraf`).
+its environment: another project's labels can hold its secrets. The config is in the service's entrypoint in
+`docker-compose.yml`, which writes it to a tmpfs at start, as the container is read-only.
 
 ## Other endpoints
 

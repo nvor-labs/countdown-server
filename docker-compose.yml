@@ -632,15 +632,52 @@ services:
     user: "65534:65534"
     env_file:
       - mqtt-telegraf.env
-    configs:
-      - source: telegraf
-        target: /etc/telegraf/telegraf.conf
+    # The config goes to a tmpfs at start, as Compose can't copy one into a read-only container. The heredoc is quoted,
+    # so the shell leaves `$${...}` alone and Telegraf fills it from its environment: the password is never in the file.
+    entrypoint:
+      - sh
+      - -c
+      - |
+        set -eu
+        cat > /tmp/telegraf.conf <<'EOF'
+        [agent]
+          interval = "60s"
+          omit_hostname = true
+          startup_error_behavior = "retry"
+
+        [[inputs.docker]]
+          endpoint = "tcp://socket-proxy:2375"
+          timeout = "15s"
+          gather_services = false
+          container_state_include = ["created", "restarting", "running", "removing", "paused", "exited", "dead"]
+          perdevice_include = []
+          total_include = []
+          docker_label_include = ["com.docker.compose.project", "com.docker.compose.service"]
+          tag_env = []
+          namepass = ["docker_container_status", "docker_container_health"]
+
+        [[outputs.mqtt]]
+          servers = ["tcp://mosquitto:1883"]
+          protocol = "5"
+          client_id = "telegraf"
+          username = "telegraf"
+          password = "$${MQTT_TELEGRAF_PASSWORD}"
+          qos = 1
+          retain = true
+          topic = 'v1/hosts/{{ .Tag "engine_host" }}/containers/{{ .Tag "container_name" }}'
+          layout = "batch"
+          data_format = "json"
+          [outputs.mqtt.v5]
+            message_expiry = "5m"
+        EOF
+        exec telegraf --config /tmp/telegraf.conf
     depends_on:
       mosquitto:
         condition: service_healthy
       socket-proxy:
         condition: service_healthy
     read_only: true
+    tmpfs: [/tmp]
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     mem_limit: 64m
@@ -781,39 +818,6 @@ services:
       caddy: ${ID_HOST}
       caddy.reverse_proxy: "{{upstreams 1411}}"
 
-configs:
-  # Telegraf's, for the service above. `$${...}` is left for Telegraf, which fills it from its environment.
-  telegraf:
-    content: |
-      [agent]
-        interval = "60s"
-        omit_hostname = true
-        startup_error_behavior = "retry"
-
-      [[inputs.docker]]
-        endpoint = "tcp://socket-proxy:2375"
-        timeout = "15s"
-        gather_services = false
-        container_state_include = ["created", "restarting", "running", "removing", "paused", "exited", "dead"]
-        perdevice_include = []
-        total_include = []
-        docker_label_include = ["com.docker.compose.project", "com.docker.compose.service"]
-        tag_env = []
-        namepass = ["docker_container_status", "docker_container_health"]
-
-      [[outputs.mqtt]]
-        servers = ["tcp://mosquitto:1883"]
-        protocol = "5"
-        client_id = "telegraf"
-        username = "telegraf"
-        password = "$${MQTT_TELEGRAF_PASSWORD}"
-        qos = 1
-        retain = true
-        topic = 'v1/hosts/{{ .Tag "engine_host" }}/containers/{{ .Tag "container_name" }}'
-        layout = "batch"
-        data_format = "json"
-        [outputs.mqtt.v5]
-          message_expiry = "5m"
 
 networks:
   # Prod creates it (EDGE_NETWORK_EXTERNAL=false, with the `edge` profile); dev joins home-stack's (true).
