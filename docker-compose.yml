@@ -481,9 +481,10 @@ services:
     restart: unless-stopped
     networks: [default]
     user: mosquitto
-    # The password of each user, countdown-server's and devi's.
+    # The password of each user: countdown-server's, telegraf's and devi's.
     env_file:
       - mqtt.env
+      - mqtt-telegraf.env
       - mqtt-devi.env
     volumes:
       - mosquitto_data:/mosquitto/data
@@ -493,7 +494,8 @@ services:
     #
     # - Two ways in, both with a password: the network's, and the socket. Each takes 32 connections at most, so what is on
     #   the tailnet can't use up the broker's.
-    # - Each user may do its one thing: countdown-server writes the states and devi reads them.
+    # - Each user may do its one thing: countdown-server writes the tablets' states, telegraf the host's containers', and
+    #   devi reads both.
     # - Every change is saved as it comes: at Mosquitto's own pace (half an hour) a power cut could bring back a tablet
     #   that was removed.
     # - max_packet_size is above the longest message the broker sends (broker/clients/mqtt.py's MAX_PAYLOAD_BYTES).
@@ -504,15 +506,21 @@ services:
         set -eu
         umask 077
         cd /mosquitto/config
-        [ -n "$$MQTT_PASSWORD" ] && [ -n "$$MQTT_DEVI_PASSWORD" ] || { echo "a password is empty" >&2; exit 1; }
+        [ -n "$$MQTT_PASSWORD" ] && [ -n "$$MQTT_TELEGRAF_PASSWORD" ] && [ -n "$$MQTT_DEVI_PASSWORD" ] ||
+          { echo "a password is empty" >&2; exit 1; }
         printf '%s\n%s\n' "$$MQTT_PASSWORD" "$$MQTT_PASSWORD" | mosquitto_passwd -c passwords countdown-server >/dev/null
+        printf '%s\n%s\n' "$$MQTT_TELEGRAF_PASSWORD" "$$MQTT_TELEGRAF_PASSWORD" | mosquitto_passwd passwords telegraf >/dev/null
         printf '%s\n%s\n' "$$MQTT_DEVI_PASSWORD" "$$MQTT_DEVI_PASSWORD" | mosquitto_passwd passwords devi >/dev/null
         cat > acl <<EOF
         user countdown-server
         topic write v1/devices/+/status
 
+        user telegraf
+        topic write v1/hosts/+/containers/+
+
         user devi
         topic read v1/devices/+/status
+        topic read v1/hosts/+/containers/+
         EOF
         cat > mosquitto.conf <<EOF
         listener 1883 0.0.0.0
@@ -608,6 +616,34 @@ services:
       start_interval: 1s
     depends_on:
       - mosquitto
+
+  # Every container on this host, not only countdown's, for Devi: their state and health, read through the socket proxy
+  # each minute and published to Mosquitto as the user `telegraf`, one retained message per container (see "The hosts'
+  # containers, for Devi" in the README). Each message lapses after five minutes, so a removed container drops out. Only
+  # Compose's own labels become tags: another project's labels can hold its secrets. In the profile `mqtt` too.
+  telegraf:
+    image: docker.io/library/telegraf:1.36-alpine
+    container_name: countdown-telegraf
+    profiles: [mqtt]
+    logging: *logging
+    restart: unless-stopped
+    networks: [default, socket]
+    # Any user but root: it only reads its config and talks over the network.
+    user: "65534:65534"
+    env_file:
+      - mqtt-telegraf.env
+    configs:
+      - source: telegraf
+        target: /etc/telegraf/telegraf.conf
+    depends_on:
+      mosquitto:
+        condition: service_healthy
+      socket-proxy:
+        condition: service_healthy
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 64m
 
   # ---- The login (every environment) and the reverse proxy (profile `edge`: prod's own; dev uses home-stack's). ----
 
@@ -744,6 +780,40 @@ services:
     labels:
       caddy: ${ID_HOST}
       caddy.reverse_proxy: "{{upstreams 1411}}"
+
+configs:
+  # Telegraf's, for the service above. `$${...}` is left for Telegraf, which fills it from its environment.
+  telegraf:
+    content: |
+      [agent]
+        interval = "60s"
+        omit_hostname = true
+        startup_error_behavior = "retry"
+
+      [[inputs.docker]]
+        endpoint = "tcp://socket-proxy:2375"
+        timeout = "15s"
+        gather_services = false
+        container_state_include = ["created", "restarting", "running", "removing", "paused", "exited", "dead"]
+        perdevice_include = []
+        total_include = []
+        docker_label_include = ["com.docker.compose.project", "com.docker.compose.service"]
+        tag_env = []
+        namepass = ["docker_container_status", "docker_container_health"]
+
+      [[outputs.mqtt]]
+        servers = ["tcp://mosquitto:1883"]
+        protocol = "5"
+        client_id = "telegraf"
+        username = "telegraf"
+        password = "$${MQTT_TELEGRAF_PASSWORD}"
+        qos = 1
+        retain = true
+        topic = 'v1/hosts/{{ .Tag "engine_host" }}/containers/{{ .Tag "container_name" }}'
+        layout = "batch"
+        data_format = "json"
+        [outputs.mqtt.v5]
+          message_expiry = "5m"
 
 networks:
   # Prod creates it (EDGE_NETWORK_EXTERNAL=false, with the `edge` profile); dev joins home-stack's (true).

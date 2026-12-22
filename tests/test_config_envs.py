@@ -31,7 +31,8 @@ def test_each_environment_has_secrets_to_match():
 def test_every_name_the_compose_labels_and_settings_use_is_a_setting_or_secret():
     """A name in neither would be empty in production, and a site with no address won't load."""
     compose = (ROOT / "docker-compose.yml").read_text()
-    names = set(re.findall(r"\$\{([A-Z_]+)[:}?-]", compose))
+    # `$${...}` is Compose's escape, left for the container to fill (Telegraf's config), not a name of its own.
+    names = set(re.findall(r"(?<!\$)\$\{([A-Z_]+)[:}?-]", compose))
     known = set(_settings(CONFIG / "dev.env")) | {
         "COMPOSE_PROFILES",
         "EDGE_NETWORK_EXTERNAL",
@@ -110,11 +111,12 @@ def test_the_mqtt_passwords_are_fetched_where_mqtt_is_on_and_nowhere_else():
     """
     secrets_map = json.loads((ROOT / "secrets-map.json").read_text())
     for target, files in secrets_map.items():
-        fetched = {name: files[name] for name in ("mqtt.env", "mqtt-devi.env") if name in files}
+        fetched = {name: files[name] for name in ("mqtt.env", "mqtt-telegraf.env", "mqtt-devi.env") if name in files}
         is_on = _settings(CONFIG / f"{target}.env")["MQTT"] == "true"
         assert fetched == (
             {
                 "mqtt.env": {"MQTT_PASSWORD": f"countdown/{target}/mqtt#password"},
+                "mqtt-telegraf.env": {"MQTT_TELEGRAF_PASSWORD": f"countdown/{target}/mqtt-telegraf#password"},
                 "mqtt-devi.env": {"MQTT_DEVI_PASSWORD": f"countdown/{target}/mqtt-devi#password"},
             }
             if is_on

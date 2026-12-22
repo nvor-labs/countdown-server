@@ -231,9 +231,32 @@ def test_each_user_may_do_only_its_own_part(mosquitto, broker, topic):
         }
 
 
+def test_telegraf_may_only_write_the_containers_and_devi_reads_them(mosquitto):
+    topic = f"v1/hosts/test-{secrets.token_hex(3)}/containers/web"
+
+    with Subscriber(mosquitto.port, username="telegraf") as telegraf, Subscriber(mosquitto.port) as devi:
+        assert telegraf.publish(topic, b"{}") == "Success"
+        _until(lambda: devi.payloads(topic) == [b"{}"])
+        assert telegraf.publish(device_status.topic("a1b2c3d4e5f6"), b"{}") == "Not authorized"
+        assert telegraf.publish("v1/hosts/test/other", b"{}") == "Not authorized"
+        assert devi.publish(topic, b"mine") == "Not authorized"
+        # It may write the containers, not read them back.
+        assert telegraf.messages == []
+        # Nothing retained for the tests after this one.
+        assert telegraf.publish(topic, b"") == "Success"
+    assert _retained(mosquitto, topic) == []
+
+
 @pytest.mark.parametrize(
     ("username", "password"),
-    [(None, None), ("devi", "wrong"), ("devi", None), ("countdown-server", PASSWORD.strip()), ("admin", PASSWORD)],
+    [
+        (None, None),
+        ("devi", "wrong"),
+        ("devi", None),
+        ("countdown-server", PASSWORD.strip()),
+        ("telegraf", "wrong"),
+        ("admin", PASSWORD),
+    ],
 )
 def test_no_one_else_gets_in(mosquitto, username, password):
     with Subscriber(mosquitto.port, username=username, password=password) as other:
