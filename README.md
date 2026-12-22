@@ -635,6 +635,20 @@ migrated, Caddy taking connections on 443), and then removes the older tags of t
 it deployed and the newest other (to roll back to); upstream's images and countdown's are left alone. The broker backs up
 its own database, when a start has a migration to run (see [Backups](#backups)).
 
+### Dev on the cluster
+
+On dev, the broker, the bikes map provider, Redis and the two viewers run on the home server's k3s cluster (`IN_CLUSTER=true`),
+from [cluster](https://github.com/nvor-labs/cluster)'s `countdown/`, with the same database directory. A change here to how
+one of them runs (its settings, secrets, volumes or ports) has to be made there too. A release moves their version there
+with a pull request that merges itself, for which `COUNTDOWN_API_BUMP_TOKEN` has to reach that repository too.
+
+The rest stays in Compose, where `docker-compose.cluster.yml` puts a small forwarder in the place of the broker and of each
+viewer, with the same name and labels, so Caddy and the login work as in production. The two sides find each other at
+172.17.0.1, the host's address on Docker's network.
+
+**Never run a broker in Compose on dev while the cluster runs one:** two with the database open can corrupt it. A deploy of a
+release from before the move is refused while the cluster's answers.
+
 ### Promoting to production
 
 Run the **Promote** workflow from the Actions tab on `main` with the release's tag (`v1.2.3`). It builds nothing: it
@@ -734,7 +748,7 @@ What differs between environments and isn't secret is in `config/<environment>.e
 `LOGS_HOST`, `METRICS_HOST`, the bare `APEX_HOST`, which redirects to `APP_HOST`, and `LEGACY_HOST`, the `auth.` name the
 settings site and the API shared before: it still answers the API for boards flashed then and redirects everything else
 to `APP_HOST`), `POCKET_ID_URL`, whether this environment runs its own edge
-(`EDGE_OWNED`), whether it runs the database viewer (`DB_VIEWER`, at `DB_VIEWER_HOST`) and the Redis viewer (`REDIS_VIEWER`, at `REDIS_VIEWER_HOST`), whether it publishes the tablets' states for Devi (`MQTT`), and the Spotify redirect URI. `deploy-context.sh` stages the environment's file as `settings.env`
+(`EDGE_OWNED`), whether the broker runs on a cluster instead (`IN_CLUSTER`, see [Dev on the cluster](#dev-on-the-cluster)), whether it runs the database viewer (`DB_VIEWER`, at `DB_VIEWER_HOST`) and the Redis viewer (`REDIS_VIEWER`, at `REDIS_VIEWER_HOST`), whether it publishes the tablets' states for Devi (`MQTT`), and the Spotify redirect URI. `deploy-context.sh` stages the environment's file as `settings.env`
 next to `docker-compose.yml`, where the services list it in their `env_file`, and copies it into `.env`, where
 Compose fills the names into the labels. One image and one compose file serve every environment. Each name needs an
 A record to its environment's edge before Caddy can get a certificate for it (`infra/cloudflare`), and the Spotify redirect URI has to be registered in the

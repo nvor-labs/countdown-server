@@ -1,0 +1,62 @@
+# What changes in docker-compose.yml where the broker, its provider, Redis and the viewers run on the k3s cluster of the
+# same host (nvor-labs/cluster, countdown/) instead of here. deploy-context.sh adds it where config/<environment>.env has
+# IN_CLUSTER=true: dev. The rest still runs here: the login, logs, metrics and Mosquitto, and in front of it all
+# home-stack's Caddy.
+#
+# 172.17.0.1 is the host's address on Docker's default network. Containers and the cluster's pods reach it, and nothing
+# off the host does, so it's where each side finds the other: the cluster takes these requests on ports 15000 to 15002
+# there, and finds the services below on their own ports.
+
+# A way in to the cluster, in the place of a service that moved there: it passes each connection on. It keeps the
+# service's name, networks and labels, so Caddy and Tinyauth see no difference. It's healthy once it listens, whether or
+# not the cluster answers, so that a deploy here doesn't depend on what runs there.
+x-way-in: &way-in
+  image: docker.io/alpine/socat:1.8.1.3
+  pull_policy: missing
+  user: "65534:65534"
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: !override [no-new-privileges:true]
+  mem_limit: 64m
+  entrypoint: !override [socat]
+  env_file: !reset []
+  environment: !reset {}
+  volumes: !reset []
+  tmpfs: !reset []
+  depends_on: !reset {}
+
+services:
+  countdown-server:
+    <<: *way-in
+    command: !override ["TCP4-LISTEN:5000,reuseaddr,fork,nodelay", "TCP4:172.17.0.1:15000,nodelay"]
+    healthcheck:
+      test: !override ["CMD", "nc", "-z", "127.0.0.1", "5000"]
+
+  db-viewer:
+    <<: *way-in
+    command: !override ["TCP4-LISTEN:8080,reuseaddr,fork,nodelay", "TCP4:172.17.0.1:15001,nodelay"]
+    healthcheck:
+      test: !override ["CMD", "nc", "-z", "127.0.0.1", "8080"]
+
+  redis-viewer:
+    <<: *way-in
+    command: !override ["TCP4-LISTEN:5540,reuseaddr,fork,nodelay", "TCP4:172.17.0.1:15002,nodelay"]
+    healthcheck:
+      test: !override ["CMD", "nc", "-z", "127.0.0.1", "5540"]
+
+  # Nothing turns this profile on.
+  bikes-map-provider:
+    profiles: [in-cluster]
+  redis:
+    profiles: [in-cluster]
+
+  # What the broker and the render pool still use here.
+  mosquitto:
+    ports: ["172.17.0.1:1883:1883"]
+  victoria-logs:
+    ports: ["172.17.0.1:9428:9428"]
+  victoria-metrics:
+    ports: ["172.17.0.1:8428:8428"]
+  fluent-bit-otlp:
+    ports: ["172.17.0.1:4318:4318"]
