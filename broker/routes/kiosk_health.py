@@ -1,14 +1,17 @@
-"""A touchscreen kiosk's health report: a ping, and a failed nightly update's logs.
+"""A touchscreen kiosk's health report: a ping, how it is now, what it logged, and a failed nightly update's logs.
 
 The kiosk's web app sends it (POST /api/devices/health, the store contract's reportHealth, a KioskHealthReport) every
-15 minutes or so. The broker stamps the device's id on it and forwards it (services/telemetry.py), so nothing is
-stored here:
+15 minutes or so. A kiosk on a version from before `status`, `vitals` and `errors` sends none of the three. The broker
+stamps the device's id on it, keeps the latest in Redis for Devi (services/device_status.py) and forwards the rest
+(services/telemetry.py):
 
-- to VictoriaMetrics, one `kiosk,device_id=<id> up=1i` line a report (vmui's `kiosk_up`), so the last sample is
-  when the kiosk was last seen;
-- to VictoriaLogs, only when the report carries a failed update: a line saying so, then each of the update's journal
-  lines at its own level and time, all as `service=countdown-kiosk`, `host=<device id>`, with the failed `version`
-  and the `update_result`.
+- to VictoriaMetrics, one line a report, `kiosk,device_id=<id>,version=<version> up=1i,...`: `up` always (vmui's
+  `kiosk_up`), so the last sample is when the kiosk was last seen, then each of the vitals it could read and, with a
+  status, what it says as 0s and 1s (status_fields);
+- to VictoriaLogs, as `service=countdown-kiosk`, `host=<device id>`: each of `errors` at its own level and time; a line
+  when the status's `problem` isn't the last report's, one that cleared included; and with a failed update, a line
+  saying so, then each of the update's journal lines at its own level and time, all with the failed `version` and the
+  `update_result`.
 
 An e-paper screen reports with its poll instead (routes/frames.py): here it's a 409.
 """
@@ -16,7 +19,7 @@ An e-paper screen reports with its poll instead (routes/frames.py): here it's a 
 from datetime import UTC, datetime
 from typing import Any
 
-from countdown_api.models import KioskHealthReport, KioskUpdateFailure
+from countdown_api.models import KioskHealthReport, KioskLogLine, KioskStatus, KioskUpdateFailure
 from flask import Blueprint, jsonify
 from flask import Response as FlaskResponse
 
@@ -24,7 +27,7 @@ from broker.api_docs import ErrorBody, Response, parsed_json, spec
 from broker.auth import require_device_auth
 from broker.db import db
 from broker.models import Device
-from broker.services import telemetry
+from broker.services import device_status, telemetry
 
 bp = Blueprint("kiosk_health", __name__, url_prefix="/api/devices")
 
@@ -37,10 +40,10 @@ KIOSK_LOG_SERVICE = "countdown-kiosk"
 @require_device_auth
 @spec.validate(json=KioskHealthReport, resp=Response(HTTP_204=None, HTTP_403=ErrorBody, HTTP_409=ErrorBody))
 def report_health(device_id: str) -> tuple[FlaskResponse | str, int]:
-    """Take a touchscreen kiosk's health report: record the ping, and forward a failed update's logs.
+    """Take a touchscreen kiosk's health report: keep it as the kiosk's latest state, and forward its numbers and logs.
 
-    204 once taken, whether or not it could be forwarded: forwarding happens after the answer, best-effort. An
-    e-paper screen reports with its poll (POST /api/frame), so is a 409, and a touchscreen no one has paired a 403.
+    204 once taken, whether or not it could be kept or forwarded: both are best-effort. An e-paper screen reports with
+    its poll (POST /api/frame), so is a 409, and a touchscreen no one has paired a 403.
     """
     device = db.session.get_one(Device, device_id)
     if device.type != "touchscreen":
@@ -48,11 +51,58 @@ def report_health(device_id: str) -> tuple[FlaskResponse | str, int]:
     if device.paired_at is None:
         return jsonify(error="the device isn't paired yet"), 403
     report = parsed_json(KioskHealthReport)
-    # A device id is hex, so needs no escaping as a tag.
-    telemetry.forward_metrics(f"{KIOSK_MEASUREMENT},device_id={device_id} up=1i")
+    received_at = datetime.now(UTC)
+    problem = device_status.record(
+        device_id, device_status.of(report, name=device.device_name, received_at=received_at)
+    )
+    telemetry.forward_metrics(
+        telemetry.metric_line(
+            KIOSK_MEASUREMENT,
+            tags={telemetry.DEVICE_ID_TAG: device_id, "version": report.version},
+            fields={
+                "up": 1,
+                **(report.vitals.model_dump(exclude_none=True) if report.vitals is not None else {}),
+                **(status_fields(report.status) if report.status is not None else {}),
+            },
+        )
+    )
+    records = [line_record(line, device_id) for line in report.errors or []]
+    if problem is not None:
+        records.append(problem_record(problem, device_id, received_at))
     if report.update_failure is not None:
-        telemetry.forward_logs(failure_records(report.update_failure, device_id))
+        records += failure_records(report.update_failure, device_id)
+    # One request, or none.
+    telemetry.forward_logs(records)
     return "", 204
+
+
+def status_fields(status: KioskStatus) -> dict[str, bool]:
+    """Return what a kiosk's status says that a metric can: each a 0 or a 1."""
+    return {
+        "player_ready": status.player_ready,
+        "player_active": status.player_active,
+        "spotify_signed_in": status.spotify_signed_in,
+        "screen_awake": status.screen == "awake",
+        "tailscale_joined": status.tailscale == "joined",
+        "has_problem": status.problem is not None,
+    }
+
+
+def line_record(line: KioskLogLine, device_id: str, **fields: str) -> dict[str, Any]:
+    """Return a line of the kiosk's journal as a VictoriaLogs record, with `fields` beside its own."""
+    entry: dict[str, Any] = {"_msg": line.msg, "level": line.level, **fields}
+    if line.unit:
+        entry["unit"] = line.unit
+    return telemetry.log_record(entry, service=KIOSK_LOG_SERVICE, device_id=device_id, at=_aware(line.at))
+
+
+def problem_record(change: device_status.ProblemChange, device_id: str, at: datetime) -> dict[str, Any]:
+    """Return a kiosk's new problem, or the last one having cleared, as a VictoriaLogs record."""
+    if change.now is None:
+        entry = {"_msg": f"problem cleared: {change.before}", "level": "info"}
+    else:
+        entry = {"_msg": f"problem: {change.now}", "level": "warn"}
+    return telemetry.log_record(entry, service=KIOSK_LOG_SERVICE, device_id=device_id, at=at)
 
 
 def failure_records(failure: KioskUpdateFailure, device_id: str) -> list[dict[str, Any]]:
@@ -62,20 +112,13 @@ def failure_records(failure: KioskUpdateFailure, device_id: str) -> list[dict[st
     fields = {key: value for key, value in fields.items() if value is not None}
     update = f"nightly update to {failure.version}" if failure.version else "nightly update"
     summary = f"{update} {failure.result.replace('_', ' ')}"
-    records = [
-        telemetry.log_record(
-            {"_msg": summary, "level": "info", **fields},
-            service=KIOSK_LOG_SERVICE,
-            device_id=device_id,
-            at=_aware(failure.at),
-        )
-    ]
-    for line in failure.logs:
-        entry: dict[str, Any] = {"_msg": line.msg, "level": line.level, **fields}
-        if line.unit:
-            entry["unit"] = line.unit
-        records.append(telemetry.log_record(entry, service=KIOSK_LOG_SERVICE, device_id=device_id, at=_aware(line.at)))
-    return records
+    said = telemetry.log_record(
+        {"_msg": summary, "level": "info", **fields},
+        service=KIOSK_LOG_SERVICE,
+        device_id=device_id,
+        at=_aware(failure.at),
+    )
+    return [said, *(line_record(line, device_id, **fields) for line in failure.logs)]
 
 
 def _aware(at: datetime) -> datetime:

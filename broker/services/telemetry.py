@@ -11,6 +11,7 @@ dropped, as is one that finds MAX_PENDING already waiting.
 
 import json
 import logging
+import math
 import os
 import re
 import threading
@@ -50,6 +51,8 @@ logger = logging.getLogger(__name__)
 _executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="forward")
 _pending = threading.BoundedSemaphore(MAX_PENDING)
 _ESCAPED = re.compile(r"\\(.)")
+# What means something in a tag's value.
+_SEPARATOR = re.compile(r"[\\,= ]")
 
 
 def log_record(entry: dict, *, service: str, device_id: str, at: datetime) -> dict:
@@ -70,6 +73,29 @@ def log_record(entry: dict, *, service: str, device_id: str, at: datetime) -> di
         "host": device_id,
         "device_id": device_id,
     }
+
+
+def metric_line(measurement: str, *, tags: dict[str, str], fields: dict[str, float]) -> str:
+    """Return a line of InfluxDB line protocol: the broker's own measurement, tag and field names, and any values.
+
+    A tag's value can be a device's own text: what would end it (a comma, an equals sign, a space, or a backslash before
+    the separator that follows) is escaped, and a run of line breaks and other control characters, which can't be, is a
+    space. So it adds no tag, field or line. A tag left empty is left out. A field that is a bool is a 0 or a 1, and
+    one that is no number (a NaN or an infinity), for which VictoriaMetrics would drop the line, is left out.
+    """
+    series = [measurement, *(f"{key}={escaped}" for key, value in tags.items() if (escaped := _tag_value(value)))]
+    # The integers with the protocol's `i`.
+    values = [
+        f"{key}={value!r}" if isinstance(value, float) else f"{key}={int(value)}i"
+        for key, value in fields.items()
+        if not isinstance(value, float) or math.isfinite(value)
+    ]
+    return f"{','.join(series)} {','.join(values)}"
+
+
+def _tag_value(text: str) -> str:
+    printable = "".join(char if char.isprintable() else " " for char in text)
+    return _SEPARATOR.sub(r"\\\g<0>", " ".join(printable.split()))
 
 
 def device_metrics(lines: str, device_id: str) -> str:

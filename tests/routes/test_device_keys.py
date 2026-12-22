@@ -12,7 +12,7 @@ from countdown_api import keys as store_keys
 
 from broker.db import db
 from broker.models import Device, GitHubToken, GlowmarktCredentials, ParcelKey, SpotifyToken
-from broker.services import config_store, device_keys, frame_record
+from broker.services import config_store, device_keys, device_status, frame_record, pairing
 from tests.conftest import account_of
 
 GLOWMARKT = {"interval": "15", "glowmarkt_username": "someone@example.com", "glowmarkt_password": "hunter2"}
@@ -144,6 +144,61 @@ def test_giving_the_device_an_owner_deletes_its_data_unless_it_was_theirs(store,
     assert cli("owner", device_id, user).exit_code == 0
 
     assert _left(store, device_id) == left
+
+
+# A tablet's latest state (services/device_status.py) goes the same ways. It has no TTL, so a way that missed it would
+# leave the last owner's there for good.
+
+
+@pytest.fixture
+def tablet(app, store, client):
+    """Register a touchscreen, pair user-1 with it and give it a state; return its device id."""
+    registration = {"secret": "a-very-long-tablet-secret-value", "type": "touchscreen", "width": 1280, "height": 800}
+    device_id = client.post("/api/devices/register", json=registration).get_json()["device_id"]
+    with app.app_context():
+        code = pairing.issue_code(device_id)
+    assert client.post("/pair/add", data={"code": code}).status_code == 302
+    store.hset(device_status.KEY, device_id, "{}")
+    return device_id
+
+
+def _unpair(_app, cli, device_id):
+    assert cli("unpair", device_id).exit_code == 0
+
+
+def _forget(_app, cli, device_id):
+    assert cli("forget", device_id).exit_code == 0
+
+
+def _give(_app, cli, device_id):
+    assert cli("owner", device_id, "someone-else").exit_code == 0
+
+
+def _pair_as_someone_else(app, cli, device_id):
+    code = cli("code", device_id).output.split(":")[0]
+    new_owner = app.test_client()
+    new_owner.environ_base["HTTP_REMOTE_SUB"] = "someone-else"
+    assert new_owner.post("/pair/add", data={"code": code}).status_code == 302
+
+
+@pytest.mark.parametrize("change", [_unpair, _forget, _give, _pair_as_someone_else])
+def test_a_tablet_that_changes_hands_loses_its_state_and_its_reader_is_told(app, store, cli, tablet, change):
+    listener = store.pubsub(ignore_subscribe_messages=True)
+    listener.subscribe(device_status.CHANGED)
+    listener.get_message()
+
+    change(app, cli, tablet)
+
+    assert not store.hexists(device_status.KEY, tablet)
+    assert tablet in [message["data"] for message in iter(listener.get_message, None)]
+
+
+def test_a_tablet_paired_again_by_its_owner_keeps_its_state(store, client, cli, tablet):
+    code = cli("code", tablet).output.split(":")[0]
+
+    assert client.post("/pair/add", data={"code": code}).status_code == 302
+
+    assert store.hexists(device_status.KEY, tablet)
 
 
 # --- An account removed or replaced on the settings page ------------------------------------------------------------
