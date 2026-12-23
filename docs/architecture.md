@@ -12,7 +12,7 @@ it; [the database](database.md) has the tables.
 | **countdown's providers** | countdown, on the same host | Fetch TfL, Entur, weather and notice data for the stops and places in the broker's subscriptions, into Redis. And glow (energy), music (Spotify), developer (GitHub), parcel (Parcel) and nrk (NRK podcasts), which need credentials only the broker holds: they ask the broker for them over its internal API (`/internal/providers/*`, `broker/routes/internal`). They moved there from this repository. |
 | **countdown-server** (the broker) | this repository | Device identities, pairing, settings, linked accounts, the configs and subscriptions in Redis, and serving frames. State is one SQLite file, in WAL mode, which only the broker opens ([the database](database.md#one-owner-in-wal-mode)). |
 | **The bikes map provider** | this repository, the broker's image | The Bikes tab's maps, cut from Protomaps' planet build into a volume the broker serves, so it runs here. It asks the broker for the positions over its internal API (`/internal/providers/*`, `broker/routes/internal`): it has no database, no key and none of the broker's other secrets. |
-| **Caddy** | this repository (prod) or home-stack (dev) | caddy-docker-proxy: TLS and routing, from the Docker labels on each service, and the sign-in gate for browser pages. |
+| **Caddy** | this repository (prod); in dev, the cluster's Traefik does this | caddy-docker-proxy: TLS and routing, from the Docker labels on each service, and the sign-in gate for browser pages. |
 | **Tinyauth** | this repository (prod) or cluster (dev) | Answers Caddy's forward auth: checks the visitor's Pocket ID login and group against each app's `tinyauth.apps.*` labels, and passes the user on in `Remote-*` headers. |
 | **Pocket ID** | this repository (prod) or cluster (dev) | The passkey-only identity provider, at `id.<domain>`. Users sign in here, with accounts an admin makes beforehand; the broker reads their groups through its API. |
 | **Redis** | this repository | The store between the broker, the providers and the render pool. A cache: nothing on disk. |
@@ -72,7 +72,7 @@ flowchart TB
 ```
 
 Services reach each other by name on the compose network (`redis`, `countdown-server`), and Caddy reaches the ones it
-routes to over the Docker network `edge`, which is created here in production and is home-stack's in dev. Countdown's
+routes to over the Docker network `edge`, which is created here in production. Countdown's
 containers are in compose projects of their own and reach three services by name over a third network,
 `countdown_internal`, which this project creates (so it's deployed before a countdown release that needs it):
 - Redis, `redis:6379`.
@@ -303,8 +303,8 @@ sequenceDiagram
   remembered for ten minutes or until the phone tries again, which downloads again once a minute at most.
 - **Caddy serves `/wizard/*`** on the settings site from the `countdown_wizard` volume (`docker-compose.yml`), which
   the broker mounts read-write and Caddy read-only, behind the same login as everything else there. The hashed files
-  under a bundle's `assets/` are cached for good; its page is checked every time. In dev the reverse proxy is
-  home-stack's Caddy, which has to mount that volume (by its name, read-only, at `/srv/wizard`) too.
+  under a bundle's `assets/` are cached for good; its page is checked every time. In dev the
+  cluster serves it from the same volume.
 - **The wizard calls the broker same-origin**, with the owner's login: `GET /api/devices/setup?device_id=` for where
   the setup stands, and `/device/<id>/setup/api/...` to act (`broker/routes/setup_api.py`). Its POSTs are JSON and
   only from this site's own pages, so another site can't act for someone signed in. `/device/<id>/setup` stays the one
