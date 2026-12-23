@@ -35,7 +35,7 @@ jobs:
       # and the image job's config check to the same images).
       images: >-
         ${{ github.event_name != 'pull_request'
-        && '["caddy","fluent-bit","victoria-metrics","sqlite-web","broker"]'
+        && '["caddy","fluent-bit","victoria-metrics","broker"]'
         || steps.images.outputs.changes }}
       # The images also built and scanned on arm64, production's architecture, outside pull requests (the image job
       # builds every image on one architecture only): entries the image job's matrix adds as jobs of their own.
@@ -100,13 +100,6 @@ jobs:
               - '.trivyignore.d/victoria-metrics'
               - 'victoria-metrics/**'
               - 'scripts/check_vmui_dashboards.py'
-            # .tool-versions: its Python is the base image's.
-            sqlite-web:
-              - '.github/workflows/tests.yml'
-              - '.trivyignore'
-              - '.trivyignore.d/sqlite-web'
-              - 'sqlite-web/**'
-              - '.tool-versions'
             # What its Dockerfile copies, and what scripts/check_image_starts.py starts it with: compose's services
             # and dev's settings.
             broker:
@@ -317,7 +310,7 @@ jobs:
       # rebuilt when this changes, rather than coming from the cache with an upgrade from before a security fix.
       - name: Pending Debian upgrades
         id: apt
-        if: matrix.image == 'broker' || matrix.image == 'sqlite-web'
+        if: matrix.image == 'broker'
         run: |
           base="$(awk '$1 == "FROM" && $2 ~ /^python:/ && NF == 2 { b = $2 } END { print b }' "$CONTEXT/Dockerfile")"
           base="${base//\$\{UV_PYTHON\}/$UV_PYTHON}"
@@ -393,8 +386,6 @@ jobs:
               ;;
             # Its flags; a step below starts it as compose does and checks the vmui dashboards baked into it.
             victoria-metrics) check=(-dryRun) ;;
-            # Its flags parse and the package is installed (the CMD's database is only there in compose).
-            sqlite-web) check=(--help) ;;
             # The broker itself: its CMD is overridden. Importing the submodule's code checks it was copied in and
             # installed, and making a verifier that the image's user can keep sigstore's trust root in its home, which
             # every new phone wizard needs (broker/clients/attestations.py). Offline, so it needs nothing from Sigstore.

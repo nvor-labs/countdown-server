@@ -85,9 +85,6 @@ services:
     volumes:
       # The database, which only the broker opens (in WAL mode: see docs/database.md).
       - broker_data:/app/data
-      # The copy of it the broker makes every minute for the dev db-viewer (broker/services/db_viewer.py), where
-      # DB_VIEWER is on; empty elsewhere.
-      - db_viewer_snapshot:/app/db-viewer
       # The phone wizards' bundles (broker/services/wizard_bundles.py), which the broker unpacks here and Caddy serves.
       - countdown_wizard:/srv/wizard
       # The Bikes tab's maps (broker/services/bikes_map.py), which the bikes map provider cuts and the broker serves.
@@ -367,53 +364,11 @@ services:
       tinyauth.apps.metrics.oauth.groups: admins
       tinyauth.apps.metrics.oauth.whitelist: /.*/
 
-  # sqlite-web (sqlite-web/Dockerfile): the broker's database in the browser, at DB_VIEWER_HOST, to Pocket ID's `admins`.
-  # dev/QA only: it runs in the profile `db-viewer`, which deploy-context.sh turns on where config/<environment>.env has
-  # DB_VIEWER=true. It reads a copy of the database, which the broker makes every minute into a volume of its own
-  # (broker/services/db_viewer.py), not the live file: that is in WAL mode, which a reader on a read-only mount can't
-  # read, and the broker's alone. The copy is opened read-only on a read-only mount, so nothing in it can write, and it
-  # starts once the broker is healthy, by when the first copy is made. The credentials in the database are encrypted,
-  # but the rest (postcodes, places, pairing tokens) isn't for everyone who can sign in, hence the group.
-  db-viewer:
-    <<: *release-image
-    image: ghcr.io/nvor-labs/countdown-server-sqlite-web:${SQLITE_WEB_VERSION:-latest}
-    container_name: db-viewer
-    profiles: [db-viewer]
-    logging: *logging
-    networks: [edge]
-    volumes:
-      - db_viewer_snapshot:/app/data:ro
-    depends_on:
-      countdown-server:
-        condition: service_healthy
-    read_only: true
-    tmpfs: [/tmp]
-    security_opt: [no-new-privileges:true]
-    mem_limit: 128m
-    healthcheck:
-      test:
-        - CMD
-        - python
-        - -c
-        - import urllib.request; urllib.request.urlopen("http://127.0.0.1:8080/", timeout=4)
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 10s
-      start_interval: 1s
-    labels:
-      caddy: ${DB_VIEWER_HOST:?}
-      caddy.import: countdown_auth
-      caddy.reverse_proxy: "{{upstreams 8080}}"
-      tinyauth.apps.db.config.domain: ${DB_VIEWER_HOST}
-      tinyauth.apps.db.oauth.groups: admins
-      tinyauth.apps.db.oauth.whitelist: /.*/
-
   # Redis Insight (upstream's image, pinned): the store in the browser, at REDIS_VIEWER_HOST, to Pocket ID's `admins`.
-  # dev/QA only, like the db-viewer: it runs in the profile `redis-viewer`, which deploy-context.sh turns on where
+  # dev/QA only: it runs in the profile `redis-viewer`, which deploy-context.sh turns on where
   # config/<environment>.env has REDIS_VIEWER=true. It connects to `redis` with the store's password (redis.env, handed to
   # it as RI_REDIS_PASSWORD by the entrypoint, as Compose can't fill a variable in from an env_file), and that one
-  # connection is all it has: adding or editing connections is off. Unlike the db-viewer it can write (its CLI and
+  # connection is all it has: adding or editing connections is off. It can write (its CLI and
   # Workbench take any command), so it is for people who may change the store; everything in it is a cache, refetched
   # within minutes. It is on the edge network for Caddy, and anything else there reaches its port without the login, like
   # every service here. It keeps nothing: its settings and the copy of its tutorials it makes at start are in a tmpfs.
@@ -847,10 +802,6 @@ volumes:
       type: none
       o: bind
       device: /opt/countdown-server/data
-  # The dev db-viewer's copy of the database (broker/services/db_viewer.py): the broker writes it every minute where
-  # DB_VIEWER is on, and the viewer reads it. Nothing to back up: it is made again within a minute.
-  db_viewer_snapshot:
-    name: db_viewer_snapshot
   # The phone wizards' bundles, a folder per release of the-max-mix: fetched again whenever one is missing, so nothing
   # in it needs backing up. The broker writes it and the reverse proxy reads it: prod's Caddy here, and in dev
   # home-stack's, which mounts this volume by its name (read-only, at /srv/wizard).

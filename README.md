@@ -31,7 +31,6 @@ Routes and access rules are Docker labels on the service they belong to, not a s
 | `caddy`, `tinyauth`, `pocket-id`, `socket-proxy` | The edge, in the compose profile `edge` (prod only): [caddy-docker-proxy](https://github.com/lucaslorentz/caddy-docker-proxy), the login in front of protected routes, the passkey-only identity provider behind it, and the read-only Docker socket proxy the first two use. |
 | `redis` | The store shared with countdown. A cache only: nothing on disk. Reached as `redis` on the compose network and, by countdown, on `countdown_internal`; not published. |
 | `fluent-bit`, `fluent-bit-otlp`, `victoria-logs`, `victoria-metrics` | Logs and metrics from every container, the render pool and the screens. `fluent-bit` is on the host's network, for the host's own metrics; `fluent-bit-otlp` takes the render pool's on `countdown_internal`. |
-| `db-viewer` | [sqlite-web](https://github.com/coleifer/sqlite-web) on a copy of the broker's database made every minute, read-only, in the compose profile `db-viewer` (dev/QA only; see [Database](#database)). |
 | `redis-viewer` | [Redis Insight](https://redis.io/insight/) on the store, in the compose profile `redis-viewer` (dev/QA only; see [Redis](#redis)). |
 | `mosquitto`, `mosquitto-tailnet` | The tablets' latest states over MQTT, for Devi, and the way in to them: port 1883 of this host's Tailscale address. In the compose profile `mqtt` (see [Mosquitto](#mosquitto)). |
 | `telegraf` | The state and health of every container on this host, published to Mosquitto for Devi. In the compose profile `mqtt` (see [The hosts' containers, for Devi](#the-hosts-containers-for-devi)). |
@@ -614,14 +613,13 @@ Each change to a device's pairing also updates its config in Redis and queues a 
 ## Deploying
 
 Run the **Release** workflow from the Actions tab on `main`, picking `patch`, `minor` or `major` (or push a `v*` tag).
-It builds five images, each on a runner of its own architecture (arm64 for the production host, amd64 for dev's home
-server; Caddy, which only production runs, for arm64 only, and sqlite-web, which only dev runs, for amd64 only) and joins them under one tag, the release and `latest`:
+It builds four images, each on a runner of its own architecture (arm64 for the production host, amd64 for dev's home
+server; Caddy, which only production runs, for arm64 only) and joins them under one tag, the release and `latest`:
 
 - `ghcr.io/nvor-labs/countdown-server` (the broker and the bikes map provider)
 - `ghcr.io/nvor-labs/countdown-server-caddy` (caddy-docker-proxy, built with xcaddy)
 - `ghcr.io/nvor-labs/countdown-server-fluent-bit` (with `fluent-bit/`)
 - `ghcr.io/nvor-labs/countdown-server-victoria-metrics` (with the vmui dashboards)
-- `ghcr.io/nvor-labs/countdown-server-sqlite-web` (sqlite-web from PyPI, pinned in `sqlite-web/requirements.txt`)
 
 It also creates the GitHub Release for the tag, with generated notes. A release deploys to **dev** with no approval: starting the release is the
 decision. Production is never touched by a release; it gets a tag that has been through dev, by promotion (below). Both
@@ -637,7 +635,7 @@ its own database, when a start has a migration to run (see [Backups](#backups)).
 
 ### Dev on the cluster
 
-On dev, the broker, the bikes map provider, Redis, the two viewers, VictoriaLogs, VictoriaMetrics, Mosquitto, Tinyauth
+On dev, the broker, the bikes map provider, Redis, its viewer, VictoriaLogs, VictoriaMetrics, Mosquitto, Tinyauth
 and Pocket ID run on the home server's k3s cluster (`IN_CLUSTER=true`), from
 [cluster](https://github.com/nvor-labs/cluster)'s `countdown/`, on the same data directories (Mosquitto and Tinyauth keep
 their own). A change here to how one of them runs (its settings, secrets, volumes or ports, or Tinyauth's access rules)
@@ -802,11 +800,11 @@ pool); try a query in vmui before changing one, as CI checks every query parses.
 
 ### Database
 
-Where `DB_VIEWER=true` (dev/QA), [sqlite-web](https://github.com/coleifer/sqlite-web) shows the database at
-`https://db.countdown.build` (Pocket ID group `admins` only): browse the tables, or run SQL in a table's Query tab. It
-shows a copy, up to a minute old, which the broker makes every minute (`broker/services/db_viewer.py`) into the
-`db_viewer_snapshot` volume: the live database is in WAL mode, which sqlite-web can't read on a read-only mount. It
-can't change anything, not even the copy: the volume is mounted read-only and sqlite-web opens the file with `mode=ro`,
+On dev, [sqlite-web](https://github.com/coleifer/sqlite-web) shows the database at `https://db.countdown.build` (Pocket ID
+group `admins` only): browse the tables, or run SQL in a table's Query tab. It only runs on the cluster, beside the broker
+([cluster](https://github.com/nvor-labs/cluster)'s `countdown/server.yaml`). It shows a copy, up to a minute old, which the
+broker makes every minute where `DB_VIEWER=true` (`broker/services/db_viewer.py`): the live database is in
+WAL mode, which sqlite-web can't read on a read-only mount. It can't change anything, not even the copy: the volume is mounted read-only and sqlite-web opens the file with `mode=ro`,
 so a write fails with "readonly database". The linked accounts' credentials are stored encrypted, so they show as ciphertext.
 Production doesn't run it (`DB_VIEWER=false`, and there's no DNS record).
 
