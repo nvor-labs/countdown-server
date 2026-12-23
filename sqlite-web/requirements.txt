@@ -174,13 +174,13 @@ markupsafe==3.0.4 \
     #   flask
     #   jinja2
     #   werkzeug
-peewee==4.5.3 \
-    --hash=sha256:434576afaf806428a01f84af74c42fde59372c4f6a6eba26d9b5372113344a8a \
-    --hash=sha256:4c5db9d2a3c4ae9a5725b229c29af51dbd063193f3a6c03b837974a90e44548c
+peewee==4.5.4 \
+    --hash=sha256:253ecdbb820bf1c5627d93310046c0664c7cd71c28b663059d9017287a329e46 \
+    --hash=sha256:813a5241a495cdc6fbd55b169d381491cd0062cdc82ccda05a9d8f51f69607d0
     # via sqlite-web
-pygments==2.21.0 \
-    --hash=sha256:2363c69b61c4a97c838da3b130dcd6468f4848992b21a82f2a63ec34377137d9 \
-    --hash=sha256:610ca751c9bc2492b38eb9a38a7fbc93edbbb2d7182edaf34e66ae493dee5c8c
+Pygments==2.21.1 \
+    --hash=sha256:25abec17e464ad42ce80606a0f2f9d9097c59868e168ec41f28620c1d74f15e6 \
+    --hash=sha256:53c6f74de0141a082ac434e208b3f467b4698804b75b40e5e1570f331b04243d
     # via sqlite-web
 sqlite-web==0.8.2 \
     --hash=sha256:aa913609642ce128658f13bcd93aa6df2188230aa6b04d05c279e38992692be0 \
