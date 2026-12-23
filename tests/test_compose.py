@@ -186,18 +186,25 @@ def test_compose_takes_the_file_with_the_env_files_the_deploy_fetches(tmp_path, 
     assert "MQTT_DEVI_PASSWORD" not in environment
 
 
-def test_nothing_of_the_brokers_runs_where_the_cluster_has_it(tmp_path):
-    """Two brokers with the database open could corrupt it: in the cluster's place there are only ways in to it."""
+WAYS_IN = ("countdown-server", "db-viewer", "redis-viewer", "victoria-logs", "victoria-metrics")
+
+
+def _in_cluster(tmp_path: Path) -> dict[str, dict]:
+    """Return what Compose runs on dev, where the cluster has the rest."""
     staged_compose.needs("compose", "version")
     staged_compose.stage(tmp_path, "dev", secret="secret", in_cluster=True)
+    return json.loads(staged_compose.compose(tmp_path, "config", "--format", "json"))["services"]
 
-    services = json.loads(staged_compose.compose(tmp_path, "config", "--format", "json"))["services"]
 
-    assert not {"bikes-map-provider", "redis"} & set(services)
-    for name in ("countdown-server", "db-viewer", "redis-viewer"):
+def test_nothing_the_cluster_has_runs_in_compose_too(tmp_path):
+    """Two brokers with the database open could corrupt it: in the cluster's place there are only ways in to it."""
+    services = _in_cluster(tmp_path)
+
+    assert not {"bikes-map-provider", "fluent-bit-otlp", "redis"} & set(services)
+    for name in WAYS_IN:
         service = services[name]
         assert service["image"].startswith("docker.io/alpine/socat:"), name
-        assert not {"volumes", "tmpfs", "environment", "ports", "depends_on"} & set(service), name
+        assert not {"volumes", "tmpfs", "environment", "depends_on"} & set(service), name
         # Caddy and Tinyauth find what they did before: the same labels, and the port the labels send requests to.
         assert set(service["labels"]) == set(COMPOSE["services"][name]["labels"]), name
         assert "edge" in service["networks"], name
@@ -206,16 +213,34 @@ def test_nothing_of_the_brokers_runs_where_the_cluster_has_it(tmp_path):
         assert f"{{{{upstreams {port[1]}}}}}" in json.dumps(COMPOSE["services"][name]["labels"]), name
 
 
-def test_what_the_cluster_uses_here_is_published_to_the_host_alone(tmp_path):
-    staged_compose.needs("compose", "version")
-    staged_compose.stage(tmp_path, "dev", secret="secret", in_cluster=True)
+def test_each_way_in_goes_to_a_port_of_its_own(tmp_path):
+    services = _in_cluster(tmp_path)
 
-    services = json.loads(staged_compose.compose(tmp_path, "config", "--format", "json"))["services"]
+    commands = [json.dumps(services[name]) for name in (*WAYS_IN, "mosquitto")]
+    ports = [set(re.findall(r"TCP4:172\.17\.0\.1:(\d+)", command)) for command in commands]
+    assert ports == [{"15000"}, {"15001"}, {"15002"}, {"15003"}, {"15004"}, {"15005"}]
 
-    published = {name: {port["host_ip"] for port in service.get("ports", [])} for name, service in services.items()}
-    for name in ("mosquitto", "victoria-logs", "victoria-metrics", "fluent-bit-otlp"):
-        assert "172.17.0.1" in published[name], name
-    assert set().union(*published.values()) <= {"127.0.0.1", "172.17.0.1"}
+
+def test_the_way_in_to_mosquitto_takes_telegraf_and_the_tailnet(tmp_path):
+    """It has none of Mosquitto's passwords or messages, only the socket mosquitto-tailnet connects to."""
+    service = _in_cluster(tmp_path)["mosquitto"]
+
+    assert service["image"].startswith("docker.io/alpine/socat:")
+    assert "environment" not in service
+    assert [volume["source"] for volume in service["volumes"]] == ["mosquitto_socket"]
+    script = service["entrypoint"][-1]
+    assert "TCP4-LISTEN:1883," in script
+    assert "UNIX-LISTEN:/run/mosquitto/mosquitto.sock," in script
+
+
+def test_what_is_left_in_compose_is_published_to_the_host_alone(tmp_path):
+    published = {
+        name: [(port["host_ip"], port["published"]) for port in service["ports"]]
+        for name, service in _in_cluster(tmp_path).items()
+        if "ports" in service
+    }
+
+    assert published == {"victoria-logs": [("127.0.0.1", "9428")], "victoria-metrics": [("127.0.0.1", "8428")]}
 
 
 def test_mosquitto_runs_only_in_its_profile_and_nothing_waits_for_it():

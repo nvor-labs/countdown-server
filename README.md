@@ -637,14 +637,16 @@ its own database, when a start has a migration to run (see [Backups](#backups)).
 
 ### Dev on the cluster
 
-On dev, the broker, the bikes map provider, Redis and the two viewers run on the home server's k3s cluster (`IN_CLUSTER=true`),
-from [cluster](https://github.com/nvor-labs/cluster)'s `countdown/`, with the same database directory. A change here to how
-one of them runs (its settings, secrets, volumes or ports) has to be made there too. A release moves their version there
-with a pull request, which is yours to merge and for which `COUNTDOWN_API_BUMP_TOKEN` has to reach that repository too.
+On dev, the broker, the bikes map provider, Redis, the two viewers, VictoriaLogs, VictoriaMetrics and Mosquitto run on the
+home server's k3s cluster (`IN_CLUSTER=true`), from [cluster](https://github.com/nvor-labs/cluster)'s `countdown/`, on the
+same data directories (Mosquitto keeps its own). A change here to how one of them runs (its settings, secrets, volumes or
+ports) has to be made there too. A release moves their version there with a pull request, which is yours to merge and for
+which `COUNTDOWN_API_BUMP_TOKEN` has to reach that repository too.
 
-The rest stays in Compose, where `docker-compose.cluster.yml` puts a small forwarder in the place of the broker and of each
-viewer, with the same name and labels, so Caddy and the login work as in production. The two sides find each other at
-172.17.0.1, the host's address on Docker's network.
+The rest stays in Compose: the login, and Fluent Bit and Telegraf, which report on the host's containers.
+`docker-compose.cluster.yml` puts a small forwarder in the place of each service that moved and is used from here, with the
+same name and labels, so Caddy and the login work as in production. It reaches the cluster at 172.17.0.1, the host's address
+on Docker's network.
 
 **Never run a broker in Compose on dev while the cluster runs one:** two with the database open can corrupt it. A deploy of a
 release from before the move is refused while the cluster's answers.
