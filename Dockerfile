@@ -116,7 +116,7 @@ COPY wsgi.py gunicorn.conf.py ./
 # because sigstore keeps its trust root there, without which no phone wizard can be verified (clients/attestations.py).
 RUN groupadd --system --gid 10002 broker \
     && useradd --system --create-home --uid 10002 --gid broker broker \
-    && install -d -o broker -g broker data /srv/wizard /srv/bikes-map
+    && install -d -o broker -g broker data db-viewer /srv/wizard /srv/bikes-map
 USER 10002:10002
 
 # 5000 for everything, 5001 for the internal API only (broker/internal_auth.py), as docker-compose.yml runs it.

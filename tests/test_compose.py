@@ -515,6 +515,8 @@ def test_a_deploy_hands_the_brokers_volumes_to_the_images_user():
     ]
     made = re.search(r"install -d -o broker -g broker (.+)", dockerfile)
     assert made
-    assert {f"/app/{path}" if path[0] != "/" else path for path in made[1].split()} == {path for _, path, *_ in mounts}
+    # Dev's broker writes the database viewer's copy in /app/db-viewer, where only the cluster mounts a volume.
+    directories = {path for _, path, *_ in mounts} | {"/app/db-viewer"}
+    assert {f"/app/{path}" if path[0] != "/" else path for path in made[1].split()} == directories
     for volume, *_ in mounts:
         assert volume in script.split("broker_volumes=", 1)[1], volume
