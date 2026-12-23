@@ -1,15 +1,14 @@
-# What changes in docker-compose.yml where the broker, its provider, Redis and the viewers run on the k3s cluster of the
-# same host (nvor-labs/cluster, countdown/) instead of here. deploy-context.sh adds it where config/<environment>.env has
-# IN_CLUSTER=true: dev. The rest still runs here: the login, logs, metrics and Mosquitto, and in front of it all
-# home-stack's Caddy.
+# What changes in docker-compose.yml where the broker, its provider, Redis, the viewers, the logs, the metrics and
+# Mosquitto run on the k3s cluster of the same host (nvor-labs/cluster, countdown/) instead of here. deploy-context.sh
+# adds it where config/<environment>.env has IN_CLUSTER=true: dev. The rest still runs here: the login, the host's
+# Fluent Bit and Telegraf, and in front of it all home-stack's Caddy.
 #
-# 172.17.0.1 is the host's address on Docker's default network. Containers and the cluster's pods reach it, and nothing
-# off the host does, so it's where each side finds the other: the cluster takes these requests on ports 15000 to 15002
-# there, and finds the services below on their own ports.
+# 172.17.0.1 is the host's address on Docker's default network. Containers reach it, and nothing off the host does: the
+# cluster takes these requests on ports 15000 to 15005 there.
 
 services:
   # The ways in to the cluster, each in the place of a service that moved there: it passes each connection on. It keeps
-  # the service's name, networks and labels, so Caddy and Tinyauth see no difference. It's healthy once it listens,
+  # the service's name, networks, ports and labels, so what uses it sees no difference. It's healthy once it listens,
   # whether or not the cluster answers, so that a deploy here doesn't depend on what runs there. They're written out in
   # full, as Compose before v5 ignores a !reset or !override in what a YAML anchor merges in.
   countdown-server:
@@ -69,18 +68,67 @@ services:
     healthcheck:
       test: !override ["CMD", "nc", "-z", "127.0.0.1", "5540"]
 
+  victoria-logs:
+    image: docker.io/alpine/socat:1.8.1.3
+    pull_policy: missing
+    entrypoint: !override [socat]
+    command: !override ["TCP4-LISTEN:9428,reuseaddr,fork,nodelay", "TCP4:172.17.0.1:15003,nodelay"]
+    user: "65534:65534"
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: !override ["no-new-privileges:true"]
+    mem_limit: 64m
+    volumes: !reset []
+    healthcheck: !override
+      test: ["CMD", "nc", "-z", "127.0.0.1", "9428"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+      start_interval: 1s
+
+  victoria-metrics:
+    image: docker.io/alpine/socat:1.8.1.3
+    pull_policy: missing
+    entrypoint: !override [socat]
+    command: !override ["TCP4-LISTEN:8428,reuseaddr,fork,nodelay", "TCP4:172.17.0.1:15004,nodelay"]
+    user: "65534:65534"
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: !override ["no-new-privileges:true"]
+    mem_limit: 64m
+    volumes: !reset []
+    healthcheck: !override
+      test: ["CMD", "nc", "-z", "127.0.0.1", "8428"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+      start_interval: 1s
+
+  # Two ways in: the port, for Telegraf, and the socket, for mosquitto-tailnet.
+  mosquitto:
+    image: docker.io/alpine/socat:1.8.1.3
+    entrypoint: !override
+      - sh
+      - -c
+      - |
+        socat UNIX-LISTEN:/run/mosquitto/mosquitto.sock,unlink-early,fork TCP4:172.17.0.1:15005,nodelay &
+        exec socat TCP4-LISTEN:1883,reuseaddr,fork,nodelay TCP4:172.17.0.1:15005,nodelay
+    user: "1883:1883"
+    init: true
+    env_file: !reset []
+    volumes: !override [mosquitto_socket:/run/mosquitto]
+    tmpfs: !reset []
+    healthcheck:
+      test: !override ["CMD-SHELL", "nc -z 127.0.0.1 1883 && test -S /run/mosquitto/mosquitto.sock"]
+
   # Nothing turns this profile on.
   bikes-map-provider:
     profiles: [in-cluster]
+  fluent-bit-otlp:
+    profiles: [in-cluster]
   redis:
     profiles: [in-cluster]
-
-  # What the broker and the render pool still use here.
-  mosquitto:
-    ports: ["172.17.0.1:1883:1883"]
-  victoria-logs:
-    ports: ["172.17.0.1:9428:9428"]
-  victoria-metrics:
-    ports: ["172.17.0.1:8428:8428"]
-  fluent-bit-otlp:
-    ports: ["172.17.0.1:4318:4318"]
