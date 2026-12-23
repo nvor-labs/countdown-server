@@ -3,10 +3,12 @@ name: Promote
 # Shown on the GitHub dashboard among the running releases.
 # dashboard: release
 
-# Deploys a release that has already been through dev to production, with one approval for all of it. Run it from
-# main (Actions > Promote > Run workflow) with the release's tag. Nothing is built: it deploys the images that Release made,
-# with the tag's docker-compose.yml and config/prod.env, so production runs exactly what dev did. To roll back, promote an older tag that
-# was deployed to dev or to production before.
+# Puts a release that has already been through dev on production, with one approval for all of it. Run it from
+# main (Actions > Promote > Run workflow) with the release's tag. Nothing is built, and nothing is deployed from here:
+# it opens a pull request in nvor-labs/cluster that moves production's versions (prod/countdown/kustomization.yaml) to
+# the tag, so production runs the images that Release made and dev ran. A person merges that pull request, and Argo CD
+# on production's cluster then rolls it out. To roll back, promote an older tag that was deployed to dev or to
+# production before.
 on:
   workflow_dispatch:
     inputs:
@@ -93,8 +95,8 @@ jobs:
           echo "::error::$TAG has not been deployed to dev (or promoted before). Release it first: that is the deployment that vouches for it."
           exit 1
 
-  # The one approval for the whole promotion: the environment's reviewers are asked once, here, and the deploys
-  # below run in `prod` (which holds the host's secrets) with no reviewers of its own.
+  # The one approval for the whole promotion: the environment's reviewers are asked once, here, and the job below runs
+  # in `prod`, which has no reviewers of its own.
   approve:
     name: approve production
     needs: check
@@ -103,19 +105,25 @@ jobs:
     steps:
       - run: echo "Approved"
 
-  # Production, through the host's Docker daemon (deploy-compose.yml): one job fetches the secrets from OpenBao and
-  # deploys the edge (the Docker socket proxy, Tinyauth and Pocket ID, before Caddy, which needs the proxy) and every
-  # service, in the production environment, which holds the host's secrets and has no reviewers of its own.
+  # Production runs on a k3s cluster of its own, from nvor-labs/cluster's prod/. This moves the versions of this
+  # repository's images there (prod/countdown/kustomization.yaml) with a pull request, on a branch of its own
+  # (bump/countdown-server-prod), so it never takes over the one a release opened for dev. Nothing changes on production
+  # until a person merges it: Argo CD on production's cluster then rolls it out. The job runs in the `prod` environment,
+  # which records the deployment once the pull request is open. deploy-compose.yml, which this job called before, is
+  # kept for a rollback to Docker Compose.
   deploy:
     name: deploy (prod)
     needs: [check, approve]
-    uses: ./.github/workflows/deploy-compose.yml
-    # The deploy job (below) asks for id-token: write, to log in to OpenBao and join the tailnet with GitHub's OIDC token, so its caller grants it too.
-    permissions:
-      contents: read
-      id-token: write
+    uses: nvor-labs/cluster/.github/workflows/bump.yml@4752a7cf6d5e3f3b60c6f0ebc6e674ad0a78e5f3
     with:
-      environment: prod
+      app: countdown
+      cluster: prod
+      images: >-
+        ghcr.io/nvor-labs/countdown-server
+        ghcr.io/nvor-labs/countdown-server-fluent-bit
+        ghcr.io/nvor-labs/countdown-server-victoria-metrics
       tag: ${{ inputs.tag }}
-      approved: true
-    secrets: inherit
+      environment: prod
+    # A PAT that may push to nvor-labs/cluster too.
+    secrets:
+      token: ${{ secrets.COUNTDOWN_API_BUMP_TOKEN }}

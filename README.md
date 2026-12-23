@@ -10,8 +10,9 @@ The backend for **countdown**, the e-paper screens (an ESP32 driving a Waveshare
   leaves the broker;
 - writes each screen's config and subscriptions to Redis for countdown, and serves each screen the frame the render
   pool drew;
-- runs the shared infrastructure on the host: the edge (Caddy, Tinyauth and Pocket ID; production only), Redis, Fluent
-  Bit, VictoriaLogs and VictoriaMetrics. Production runs on the Oracle Cloud ARM host; dev runs on the home server
+- runs the shared infrastructure on the host: the edge (a reverse proxy, Tinyauth and Pocket ID), Redis, Fluent
+  Bit, VictoriaLogs and VictoriaMetrics. Production runs on the Oracle Cloud ARM host, on a k3s cluster of its own
+  (see [Promoting to production](#promoting-to-production)); dev runs on the home server
   (`nikolai-server`), mostly on its k3s cluster (see [Dev on the cluster](#dev-on-the-cluster)).
 
 [docs/architecture.md](docs/architecture.md) shows how the pieces fit together and which secret is which;
@@ -22,7 +23,8 @@ The backend for **countdown**, the e-paper screens (an ESP32 driving a Waveshare
 Everything runs from `docker-compose.yml` on one host, as the Compose project `countdown-server`, with its data in the
 host's `/opt/countdown-server/`.
 Routes and access rules are Docker labels on the service they belong to, not a separate Caddyfile; see
-[The edge](#the-edge).
+[The edge](#the-edge). That is the Compose setup: production runs on a k3s cluster instead, and dev mostly does (see
+[Deploying](#deploying)).
 
 | Service | What it does |
 |---|---|
@@ -614,7 +616,8 @@ Each change to a device's pairing also updates its config in Redis and queues a 
 
 Run the **Release** workflow from the Actions tab on `main`, picking `patch`, `minor` or `major` (or push a `v*` tag).
 It builds four images, each on a runner of its own architecture (arm64 for the production host, amd64 for dev's home
-server; Caddy, which only production runs, for arm64 only) and joins them under one tag, the release and `latest`:
+server; Caddy, which only production's Compose setup runs, for arm64 only) and joins them under one tag, the release and
+`latest`:
 
 - `ghcr.io/nvor-labs/countdown-server` (the broker and the bikes map provider)
 - `ghcr.io/nvor-labs/countdown-server-caddy` (caddy-docker-proxy, built with xcaddy)
@@ -622,9 +625,11 @@ server; Caddy, which only production runs, for arm64 only) and joins them under 
 - `ghcr.io/nvor-labs/countdown-server-victoria-metrics` (with the vmui dashboards)
 
 It also creates the GitHub Release for the tag, with generated notes. A release deploys to **dev** with no approval: starting the release is the
-decision. Production is never touched by a release; it gets a tag that has been through dev, by promotion (below). Both
-are the same deploy, `deploy-compose.yml`, which fetches the secrets from OpenBao (see Secrets) and deploys through the
-host's Docker daemon (below): every service, one job. The services are Caddy, the broker and the bikes map provider, Fluent Bit,
+decision. Production is never touched by a release; it gets a tag that has been through dev, by promotion (below), on
+a k3s cluster of its own. Dev's deploy is `deploy-compose.yml`, which fetches the secrets from OpenBao (see Secrets) and
+deploys through the host's Docker daemon (below): every service, one job. It is no longer how production is deployed,
+but it and the Compose files remain so that production can be rolled back to Docker (see
+[Promoting to production](#promoting-to-production)). The services are Caddy, the broker and the bikes map provider, Fluent Bit,
 VictoriaLogs, VictoriaMetrics and Redis, and where `EDGE_OWNED=true` (production) the edge: the Docker socket proxy,
 Tinyauth and Pocket ID, at the versions pinned in `docker-compose.yml`. Where `EDGE_OWNED=false` (dev) the edge profile is
 off, as the cluster has its own. A deploy backs up Pocket ID's
@@ -655,27 +660,40 @@ once.
 
 ### Promoting to production
 
-Run the **Promote** workflow from the Actions tab on `main` with the release's tag (`v1.2.3`). It builds nothing: it
-deploys the images that the Release made, with that tag's `docker-compose.yml` and `config/prod.env`: the same tag that ran
-on dev. Its `check` job fails
+Production runs on a k3s cluster of its own, on the Oracle Cloud host, from
+[cluster](https://github.com/nvor-labs/cluster)'s `prod/`, as dev runs from its `countdown/`: `prod/countdown/` is dev's
+manifests with production's differences, and its `kustomization.yaml` has the versions that run. A change to how a
+service runs (its settings, secrets, volumes or ports, or Tinyauth's access rules) has to be made there.
+
+Run the **Promote** workflow from the Actions tab on `main` with the release's tag (`v1.2.3`). It builds nothing and
+deploys nothing itself: it opens a pull request in cluster that moves production's versions of this repository's images
+to that tag, the same tag that ran on dev. Its `check` job fails
 before anyone is asked if:
 
 - the tag doesn't exist or its commit isn't on `main`;
 - the tag wasn't deployed to dev: a deployment to `dev` recorded on the tag's commit has to have succeeded. (A
   Release started with the button runs on `main`, so its deployments carry the tag's commit rather than the tag,
-  which is why they are looked up by commit.) The one other way through is a tag that an earlier promotion deployed
-  to production, which is a rollback.
+  which is why they are looked up by commit.) The one other way through is a tag that was promoted before, which
+  is a rollback.
 
-Then the `approve-prod` environment's reviewers are asked once for the whole promotion, and `deploy-compose.yml`
-deploys to `prod` as it does to dev, in one job: the edge (the socket proxy, Tinyauth and Pocket ID) and every
-service, the socket proxy up before Caddy (`depends_on`). Pocket ID's data is backed up first, and every service on a release image is recreated, Caddy's sites
-being cut off for a few seconds. To see what a tag would do before promoting it, run **Deploy compose**
-by hand with `prod`: it only plans. One promotion runs at a time.
+Then the `approve-prod` environment's reviewers are asked once for the whole promotion, and the `deploy (prod)` job
+opens the pull request, "Move countdown-server to v1.2.3 on prod", for which `COUNTDOWN_API_BUMP_TOKEN` has to reach
+that repository, as for dev. It is on a branch of its own (`bump/countdown-server-prod`), so it never takes over the one
+a release opened for dev, and a later promotion takes over one that is still waiting. The pull request is yours to
+merge, and merging it is the deploy: Argo CD on production's cluster rolls it out. Until then nothing on production
+changes. Unlike a Compose deploy, a promotion takes no copy of Pocket ID's data first (see [Backups](#backups)). One
+promotion runs at a time.
 
-To **roll back production,** promote an older tag that was deployed to dev or promoted before; the same checks and
-approval apply. If a release since that tag changed the database's schema, restore the copy from before it first (see
+To **roll back production,** promote an older tag that was deployed to dev or promoted before, and merge its pull
+request; the same checks and approval apply. Reverting the pull request that moved the versions, in cluster, does the
+same without a promotion. If a release since that tag changed the database's schema, restore the copy from before it first (see
 [Backups](#backups)): the older broker refuses to start on the newer database. To roll back dev, release a revert, or run
 **Deploy compose** by hand with an older tag. Make compose changes in the repo: each deploy replaces what runs on the host.
+
+The Compose files (`docker-compose.yml`, `config/prod.env`) and **Deploy compose** remain so that production can be
+rolled back to Docker, but they are no longer how production is deployed. Run by hand with `prod`, Deploy compose still
+only plans: to deploy there, `promote.yml`'s `deploy` job has to call it again, as it did before the move. Stop what the
+cluster runs first: two brokers with the same database open can corrupt it.
 
 **Deploying through the host's Docker daemon.** `deploy-compose.yml` (a release's `deploy (dev)` job, or Actions >
 Deploy compose > Run workflow with a release tag) deploys that release to dev without running anything on the host. Run by
@@ -775,7 +793,7 @@ a single file, not in WAL mode. To an image from before the database went to WAL
 ([docs/database.md](docs/database.md#going-back-to-the-rollback-journal)).
 
 `deploy-context.sh` tars Pocket ID's volume into `/opt/countdown-server/backups/` before each
-deploy (the newest 5 are kept); copy that folder off the host, since one disk failure takes both. To restore, stop
+Compose deploy (the newest 5 are kept; a promotion to production's cluster takes none); copy that folder off the host, since one disk failure takes both. To restore, stop
 `pocket-id` (on dev, by turning its Deployment's `replicas` to 0 in cluster), extract a tarball into the volume (`docker run --rm -v pocket_id_data:/data -v "$PWD/backups:/backup"
 alpine sh -c 'tar -xzf /backup/<file> -C /data && chown -R 65532:65532 /data'`) and start it again: Pocket ID runs as
 65532 and won't start on data it can't write, and older backups were taken with the files owned by 1000. Caddy's certificates are in the `caddy_data` volume: never remove it
@@ -882,11 +900,13 @@ The port needs no opening in Oracle Cloud's own network rules, and shouldn't hav
 
 ### The edge
 
-Each environment has one reverse proxy, one Tinyauth and one Pocket ID. In production, every countdown service joins the Docker
+Each environment has one reverse proxy, one Tinyauth and one Pocket ID. In production's Compose setup, every countdown service joins the Docker
 network `edge` that Caddy watches ([caddy-docker-proxy](https://github.com/lucaslorentz/caddy-docker-proxy) builds its
 Caddyfile from the `caddy*` labels of the containers on it). Where each runs:
 
-- **Production** runs all three from `docker-compose.yml` under the profile `edge` (`EDGE_OWNED=true`, which `deploy-context.sh`
+- **Production** has all three on its own cluster, with Traefik in Caddy's place, from
+  [cluster](https://github.com/nvor-labs/cluster)'s `prod/countdown/`, which is dev's (below) with production's
+  differences. Rolled back to Docker, it runs all three from `docker-compose.yml` under the profile `edge` (`EDGE_OWNED=true`, which `deploy-context.sh`
   turns into `COMPOSE_PROFILES=edge` and a network that compose creates). Caddy reads the labels through a
   [socket proxy](https://github.com/Tecnativa/docker-socket-proxy) that allows read-only endpoints only; nothing else
   mounts the Docker socket.
