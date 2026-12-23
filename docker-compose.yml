@@ -622,7 +622,7 @@ services:
   # containers, for Devi" in the README). Each message lapses after five minutes, so a removed container drops out. Only
   # Compose's own labels become tags: another project's labels can hold its secrets. In the profile `mqtt` too.
   telegraf:
-    image: docker.io/library/telegraf:1.36-alpine
+    image: docker.io/library/telegraf:1.41-alpine
     container_name: countdown-telegraf
     profiles: [mqtt]
     logging: *logging
