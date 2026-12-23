@@ -166,9 +166,7 @@ def test_compose_takes_the_file_with_the_env_files_the_deploy_fetches(tmp_path, 
     assert "MQTT_DEVI_PASSWORD" not in environment
 
 
-WAYS_IN = ("countdown-server", "redis-viewer", "victoria-logs", "victoria-metrics")
-# The login's, with the port each is called on.
-LOGIN = {"countdown-tinyauth": "3000", "countdown-pocket-id": "1411"}
+WAYS_IN = ("victoria-logs", "victoria-metrics")
 
 
 def _in_cluster(tmp_path: Path) -> dict[str, dict]:
@@ -182,42 +180,20 @@ def test_nothing_the_cluster_has_runs_in_compose_too(tmp_path):
     """Two brokers with the database open could corrupt it: in the cluster's place there are only ways in to it."""
     services = _in_cluster(tmp_path)
 
-    assert not {"bikes-map-provider", "fluent-bit-otlp", "redis"} & set(services)
+    moved = {"bikes-map-provider", "countdown-server", "countdown-tinyauth", "fluent-bit-otlp", "redis", "redis-viewer"}
+    assert not moved & set(services)
     for name in WAYS_IN:
         service = services[name]
         assert service["image"].startswith("docker.io/alpine/socat:"), name
         assert not {"volumes", "tmpfs", "environment", "depends_on"} & set(service), name
-        # Caddy and Tinyauth find what they did before: the same labels, and the port the labels send requests to.
-        assert set(service["labels"]) == set(COMPOSE["services"][name]["labels"]), name
-        assert "edge" in service["networks"], name
-        port = re.search(r"TCP4-LISTEN:(\d+)", service["command"][0])
-        assert port, name
-        assert f"{{{{upstreams {port[1]}}}}}" in json.dumps(COMPOSE["services"][name]["labels"]), name
 
 
 def test_each_way_in_goes_to_a_port_of_its_own(tmp_path):
     services = _in_cluster(tmp_path)
 
-    commands = [json.dumps(services[name]) for name in (*WAYS_IN, "db-viewer", "mosquitto", *LOGIN)]
+    commands = [json.dumps(services[name]) for name in (*WAYS_IN, "mosquitto")]
     ports = [set(re.findall(r"TCP4:172\.17\.0\.1:(\d+)", command)) for command in commands]
-    assert ports == [{"15000"}, {"15002"}, {"15003"}, {"15004"}, {"15001"}, {"15005"}, {"15006"}, {"15007"}]
-
-
-def test_the_database_viewer_is_only_on_the_cluster_and_behind_the_login(tmp_path):
-    """The group it's for is in Tinyauth's settings there."""
-    assert "db-viewer" not in COMPOSE["services"]
-    viewer = _in_cluster(tmp_path)["db-viewer"]
-
-    assert viewer["image"].startswith("docker.io/alpine/socat:")
-    assert "volumes" not in viewer
-    assert set(viewer["networks"]) == {"edge"}
-    assert "ports" not in viewer
-    assert viewer["command"][0].startswith("TCP4-LISTEN:8080,")
-    assert viewer["labels"] == {
-        "caddy": "db.countdown.build",
-        "caddy.import": "countdown_auth",
-        "caddy.reverse_proxy": "{{upstreams 8080}}",
-    }
+    assert ports == [{"15003"}, {"15004"}, {"15005"}]
 
 
 def test_the_way_in_to_mosquitto_takes_telegraf_and_the_tailnet(tmp_path):
@@ -232,19 +208,13 @@ def test_the_way_in_to_mosquitto_takes_telegraf_and_the_tailnet(tmp_path):
     assert "UNIX-LISTEN:/run/mosquitto/mosquitto.sock," in script
 
 
-def test_the_login_has_only_ways_in_and_pocket_ids_volume_stays_in_use(tmp_path):
+def test_pocket_ids_volume_stays_in_use(tmp_path):
     """Docker's `volume prune` removes a volume no container has, and this one has every passkey."""
-    services = _in_cluster(tmp_path)
+    service = _in_cluster(tmp_path)["countdown-pocket-id"]
 
-    for name, port in LOGIN.items():
-        service = services[name]
-        assert service["image"].startswith("docker.io/alpine/socat:"), name
-        assert not {"environment", "depends_on"} & set(service), name
-        assert set(service["labels"]) == set(COMPOSE["services"][name]["labels"]), name
-        assert "edge" in service["networks"], name
-        assert service["command"][0].startswith(f"TCP4-LISTEN:{port},"), name
-    assert "volumes" not in services["countdown-tinyauth"]
-    volumes = services["countdown-pocket-id"]["volumes"]
+    assert service["entrypoint"] == ["sleep", "infinity"]
+    assert not {"environment", "labels", "ports"} & set(service)
+    volumes = service["volumes"]
     assert [(volume["source"], volume["read_only"]) for volume in volumes] == [("pocket_id_data", True)]
 
 

@@ -12,7 +12,7 @@ The backend for **countdown**, the e-paper screens (an ESP32 driving a Waveshare
   pool drew;
 - runs the shared infrastructure on the host: the edge (Caddy, Tinyauth and Pocket ID; production only), Redis, Fluent
   Bit, VictoriaLogs and VictoriaMetrics. Production runs on the Oracle Cloud ARM host; dev runs on the home server
-  (`nikolai-server`), behind [home-stack](https://github.com/nvor-labs/home-stack)'s edge.
+  (`nikolai-server`), mostly on its k3s cluster (see [Dev on the cluster](#dev-on-the-cluster)).
 
 [docs/architecture.md](docs/architecture.md) shows how the pieces fit together and which secret is which;
 [docs/database.md](docs/database.md) has the tables.
@@ -475,7 +475,7 @@ couldn't be reached.
 ## The hosts' containers, for Devi
 
 Where `MQTT=true`, Telegraf (the service `telegraf`) reads every container on the host through the socket proxy, not
-only countdown's: on dev's host that includes home-stack's, media-stack's and Devi's. Each minute it publishes each
+only countdown's: on dev's host that includes home-stack's and Devi's. Each minute it publishes each
 container's state and health to Mosquitto, as the user `telegraf`.
 
 **Topic `v1/hosts/<host>/containers/<container name>`**, where `<host>` is the Docker host's own name. MQTT 5, QoS 1
@@ -627,7 +627,7 @@ are the same deploy, `deploy-compose.yml`, which fetches the secrets from OpenBa
 host's Docker daemon (below): every service, one job. The services are Caddy, the broker and the bikes map provider, Fluent Bit,
 VictoriaLogs, VictoriaMetrics and Redis, and where `EDGE_OWNED=true` (production) the edge: the Docker socket proxy,
 Tinyauth and Pocket ID, at the versions pinned in `docker-compose.yml`. Where `EDGE_OWNED=false` (dev) the edge profile is
-off and Caddy is home-stack's. A deploy backs up Pocket ID's
+off, as the cluster has its own. A deploy backs up Pocket ID's
 data (see [Backups](#backups)) first, waits until the containers run and are healthy (the broker answering with its database
 migrated, Caddy taking connections on 443), and then removes the older tags of this repository's images, keeping the one
 it deployed and the newest other (to roll back to); upstream's images and countdown's are left alone. The broker backs up
@@ -642,13 +642,15 @@ their own). A change here to how one of them runs (its settings, secrets, volume
 has to be made there too. A release moves the version of this repository's images there with a pull request, which is
 yours to merge and for which `COUNTDOWN_API_BUMP_TOKEN` has to reach that repository too.
 
-The rest stays in Compose: Fluent Bit and Telegraf, which report on the host's containers.
-`docker-compose.cluster.yml` puts a small forwarder in the place of each service that moved and is used from here, with the
-same name and labels, so Caddy works as in production. It reaches the cluster at 172.17.0.1, the host's address on
-Docker's network.
+The addresses are the cluster's too, in its `countdown/ingress.yaml`, so a route or access rule in the labels here has to be
+made there as well.
+
+The rest stays in Compose: Fluent Bit and Telegraf, which report on the host's containers, and Mosquitto's way in from the
+tailnet. For them, `docker-compose.cluster.yml` puts a small forwarder in the place of VictoriaLogs, VictoriaMetrics and
+Mosquitto, which reaches the cluster at 172.17.0.1, the host's address on Docker's network.
 
 **Never run a broker in Compose on dev while the cluster runs one:** two with the database open can corrupt it. A deploy of a
-release from before the move is refused while the cluster's answers. Pocket ID guards its own data: a second one stops at
+release from before the move is refused. Pocket ID guards its own data: a second one stops at
 once.
 
 ### Promoting to production
@@ -709,11 +711,8 @@ Nothing is installed on the host but Docker.
     `TAILSCALE_CLIENT_ID` and `TAILSCALE_AUDIENCE`: a Tailscale federated identity (Settings > Trust credentials >
     OpenID Connect, issuer GitHub, subject `repo:nvor-labs/countdown-server:environment:dev`, scope `auth_keys` write with
     `tag:ci`). Neither is secret, and no Tailscale secret is stored anywhere. The tailnet's ACL must let `tag:ci` SSH to the server. The host's `/opt/countdown-server/` comes from [server-config](https://github.com/nvor-labs/server-config).
-    Dev has no reverse proxy of its own: its containers join home-stack's Docker network `edge` (`EDGE_OWNED=false`), whose
-    Caddy serves them. It does run its own Tinyauth (`tauth.countdown.build`) and Pocket ID (`id.countdown.build`), named
-    `countdown-tinyauth` and `countdown-pocket-id` so they don't clash with home-stack's. Dev's names (all in
-    `countdown.build`) are CNAMEs to `home.vorkinn.org`; home-stack's Caddy gets their certificates one by one through its
-    Cloudflare DNS challenge (its token covers every zone in the account).
+    Dev's reverse proxy is the cluster's Traefik, which has a certificate for `*.countdown.build`. Its names (all in
+    `countdown.build`) are CNAMEs to `home.vorkinn.org`.
 - **The host** needs Docker Compose v2 (`sudo apt install docker-compose-v2`), and `curl`.
 - **Before the first promotion,** OpenBao's `secret/countdown/prod/...` paths have to hold the production secrets (see
   Secrets below).
@@ -883,18 +882,16 @@ The port needs no opening in Oracle Cloud's own network rules, and shouldn't hav
 
 ### The edge
 
-Each environment has one Caddy, one Tinyauth and one Pocket ID, and every countdown service joins the Docker network
-`edge` that Caddy watches ([caddy-docker-proxy](https://github.com/lucaslorentz/caddy-docker-proxy) builds its
+Each environment has one reverse proxy, one Tinyauth and one Pocket ID. In production, every countdown service joins the Docker
+network `edge` that Caddy watches ([caddy-docker-proxy](https://github.com/lucaslorentz/caddy-docker-proxy) builds its
 Caddyfile from the `caddy*` labels of the containers on it). Where each runs:
 
 - **Production** runs all three from `docker-compose.yml` under the profile `edge` (`EDGE_OWNED=true`, which `deploy-context.sh`
   turns into `COMPOSE_PROFILES=edge` and a network that compose creates). Caddy reads the labels through a
   [socket proxy](https://github.com/Tecnativa/docker-socket-proxy) that allows read-only endpoints only; nothing else
   mounts the Docker socket.
-- **Dev** runs on the home server, on the edge that home-stack runs (`EDGE_OWNED=false`): no profile, and the
-  compose file joins its existing external network `edge`. That Caddy, Tinyauth and Pocket ID must be the ones that
-  define the `tinyauth` snippet (forward auth to `tinyauth:3000`, `/api/auth/caddy`, copying the `Remote-*` headers) and
-  read `tinyauth.apps.*` labels.
+- **Dev** has all three on the home server's cluster (`EDGE_OWNED=false`), with Traefik in Caddy's place: the routes are in
+  [cluster](https://github.com/nvor-labs/cluster)'s `countdown/ingress.yaml`, and Tinyauth's rules in `countdown/login.yaml`.
 
 Tinyauth defines the snippet once, in its own labels (`caddy_0: (tinyauth)`), and a protected route adds
 `import tinyauth`. Its only provider is Pocket ID (auto-redirect, no local users), and every protected app's

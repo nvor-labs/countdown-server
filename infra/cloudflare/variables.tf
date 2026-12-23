@@ -28,7 +28,7 @@ variable "host_ips" {
 
 variable "cname_targets" {
   type        = map(string)
-  description = "An environment listed here gets CNAME records to this name instead of A records to host_ips. Dev/QA runs on the home server, whose public IP home-stack's cloudflare-ddns keeps current on *.vorkinn.org."
+  description = "An environment listed here gets CNAME records to this name instead of A records to host_ips. Dev/QA runs on the home server, whose public IP the cluster's cloudflare-ddns keeps current on *.vorkinn.org."
   default = {
     dev = "home.vorkinn.org"
   }
@@ -36,7 +36,7 @@ variable "cname_targets" {
 
 variable "extra_names" {
   type        = map(list(string))
-  description = "Names an environment's records point at its host, besides the ones its config/<environment>.env lists: sites the same Caddy serves that aren't countdown-server's. The Max Mix (the kiosk tablet app) is a static site on the home server, served by home-stack's Caddy."
+  description = "Names an environment's records point at its host, besides the ones its config/<environment>.env lists: sites the same host serves that aren't countdown-server's. The Max Mix (the kiosk tablet app) is a static site on the home server, served by its cluster."
   default = {
     dev = ["the-max-mix.countdown.build"]
   }

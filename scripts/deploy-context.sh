@@ -152,10 +152,9 @@ if [ "$dry_run" = true ]; then
 fi
 
 # Only one broker may have the database open. On dev that's the cluster's, so a release from before it moved there, which
-# would start one here too, is refused while the cluster's answers (docker-compose.cluster.yml has its address).
-if [ "$target" = dev ] && [ "$in_cluster" != true ] &&
-  docker run --rm --network host docker.io/library/alpine:3.22 nc -z -w 2 172.17.0.1 15000; then
-  echo "The cluster runs dev's broker: turn it off there before deploying $tag, which would start another" >&2
+# would start one here too, is refused.
+if [ "$target" = dev ] && [ "$in_cluster" != true ]; then
+  echo "The cluster runs dev's broker, and $tag would start another here" >&2
   exit 1
 fi
 

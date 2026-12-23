@@ -1,89 +1,16 @@
 # What changes in docker-compose.yml where the broker, its provider, Redis, the viewers, the logs, the metrics, Mosquitto
 # and the login run on the k3s cluster of the same host (nvor-labs/cluster, countdown/) instead of here. deploy-context.sh
 # adds it where config/<environment>.env has IN_CLUSTER=true: dev. The rest still runs here: the host's Fluent Bit
-# and Telegraf, and in front of it all home-stack's Caddy.
+# and Telegraf, and Mosquitto's way in from the tailnet.
 #
 # 172.17.0.1 is the host's address on Docker's default network. Containers reach it, and nothing off the host does: the
-# cluster takes these requests on ports 15000 to 15007 there.
+# cluster takes the logs, the metrics and MQTT on ports 15003 to 15005 there.
 
 services:
   # The ways in to the cluster, each in the place of a service that moved there: it passes each connection on. It keeps
-  # the service's name, networks, ports and labels, so what uses it sees no difference. It's healthy once it listens,
-  # whether or not the cluster answers, so that a deploy here doesn't depend on what runs there. They're written out in
-  # full, as Compose before v5 ignores a !reset or !override in what a YAML anchor merges in.
-  countdown-server:
-    image: docker.io/alpine/socat:1.8.1.3
-    pull_policy: missing
-    entrypoint: !override [socat]
-    command: !override ["TCP4-LISTEN:5000,reuseaddr,fork,nodelay", "TCP4:172.17.0.1:15000,nodelay"]
-    user: "65534:65534"
-    init: true
-    read_only: true
-    cap_drop: [ALL]
-    security_opt: !override ["no-new-privileges:true"]
-    mem_limit: 64m
-    env_file: !reset []
-    environment: !reset {}
-    volumes: !reset []
-    tmpfs: !reset []
-    depends_on: !reset {}
-    healthcheck:
-      test: !override ["CMD", "nc", "-z", "127.0.0.1", "5000"]
-
-  # sqlite-web, on the broker's database, at DB_VIEWER_HOST. Only the cluster runs it, so docker-compose.yml has nothing of
-  # it, and this is all there is here. The credentials in the database are encrypted, but the rest (postcodes, places,
-  # pairing tokens) isn't for everyone who can sign in, so it's for the group `admins`: that rule is in the settings of
-  # the cluster's Tinyauth (countdown/login.yaml there), which reads no labels.
-  db-viewer:
-    image: docker.io/alpine/socat:1.8.1.3
-    container_name: db-viewer
-    restart: unless-stopped
-    logging:
-      driver: json-file
-      options:
-        tag: "{{.Name}}"
-        max-size: 10m
-        max-file: "3"
-    networks: [edge]
-    entrypoint: [socat]
-    command: ["TCP4-LISTEN:8080,reuseaddr,fork,nodelay", "TCP4:172.17.0.1:15001,nodelay"]
-    user: "65534:65534"
-    init: true
-    read_only: true
-    cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
-    mem_limit: 64m
-    healthcheck:
-      test: ["CMD", "nc", "-z", "127.0.0.1", "8080"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 10s
-      start_interval: 1s
-    labels:
-      caddy: ${DB_VIEWER_HOST:?}
-      caddy.import: countdown_auth
-      caddy.reverse_proxy: "{{upstreams 8080}}"
-
-  redis-viewer:
-    image: docker.io/alpine/socat:1.8.1.3
-    pull_policy: missing
-    entrypoint: !override [socat]
-    command: !override ["TCP4-LISTEN:5540,reuseaddr,fork,nodelay", "TCP4:172.17.0.1:15002,nodelay"]
-    user: "65534:65534"
-    init: true
-    read_only: true
-    cap_drop: [ALL]
-    security_opt: !override ["no-new-privileges:true"]
-    mem_limit: 64m
-    env_file: !reset []
-    environment: !reset {}
-    volumes: !reset []
-    tmpfs: !reset []
-    depends_on: !reset {}
-    healthcheck:
-      test: !override ["CMD", "nc", "-z", "127.0.0.1", "5540"]
-
+  # the service's name, networks and ports, so what uses it sees no difference. It's healthy once it listens, whether or
+  # not the cluster answers, so that a deploy here doesn't depend on what runs there. They're written out in full, as
+  # Compose before v5 ignores a !reset or !override in what a YAML anchor merges in.
   victoria-logs:
     image: docker.io/alpine/socat:1.8.1.3
     pull_policy: missing
@@ -151,53 +78,33 @@ services:
           address="$$(ip -4 -o addr show dev tailscale0 | awk '{ sub("/.*", "", $$4); print $$4; exit }')";
           [ -n "$$address" ] && netstat -ltn | grep -qF " $$address:1883 "
 
-  countdown-tinyauth:
-    image: docker.io/alpine/socat:1.8.1.3
-    pull_policy: missing
-    entrypoint: !override [socat]
-    command: !override ["TCP4-LISTEN:3000,reuseaddr,fork,nodelay", "TCP4:172.17.0.1:15006,nodelay"]
-    user: "65534:65534"
-    init: true
-    read_only: true
-    cap_drop: [ALL]
-    security_opt: !override ["no-new-privileges:true"]
-    mem_limit: 64m
-    env_file: !reset []
-    environment: !reset {}
-    depends_on: !reset {}
-    healthcheck: !override
-      test: ["CMD", "nc", "-z", "127.0.0.1", "3000"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 10s
-      start_interval: 1s
-
-  # It keeps the volume, which it doesn't use: the cluster's Pocket ID has every user and passkey in there, and Docker's
-  # `volume prune` removes the ones no container has.
+  # Only here to keep its volume: the cluster's Pocket ID has every user and passkey in there, and Docker's `volume
+  # prune` removes the ones no container has.
   countdown-pocket-id:
-    image: docker.io/alpine/socat:1.8.1.3
+    image: docker.io/library/alpine:3.22
     pull_policy: missing
-    entrypoint: !override [socat]
-    command: !override ["TCP4-LISTEN:1411,reuseaddr,fork,nodelay", "TCP4:172.17.0.1:15007,nodelay"]
+    entrypoint: !override [sleep, infinity]
     user: "65534:65534"
     init: true
     read_only: true
     cap_drop: [ALL]
     security_opt: !override ["no-new-privileges:true"]
-    mem_limit: 64m
+    mem_limit: 16m
     env_file: !reset []
     environment: !reset {}
     volumes: !override ["pocket_id_data:/app/data:ro"]
+    networks: !override [default]
+    labels: !reset {}
     healthcheck: !override
-      test: ["CMD", "nc", "-z", "127.0.0.1", "1411"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 10s
-      start_interval: 1s
+      disable: true
 
   # Nothing turns this profile on.
+  countdown-server:
+    profiles: [in-cluster]
+  countdown-tinyauth:
+    profiles: [in-cluster]
+  redis-viewer:
+    profiles: !override [in-cluster]
   bikes-map-provider:
     profiles: [in-cluster]
   fluent-bit-otlp:

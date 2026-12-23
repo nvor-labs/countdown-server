@@ -56,10 +56,8 @@ x-victoria-urls: &victoria-urls
 # TAUTH_HOST and ID_HOST, with users and passkeys of its own. The reverse proxy is the part that differs, told apart by
 # two settings (config/<environment>.env):
 # - prod owns it: the `edge` profile starts Caddy here, and the network `edge` is created by this file;
-# - dev runs behind home-stack's Caddy, which is already on the external Docker network `edge`: no profile, and this
-#   file only joins that network.
-# The services and the snippet are named countdown-* and `(countdown_auth)` because on the home server they share the
-# edge network (and its DNS names) and Caddy's config with home-stack's own `tinyauth`, `pocket-id` and `(tinyauth)`.
+# - dev is on the home server's k3s cluster, whose Traefik has its own routes (nvor-labs/cluster, countdown/): no
+#   profile, and this file only joins the Docker network `edge` there.
 #
 # Tinyauth 5.x denied every OAuth user of an app restricted only by oauth.groups (issue #1016, closed upstream). Until
 # a Tinyauth release is tested without it, the OAuth whitelist `/.*/` is set globally and on each app; the group is the
@@ -637,7 +635,7 @@ services:
     security_opt: [no-new-privileges:true]
     mem_limit: 64m
 
-  # ---- The login (every environment) and the reverse proxy (profile `edge`: prod's own; dev uses home-stack's). ----
+  # ---- The login (every environment) and the reverse proxy (profile `edge`: prod's alone). ----
 
   # The only way to the Docker socket, for Caddy (to read the labels) and Tinyauth (to read its apps): read-only
   # endpoints (GET containers, networks, events, ...) and nothing that creates, execs or deletes. A `:ro` mount of the
@@ -775,7 +773,7 @@ services:
 
 
 networks:
-  # Prod creates it (EDGE_NETWORK_EXTERNAL=false, with the `edge` profile); dev joins home-stack's (true).
+  # Prod creates it (EDGE_NETWORK_EXTERNAL=false, with the `edge` profile); dev joins the host's (true).
   edge:
     name: edge
     external: ${EDGE_NETWORK_EXTERNAL:-false}
@@ -803,8 +801,8 @@ volumes:
       o: bind
       device: /opt/countdown-server/data
   # The phone wizards' bundles, a folder per release of the-max-mix: fetched again whenever one is missing, so nothing
-  # in it needs backing up. The broker writes it and the reverse proxy reads it: prod's Caddy here, and in dev
-  # home-stack's, which mounts this volume by its name (read-only, at /srv/wizard).
+  # in it needs backing up. The broker writes it and the reverse proxy reads it: prod's Caddy here. In dev the
+  # cluster serves this volume, which it has by its folder on the host.
   countdown_wizard:
     name: countdown_wizard
   # The Bikes tab's maps, a file per bike-share position: cut again whenever one is missing, so nothing in it needs
