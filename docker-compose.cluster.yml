@@ -171,6 +171,12 @@ services:
       start_period: 10s
       start_interval: 1s
 
+  # Off for now, while Mosquitto moves to the cluster: its healthcheck asks Mosquitto itself, unlike the others here, so
+  # a deploy fails on it while the cluster's doesn't answer. Without it nothing listens on port 1883 of the host's
+  # Tailscale address, so Devi has none of dev's tablets and containers. To turn it on again, delete this entry.
+  mosquitto-tailnet:
+    profiles: !override [in-cluster]
+
   # Nothing turns this profile on.
   bikes-map-provider:
     profiles: [in-cluster]

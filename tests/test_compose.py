@@ -202,7 +202,7 @@ def test_nothing_the_cluster_has_runs_in_compose_too(tmp_path):
     """Two brokers with the database open could corrupt it: in the cluster's place there are only ways in to it."""
     services = _in_cluster(tmp_path)
 
-    assert not {"bikes-map-provider", "fluent-bit-otlp", "redis"} & set(services)
+    assert not {"bikes-map-provider", "fluent-bit-otlp", "mosquitto-tailnet", "redis"} & set(services)
     for name in WAYS_IN:
         service = services[name]
         assert service["image"].startswith("docker.io/alpine/socat:"), name
@@ -224,7 +224,7 @@ def test_each_way_in_goes_to_a_port_of_its_own(tmp_path):
 
 
 def test_the_way_in_to_mosquitto_takes_telegraf_and_the_tailnet(tmp_path):
-    """It has none of Mosquitto's passwords or messages, only the socket mosquitto-tailnet connects to."""
+    """It has none of Mosquitto's passwords or messages, only the socket mosquitto-tailnet connects to when it's on."""
     service = _in_cluster(tmp_path)["mosquitto"]
 
     assert service["image"].startswith("docker.io/alpine/socat:")

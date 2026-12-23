@@ -644,7 +644,9 @@ their own). A change here to how one of them runs (its settings, secrets, volume
 has to be made there too. A release moves the version of this repository's images there with a pull request, which is
 yours to merge and for which `COUNTDOWN_API_BUMP_TOKEN` has to reach that repository too.
 
-The rest stays in Compose: Fluent Bit and Telegraf, which report on the host's containers.
+The rest stays in Compose: Fluent Bit and Telegraf, which report on the host's containers. `mosquitto-tailnet` is off for
+now, until the cluster's Mosquitto answers, so Devi doesn't get dev's tablets and containers
+(`docker-compose.cluster.yml` says how to turn it on again).
 `docker-compose.cluster.yml` puts a small forwarder in the place of each service that moved and is used from here, with the
 same name and labels, so Caddy works as in production. It reaches the cluster at 172.17.0.1, the host's address on
 Docker's network.
