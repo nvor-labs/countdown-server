@@ -112,7 +112,6 @@ def compose_services(image: str) -> dict[str, dict]:
 # on the host, like the real one).
 VOLUME_DIRECTORIES = {
     "broker_data": "./data",
-    "db_viewer_snapshot": "./db-viewer",
     "countdown_wizard": "./wizard",
     "countdown_bikes_map": "./bikes-map",
 }

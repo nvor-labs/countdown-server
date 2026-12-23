@@ -47,15 +47,13 @@ cp "$release/docker-compose.yml" docker-compose.yml
 cp "$release/config/$target.env" settings.env
 (umask 077 && cp "$secrets"/*.env .)
 edge_owned="$(sed -n 's/^EDGE_OWNED=//p' settings.env)"
-db_viewer="$(sed -n 's/^DB_VIEWER=//p' settings.env)"
 redis_viewer="$(sed -n 's/^REDIS_VIEWER=//p' settings.env)"
 mqtt="$(sed -n 's/^MQTT=//p' settings.env)"
 in_cluster="$(sed -n 's/^IN_CLUSTER=//p' settings.env)"
-# The compose profiles this environment runs: `edge` where it owns the reverse proxy, `db-viewer` where DB_VIEWER is on,
-# `redis-viewer` where REDIS_VIEWER is, `mqtt` where MQTT is.
+# The compose profiles this environment runs: `edge` where it owns the reverse proxy, `redis-viewer`
+# where REDIS_VIEWER is on, `mqtt` where MQTT is.
 profiles=""
 if [ "$edge_owned" = true ]; then profiles="edge"; fi
-if [ "$db_viewer" = true ]; then profiles="${profiles:+$profiles,}db-viewer"; fi
 if [ "$redis_viewer" = true ]; then profiles="${profiles:+$profiles,}redis-viewer"; fi
 if [ "$mqtt" = true ]; then profiles="${profiles:+$profiles,}mqtt"; fi
 (
@@ -166,7 +164,7 @@ fi
 # stopped for it, as a broker from an older release, still root, would go on adding files of root's. A named volume that
 # doesn't exist yet is left for Compose to make, with the owner the image gives it.
 broker_volumes=(-v "$host_dir/data:/volumes/broker_data")
-for volume in db_viewer_snapshot countdown_wizard countdown_bikes_map; do
+for volume in countdown_wizard countdown_bikes_map; do
   if docker volume inspect "$volume" >/dev/null 2>&1; then broker_volumes+=(-v "$volume:/volumes/$volume"); fi
 done
 # shellcheck disable=SC2016  # expanded by the container's shell

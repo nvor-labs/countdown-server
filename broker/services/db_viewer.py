@@ -1,4 +1,4 @@
-"""The dev db-viewer's copy of the database: sqlite-web (docker-compose.yml's `db-viewer`) reads it, not the database.
+"""The dev db-viewer's copy of the database: sqlite-web (on the cluster) reads it, not the database.
 
 The database is the broker's alone and in WAL mode (db.py), and every reader of a WAL database writes the -shm file
 beside it, which sqlite-web (a user of its own, on a read-only mount) can't. So where DB_VIEWER is on (settings.env:

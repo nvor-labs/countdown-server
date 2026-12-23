@@ -63,7 +63,7 @@ def test_only_the_broker_mounts_the_database():
     """The broker is the database's only owner: the providers ask it over its internal API (broker/routes/internal).
 
     So SQLite can run in WAL mode, which a reader on a read-only mount can't read, and no provider holds a lock the
-    broker's writes wait for. Nor does the db-viewer: it reads the broker's copy (below).
+    broker's writes wait for. Nor does the db-viewer: it reads the broker's copy.
     """
     assert _mounts_of("broker_data") == {"countdown-server"}
     assert "broker_data:/app/data" in COMPOSE["services"]["countdown-server"]["volumes"]
@@ -111,26 +111,6 @@ def test_the_broker_stops_by_itself_before_docker_would_kill_it():
     graceful_timeout = runpy.run_path(str(ROOT / "gunicorn.conf.py"))["graceful_timeout"]
     stop_grace_period = COMPOSE["services"]["countdown-server"]["stop_grace_period"]
     assert graceful_timeout < int(stop_grace_period.removesuffix("s"))
-
-
-def test_the_database_viewer_runs_only_in_its_profile_and_cannot_write():
-    """Off unless deploy-context.sh turns its profile on (DB_VIEWER), and read-only twice: the mount and the flag.
-
-    It reads the copy the broker makes for it (services/db_viewer.py), in a volume of its own, at the path the image's
-    command opens (/app/data/broker.db): a WAL database can't be read on a read-only mount, and the live one is the
-    broker's alone. It starts once the broker is healthy, which has made the first copy by then.
-    """
-    viewer = COMPOSE["services"]["db-viewer"]
-    assert viewer["profiles"] == ["db-viewer"]
-    assert viewer["volumes"] == ["db_viewer_snapshot:/app/data:ro"]
-    assert "db_viewer_snapshot:/app/db-viewer" in COMPOSE["services"]["countdown-server"]["volumes"]
-    assert _mounts_of("db_viewer_snapshot") == {"countdown-server", "db-viewer"}
-    assert COMPOSE["volumes"]["db_viewer_snapshot"]["name"] == "db_viewer_snapshot"
-    assert viewer["depends_on"] == {"countdown-server": {"condition": "service_healthy"}}
-    assert "/app/data/broker.db" in (ROOT / "sqlite-web" / "Dockerfile").read_text()
-    assert viewer["labels"]["caddy.import"] == "countdown_auth"
-    assert viewer["labels"]["tinyauth.apps.db.oauth.groups"] == "admins"
-    assert "--read-only" in (ROOT / "sqlite-web" / "Dockerfile").read_text()
 
 
 def test_the_redis_viewer_runs_only_in_its_profile_behind_the_admins_login():
@@ -186,7 +166,7 @@ def test_compose_takes_the_file_with_the_env_files_the_deploy_fetches(tmp_path, 
     assert "MQTT_DEVI_PASSWORD" not in environment
 
 
-WAYS_IN = ("countdown-server", "db-viewer", "redis-viewer", "victoria-logs", "victoria-metrics")
+WAYS_IN = ("countdown-server", "redis-viewer", "victoria-logs", "victoria-metrics")
 # The login's, with the port each is called on.
 LOGIN = {"countdown-tinyauth": "3000", "countdown-pocket-id": "1411"}
 
@@ -218,9 +198,26 @@ def test_nothing_the_cluster_has_runs_in_compose_too(tmp_path):
 def test_each_way_in_goes_to_a_port_of_its_own(tmp_path):
     services = _in_cluster(tmp_path)
 
-    commands = [json.dumps(services[name]) for name in (*WAYS_IN, "mosquitto", *LOGIN)]
+    commands = [json.dumps(services[name]) for name in (*WAYS_IN, "db-viewer", "mosquitto", *LOGIN)]
     ports = [set(re.findall(r"TCP4:172\.17\.0\.1:(\d+)", command)) for command in commands]
-    assert ports == [{"15000"}, {"15001"}, {"15002"}, {"15003"}, {"15004"}, {"15005"}, {"15006"}, {"15007"}]
+    assert ports == [{"15000"}, {"15002"}, {"15003"}, {"15004"}, {"15001"}, {"15005"}, {"15006"}, {"15007"}]
+
+
+def test_the_database_viewer_is_only_on_the_cluster_and_behind_the_login(tmp_path):
+    """The group it's for is in Tinyauth's settings there."""
+    assert "db-viewer" not in COMPOSE["services"]
+    viewer = _in_cluster(tmp_path)["db-viewer"]
+
+    assert viewer["image"].startswith("docker.io/alpine/socat:")
+    assert "volumes" not in viewer
+    assert set(viewer["networks"]) == {"edge"}
+    assert "ports" not in viewer
+    assert viewer["command"][0].startswith("TCP4-LISTEN:8080,")
+    assert viewer["labels"] == {
+        "caddy": "db.countdown.build",
+        "caddy.import": "countdown_auth",
+        "caddy.reverse_proxy": "{{upstreams 8080}}",
+    }
 
 
 def test_the_way_in_to_mosquitto_takes_telegraf_and_the_tailnet(tmp_path):
@@ -518,6 +515,8 @@ def test_a_deploy_hands_the_brokers_volumes_to_the_images_user():
     ]
     made = re.search(r"install -d -o broker -g broker (.+)", dockerfile)
     assert made
-    assert {f"/app/{path}" if path[0] != "/" else path for path in made[1].split()} == {path for _, path, *_ in mounts}
+    # Dev's broker writes the database viewer's copy in /app/db-viewer, where only the cluster mounts a volume.
+    directories = {path for _, path, *_ in mounts} | {"/app/db-viewer"}
+    assert {f"/app/{path}" if path[0] != "/" else path for path in made[1].split()} == directories
     for volume, *_ in mounts:
         assert volume in script.split("broker_volumes=", 1)[1], volume

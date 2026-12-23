@@ -5,10 +5,9 @@
   // dependencies` PR grouping every manager's updates, major ones included. Security fixes still come as their own PRs,
   // at any time. config:recommended finds the package files itself: uv.lock, package.json and package-lock.json
   // (Biome), .tool-versions (uv and Python, which the Dockerfiles' uv and python images take from it), every
-  // Dockerfile, docker-compose.yml, sqlite-web/requirements.txt (pinned with hashes, which Renovate updates too),
-  // infra/cloudflare's Terraform providers and tflint plugin, and the workflows' actions. pyproject.toml gives its
-  // dependencies no versions, so there is nothing in it to bump: uv.lock moves as a whole when Renovate
-  // relocks it. It ignores vendor/: countdown-api's submodule is bumped by bump-countdown-api.yml.
+  // Dockerfile, docker-compose.yml, infra/cloudflare's Terraform providers and tflint plugin, and the workflows'
+  // actions. pyproject.toml gives its dependencies no versions, so there is nothing in it to bump: uv.lock moves as a
+  // whole when Renovate relocks it. It ignores vendor/: countdown-api's submodule is bumped by bump-countdown-api.yml.
   //
   // This file adds only what is this repository's own: cloning the submodule, the pre-commit manager and Terraform's
   // version in cloudflare.yml.

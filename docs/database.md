@@ -212,7 +212,7 @@ WAL's index, which every reader writes). Hence:
 
 - **No reader on a read-only mount.** A WAL reader has to write `-shm`, so the read-only mounts the providers had are
   gone. The dev db-viewer reads a copy instead: the broker writes one every minute (`services/db_viewer.py`, started
-  by `gunicorn.conf.py`) into the `db_viewer_snapshot` volume, which the viewer mounts read-only.
+  by `gunicorn.conf.py`) into a volume which the viewer mounts read-only.
 - **Copies use the backup API.** `broker.db` alone can be missing the latest commits, which may still be in `-wal`. A
   copy is made with SQLite's backup API, which reads both as one transaction, and is then switched out of WAL mode so
   it is a single file (`db.copy_to`): the pre-migration copies (`broker.db.bak-<revision>`) and the db-viewer's are made
