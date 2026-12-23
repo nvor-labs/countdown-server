@@ -187,6 +187,8 @@ def test_compose_takes_the_file_with_the_env_files_the_deploy_fetches(tmp_path, 
 
 
 WAYS_IN = ("countdown-server", "db-viewer", "redis-viewer", "victoria-logs", "victoria-metrics")
+# The login's, with the port each is called on.
+LOGIN = {"countdown-tinyauth": "3000", "countdown-pocket-id": "1411"}
 
 
 def _in_cluster(tmp_path: Path) -> dict[str, dict]:
@@ -216,9 +218,9 @@ def test_nothing_the_cluster_has_runs_in_compose_too(tmp_path):
 def test_each_way_in_goes_to_a_port_of_its_own(tmp_path):
     services = _in_cluster(tmp_path)
 
-    commands = [json.dumps(services[name]) for name in (*WAYS_IN, "mosquitto")]
+    commands = [json.dumps(services[name]) for name in (*WAYS_IN, "mosquitto", *LOGIN)]
     ports = [set(re.findall(r"TCP4:172\.17\.0\.1:(\d+)", command)) for command in commands]
-    assert ports == [{"15000"}, {"15001"}, {"15002"}, {"15003"}, {"15004"}, {"15005"}]
+    assert ports == [{"15000"}, {"15001"}, {"15002"}, {"15003"}, {"15004"}, {"15005"}, {"15006"}, {"15007"}]
 
 
 def test_the_way_in_to_mosquitto_takes_telegraf_and_the_tailnet(tmp_path):
@@ -231,6 +233,22 @@ def test_the_way_in_to_mosquitto_takes_telegraf_and_the_tailnet(tmp_path):
     script = service["entrypoint"][-1]
     assert "TCP4-LISTEN:1883," in script
     assert "UNIX-LISTEN:/run/mosquitto/mosquitto.sock," in script
+
+
+def test_the_login_has_only_ways_in_and_pocket_ids_volume_stays_in_use(tmp_path):
+    """Docker's `volume prune` removes a volume no container has, and this one has every passkey."""
+    services = _in_cluster(tmp_path)
+
+    for name, port in LOGIN.items():
+        service = services[name]
+        assert service["image"].startswith("docker.io/alpine/socat:"), name
+        assert not {"environment", "depends_on"} & set(service), name
+        assert set(service["labels"]) == set(COMPOSE["services"][name]["labels"]), name
+        assert "edge" in service["networks"], name
+        assert service["command"][0].startswith(f"TCP4-LISTEN:{port},"), name
+    assert "volumes" not in services["countdown-tinyauth"]
+    volumes = services["countdown-pocket-id"]["volumes"]
+    assert [(volume["source"], volume["read_only"]) for volume in volumes] == [("pocket_id_data", True)]
 
 
 def test_what_is_left_in_compose_is_published_to_the_host_alone(tmp_path):
