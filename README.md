@@ -637,19 +637,21 @@ its own database, when a start has a migration to run (see [Backups](#backups)).
 
 ### Dev on the cluster
 
-On dev, the broker, the bikes map provider, Redis, the two viewers, VictoriaLogs, VictoriaMetrics and Mosquitto run on the
-home server's k3s cluster (`IN_CLUSTER=true`), from [cluster](https://github.com/nvor-labs/cluster)'s `countdown/`, on the
-same data directories (Mosquitto keeps its own). A change here to how one of them runs (its settings, secrets, volumes or
-ports) has to be made there too. A release moves their version there with a pull request, which is yours to merge and for
-which `COUNTDOWN_API_BUMP_TOKEN` has to reach that repository too.
+On dev, the broker, the bikes map provider, Redis, the two viewers, VictoriaLogs, VictoriaMetrics, Mosquitto, Tinyauth
+and Pocket ID run on the home server's k3s cluster (`IN_CLUSTER=true`), from
+[cluster](https://github.com/nvor-labs/cluster)'s `countdown/`, on the same data directories (Mosquitto and Tinyauth keep
+their own). A change here to how one of them runs (its settings, secrets, volumes or ports, or Tinyauth's access rules)
+has to be made there too. A release moves the version of this repository's images there with a pull request, which is
+yours to merge and for which `COUNTDOWN_API_BUMP_TOKEN` has to reach that repository too.
 
-The rest stays in Compose: the login, and Fluent Bit and Telegraf, which report on the host's containers.
+The rest stays in Compose: Fluent Bit and Telegraf, which report on the host's containers.
 `docker-compose.cluster.yml` puts a small forwarder in the place of each service that moved and is used from here, with the
-same name and labels, so Caddy and the login work as in production. It reaches the cluster at 172.17.0.1, the host's address
-on Docker's network.
+same name and labels, so Caddy works as in production. It reaches the cluster at 172.17.0.1, the host's address on
+Docker's network.
 
 **Never run a broker in Compose on dev while the cluster runs one:** two with the database open can corrupt it. A deploy of a
-release from before the move is refused while the cluster's answers.
+release from before the move is refused while the cluster's answers. Pocket ID guards its own data: a second one stops at
+once.
 
 ### Promoting to production
 
@@ -777,7 +779,7 @@ a single file, not in WAL mode. To an image from before the database went to WAL
 
 `deploy-context.sh` tars Pocket ID's volume into `/opt/countdown-server/backups/` before each
 deploy (the newest 5 are kept); copy that folder off the host, since one disk failure takes both. To restore, stop
-`pocket-id`, extract a tarball into the volume (`docker run --rm -v pocket_id_data:/data -v "$PWD/backups:/backup"
+`pocket-id` (on dev, by turning its Deployment's `replicas` to 0 in cluster), extract a tarball into the volume (`docker run --rm -v pocket_id_data:/data -v "$PWD/backups:/backup"
 alpine sh -c 'tar -xzf /backup/<file> -C /data && chown -R 65532:65532 /data'`) and start it again: Pocket ID runs as
 65532 and won't start on data it can't write, and older backups were taken with the files owned by 1000. Caddy's certificates are in the `caddy_data` volume: never remove it
 (`docker compose down -v` would), or Caddy re-requests every certificate and hits Let's Encrypt's rate limits.
