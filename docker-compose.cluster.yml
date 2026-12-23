@@ -125,6 +125,16 @@ services:
     healthcheck:
       test: !override ["CMD-SHELL", "nc -z 127.0.0.1 1883 && test -S /run/mosquitto/mosquitto.sock"]
 
+  # It runs as in docker-compose.yml, but is healthy once it listens, like the others here. There its healthcheck asks
+  # Mosquitto itself, so a deploy here would fail while the cluster's doesn't answer.
+  mosquitto-tailnet:
+    healthcheck:
+      test: !override
+        - CMD-SHELL
+        - >-
+          address="$$(ip -4 -o addr show dev tailscale0 | awk '{ sub("/.*", "", $$4); print $$4; exit }')";
+          [ -n "$$address" ] && netstat -ltn | grep -qF " $$address:1883 "
+
   countdown-tinyauth:
     image: docker.io/alpine/socat:1.8.1.3
     pull_policy: missing
@@ -170,12 +180,6 @@ services:
       retries: 3
       start_period: 10s
       start_interval: 1s
-
-  # Off for now, while Mosquitto moves to the cluster: its healthcheck asks Mosquitto itself, unlike the others here, so
-  # a deploy fails on it while the cluster's doesn't answer. Without it nothing listens on port 1883 of the host's
-  # Tailscale address, so Devi has none of dev's tablets and containers. To turn it on again, delete this entry.
-  mosquitto-tailnet:
-    profiles: !override [in-cluster]
 
   # Nothing turns this profile on.
   bikes-map-provider:

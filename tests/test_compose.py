@@ -202,7 +202,7 @@ def test_nothing_the_cluster_has_runs_in_compose_too(tmp_path):
     """Two brokers with the database open could corrupt it: in the cluster's place there are only ways in to it."""
     services = _in_cluster(tmp_path)
 
-    assert not {"bikes-map-provider", "fluent-bit-otlp", "mosquitto-tailnet", "redis"} & set(services)
+    assert not {"bikes-map-provider", "fluent-bit-otlp", "redis"} & set(services)
     for name in WAYS_IN:
         service = services[name]
         assert service["image"].startswith("docker.io/alpine/socat:"), name
@@ -224,7 +224,7 @@ def test_each_way_in_goes_to_a_port_of_its_own(tmp_path):
 
 
 def test_the_way_in_to_mosquitto_takes_telegraf_and_the_tailnet(tmp_path):
-    """It has none of Mosquitto's passwords or messages, only the socket mosquitto-tailnet connects to when it's on."""
+    """It has none of Mosquitto's passwords or messages, only the socket mosquitto-tailnet connects to."""
     service = _in_cluster(tmp_path)["mosquitto"]
 
     assert service["image"].startswith("docker.io/alpine/socat:")
@@ -358,6 +358,39 @@ def test_the_listener_waits_for_tailscale_to_be_up(tmp_path, before):
     lines = _tailnet_listener(tmp_path, ip).splitlines()
 
     assert [line.split()[0] for line in lines if line.split()[0] in {"sleep", "socat"}] == ["sleep", "socat"]
+
+
+@pytest.mark.parametrize(
+    ("listening", "is_healthy"),
+    [
+        ("192.0.2.7:1883", True),
+        # Not up yet, and others' ports: the same one elsewhere, and one that only starts the same.
+        ("", False),
+        ("127.0.0.1:1883", False),
+        ("192.0.2.7:18830", False),
+    ],
+)
+def test_on_dev_the_way_in_from_the_tailnet_is_healthy_once_it_listens(tmp_path, listening, is_healthy):
+    """Whether or not the cluster's Mosquitto answers, as the other ways in are: a deploy doesn't depend on it.
+
+    It connects to nothing, so it asks the same whatever is behind the port.
+    """
+    kind, script = _in_cluster(tmp_path)["mosquitto-tailnet"]["healthcheck"]["test"]
+    assert kind == "CMD-SHELL"
+    netstat = f'[ "$*" = "-ltn" ] && echo "tcp        0      0 {listening}          0.0.0.0:*               LISTEN"'
+    for name, stand_in in {"ip": ON_THE_TAILNET, "netstat": netstat, "socat": "exit 1", "nc": "exit 1"}.items():
+        (tmp_path / name).write_text(f"#!/bin/sh\n{stand_in}\n")
+        (tmp_path / name).chmod(0o755)
+
+    result = subprocess.run(  # noqa: S603 -- the compose file's own command
+        ["/bin/sh", "-c", script.replace("$$", "$")],
+        env={"PATH": f"{tmp_path}:{os.environ['PATH']}"},
+        capture_output=True,
+        check=False,
+        timeout=20,
+    )
+
+    assert (result.returncode == 0) == is_healthy
 
 
 def test_caddy_has_every_variable_the_labels_read_from_its_environment():
