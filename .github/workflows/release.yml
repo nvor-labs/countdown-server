@@ -217,14 +217,12 @@ jobs:
   # here. A target's environment holds its host's secrets (DEPLOY_HOST and the rest). DNS is not part of a release: it
   # is applied on its own (cloudflare.yml).
   # Dev, through the host's Docker daemon (deploy-compose.yml): one job fetches the secrets from OpenBao and deploys
-  # what dev still runs in Docker. It starts with the builds rather than after them, so joining the tailnet and
-  # fetching the secrets (~35s) happen while they run, and deploy-context.sh waits for the tag's image in the registry
-  # (wait_for_images) before it pulls, where the environment runs it in Docker. A re-run of a whole release finds the
-  # first attempt's tag already there and may deploy that before the new builds are joined: run deploy-compose.yml by
-  # hand afterwards if that matters.
+  # what dev still runs in Docker. None of that is this repository's image, so nothing here would wait for it. It runs
+  # after the image is built all the same: this job records a deployment to dev, which promote.yml takes as proof that
+  # the release was deployed, and a release whose image failed to build must not have one.
   deploy-dev:
     name: deploy (dev)
-    needs: tag
+    needs: [tag, image]
     uses: ./.github/workflows/deploy-compose.yml
     # The deploy job (below) asks for id-token: write, to log in to OpenBao and join the tailnet with GitHub's OIDC token, so its caller grants it too.
     permissions:
