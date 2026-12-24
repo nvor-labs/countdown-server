@@ -1,4 +1,7 @@
-"""The routes in docker-compose.yml's labels (caddy-docker-proxy makes Caddyfile of them) and the access rules."""
+"""The routes in docker-compose.yml's labels (Caddyfile, as caddy-docker-proxy made of them) and the access rules.
+
+Nothing runs caddy-docker-proxy any more: the labels are the record of the routes, which the clusters' have to match.
+"""
 
 import re
 from fnmatch import fnmatchcase
@@ -114,15 +117,14 @@ def test_the_phone_wizards_are_served_by_caddy_from_their_volume_behind_the_logi
     assert not [rule.rule for rule in app.url_map.iter_rules() if rule.rule.startswith("/wizard")]
 
 
-def test_the_broker_writes_the_wizards_volume_and_caddy_only_reads_it():
+def test_the_broker_alone_writes_the_wizards_volume():
     assert "countdown_wizard:/srv/wizard" in SERVICES["countdown-server"]["volumes"]
-    assert "countdown_wizard:/srv/wizard:ro" in SERVICES["caddy"]["volumes"]
-    # By a fixed name, which home-stack's Caddy mounts it by in dev.
+    # By a fixed name, which whatever serves it (a reverse proxy, read-only) finds it by.
     assert COMPOSE["volumes"]["countdown_wizard"] == {"name": "countdown_wizard"}
     mounted = [
         name for name, service in SERVICES.items() if any("countdown_wizard" in v for v in service.get("volumes", []))
     ]
-    assert mounted == ["countdown-server", "caddy"]
+    assert mounted == ["countdown-server"]
 
 
 def test_the_wizards_folder_is_where_the_broker_unpacks_by_default(app, monkeypatch):

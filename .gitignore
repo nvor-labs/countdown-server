@@ -1,7 +1,6 @@
 # Env files with real secrets, on the host or for local development. Only the .example files in secrets/ are committed.
 /.env
 /broker.env
-/caddy.env
 /internal.env
 /tinyauth.env
 /pocket-id.env
