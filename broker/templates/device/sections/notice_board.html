@@ -20,37 +20,37 @@
         >
         <p id="postcode_hint" class="form-hint">Picks the local notices, in the UK, Norway or the US.</p>
     </div>
-    {# A Norwegian notice board's household address (NoticeBoardAddress), for its bin collection days: shown only for a
-       Norwegian postcode, and emptied when the postcode changes, as saving a new postcode clears it. #}
-    <div class="form-group" id="address_group" {%- if config.postcode | length != 4 %} hidden{% endif %}>
+    {# The notice board's household address (NoticeBoardAddress), for its bin collection days: for any postcode, with
+       its town typed only outside Norway, where Kartverket has it. Both are emptied when the postcode changes, as
+       saving a new postcode clears the address (notice_board.js). #}
+    <div class="form-group" id="address_group" {%- if not config.postcode %} hidden{% endif %}>
         <label for="address">Address (for bin collection)</label>
         <input
             type="text"
             id="address"
             name="address"
-            value="{{ notice_address.street ~ ' ' ~ notice_address.house_number if notice_address else '' }}"
-            placeholder="e.g. Thorvald Meyers gate 10"
+            value="{{ notice_address_text }}"
+            placeholder="e.g. Thorvald Meyers gate 10 or 34 Queen's Row"
             autocomplete="address-line1"
             maxlength="120"
             aria-describedby="address_hint"
         >
         <p id="address_hint" class="form-hint">
-            {%- if notice_address %}Saved as {{ notice_address.street }} {{ notice_address.house_number }}, {{ config.postcode }} {{ notice_address.city }}. {% endif -%}
-            The street and house number, checked with Kartverket, for the next bin collection day.
+            {%- if notice_address %}Saved as {{ notice_address_text }}, {% if config.postcode | length == 4 %}{{ config.postcode }} {{ notice_address.city }}{% else %}{{ notice_address.city }} {{ config.postcode }}{% endif %}. {% endif -%}
+            The street and house number, for the next bin collection day: checked with Kartverket in Norway, and with Binable anywhere else.
         </p>
     </div>
-    <script>
-    (() => {
-        // The address is only for a Norwegian postcode (four digits), and a new postcode's address is typed afresh.
-        const postcode = document.getElementById("postcode");
-        const group = document.getElementById("address_group");
-        const address = document.getElementById("address");
-        const saved = postcode.value.trim();
-        postcode.addEventListener("input", () => {
-            const typed = postcode.value.trim();
-            group.hidden = !/^[0-9]{4}$/.test(typed);
-            if (typed !== saved) address.value = "";
-        });
-    })();
-    </script>
+    <div class="form-group" id="address_city_group" {%- if not config.postcode or config.postcode | length == 4 %} hidden{% endif %}>
+        <label for="address_city">Town or city</label>
+        <input
+            type="text"
+            id="address_city"
+            name="address_city"
+            value="{{ notice_address.city if notice_address else '' }}"
+            placeholder="e.g. London or New York"
+            autocomplete="address-level2"
+            maxlength="80"
+        >
+    </div>
 </section>
+<script src="{{ url_for('static', filename='notice_board.js') }}"></script>

@@ -36,7 +36,7 @@ from countdown_api.models import (
 
 from broker.clients import weather
 from broker.services import household_address, renderer_config, stops, weather_place
-from broker.services.postcodes import normalize_postcode
+from broker.services.postcodes import normalize_postcode, postcode_country
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -57,7 +57,7 @@ class PlaceUnavailableError(SectionUnavailableError):
 
 
 class AddressUnavailableError(SectionUnavailableError):
-    """A household address that Kartverket can't be asked about right now."""
+    """A household address that Kartverket, or outside Norway Binable, can't be asked about right now."""
 
     reason = "the address can't be checked just now"
 
@@ -108,25 +108,27 @@ def _weather(config: DeviceConfig, value: Weather) -> str | None:
 
 
 def _notice_board(config: DeviceConfig, value: NoticeBoard) -> str | None:
-    """Save the postcode and, for a Norwegian one, the household address, as Kartverket has it.
+    """Save the postcode and the household address (household_address.sent).
 
-    An address that isn't the one saved is looked up by its street and house number in the postcode (its city is
-    Kartverket's, whatever was sent), and saved only when exactly one matches. A new postcode clears the saved one; a
-    device that doesn't know the address yet sends none, and keeps it.
+    In Norway an address that isn't the one saved is looked up by its street and house number in the postcode (its
+    city is Kartverket's, whatever was sent), and saved only when exactly one matches. Elsewhere it is saved as sent,
+    and only when Binable has bin collection days for it. A new postcode clears the saved one; a device that doesn't
+    know the address yet sends none, and keeps it.
     """
     postcode = normalize_postcode(value.postcode or "")
     if postcode is None:
         return "the postcode must be a UK or a Norwegian one, or a US ZIP code"
-    if "address" not in value.model_fields_set:
-        text = None
-    else:
-        text = household_address.text_of(value.address) if value.address else ""
     try:
-        address = household_address.posted(config, postcode, text)
+        if "address" in value.model_fields_set:
+            address = household_address.sent(config, postcode, value.address)
+        else:
+            address = household_address.kept(config, postcode)
     except household_address.AddressNotFoundError as error:
         if error.several:
             return "more than one address in the postcode matches: give the house number, and its letter if it has one"
-        return "no address in the postcode matches: give the street and house number as on the letterbox"
+        if postcode_country(postcode) == "NO":
+            return "no address in the postcode matches: give the street and house number as on the letterbox"
+        return "no bin collection days are known for this address: check the street, house number and town"
     except household_address.AddressUnavailableError as error:
         raise AddressUnavailableError from error
     household_address.store(config, address)

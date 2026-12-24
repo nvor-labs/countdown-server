@@ -252,16 +252,38 @@ def test_a_norwegian_address_has_its_households_stored_bin_collection_days(app, 
     assert bins.found
 
 
-@pytest.mark.parametrize("missing", ["an address", "a norwegian postcode", "stored days"])
-def test_bins_are_null_without_a_norwegian_address_or_its_stored_days(app, client, device, missing):
+def test_a_uk_address_has_its_households_stored_bin_collection_days(app, client, device):
+    # The Shard, a public landmark where no one lives, with days made up in the shape of bins.json's.
+    address = {"street": "London Bridge Street", "house_number": "32", "city": "London"}
+    days = {
+        **BINS["addresses"][0]["value"],
+        "provider": "London Borough of Southwark",
+        "collections": [{"fraction": "residualWaste", "dates": ["2026-12-28", "2027-01-04"]}],
+    }
+    board = {"postcode": "SE1 9SG", "country": "GB", "address": address}
+    store = _stored(app, device, {**PANELS["config"], "notice_board": board})
+    store[store_keys.bins("London Bridge Street|32|SE1 9SG|London")] = json.dumps(days)
+
+    notices = client.get("/api/devices/notices", headers=_auth()).get_json()
+
+    assert notices["bins"] == days
+    bins = DeviceNotices.model_validate(notices).bins
+    assert bins is not None
+    assert bins.found
+
+
+@pytest.mark.parametrize("missing", ["an address", "its postcode", "a postcode", "stored days"])
+def test_bins_are_null_without_an_address_in_its_postcode_or_its_stored_days(app, client, device, missing):
     store = _stored(app, device, _oslo())
     match missing:
         case "an address":
             _stored(app, device, _oslo(notice_board={"postcode": NORWAY["postcode"], "country": "NO", "address": None}))
-        case "a norwegian postcode":
-            # An address only counts with a Norwegian postcode, whatever the config says.
+        case "its postcode":
+            # The days are kept by the address in its notice board's postcode: in another, they're another home's.
             board = {"postcode": "SW1A 1AA", "country": "GB", "address": OSLO_ADDRESS}
             _stored(app, device, _oslo(notice_board=board))
+        case "a postcode":
+            _stored(app, device, _oslo(notice_board={"postcode": None, "country": None, "address": OSLO_ADDRESS}))
         case "stored days":
             del store[BINS["addresses"][1]["key"]]  # the bins provider hasn't got to it yet
 

@@ -11,7 +11,7 @@ from cryptography.fernet import Fernet
 from flask.testing import FlaskClient
 
 from broker import create_app
-from broker.clients import pocket_id
+from broker.clients import binable, pocket_id
 from broker.db import db
 from broker.models import Device, DeviceConfig
 from broker.services import assignments, frame_record, pairing, render_jobs, renderer_config
@@ -52,6 +52,16 @@ def _forget_pocket_id_groups():
     pocket_id.forget_groups()
     yield
     pocket_id.forget_groups()
+
+
+@pytest.fixture(autouse=True)
+def _binable_is_never_asked(monkeypatch):
+    """Fail a test that would ask Binable about an address: each that saves one stands in for its answer."""
+
+    def asked(**_address):
+        pytest.fail("the test asked Binable: stand in for broker.clients.binable.has_collection_days")
+
+    monkeypatch.setattr(binable, "has_collection_days", asked)
 
 
 @pytest.fixture(scope="session")

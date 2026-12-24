@@ -204,9 +204,10 @@ order) and **`GET /api/devices/notices`** (`DeviceNotices`: TfL's line statuses 
 stops, Entur's situations at its Entur stops (`v1:notices:entur:<stop id>`); for a UK postcode, TfL's roads, the
 Environment Agency's flood warnings (`v1:notices:floods:<place>`), the Met Office's warnings and the bank holidays; for
 a Norwegian one, MET Norway's weather warnings whose area covers where it is (`v1:notices:metalerts`, for all of Norway,
-narrowed to its `v1:location:<place>` in both languages, as countdown's notice board narrows them) and, with its
-household's address set, its bin collection days (`v1:bins:<SHA1 of its v1:sub:address member>`); with TfL stops or
-a UK postcode, every Tube line's status, `v1:notices:tfl-network`; and with parcels switched on in its config, the
+narrowed to its `v1:location:<place>` in both languages, as countdown's notice board narrows them); for a postcode in
+any country with its household's address set, its bin collection days (`v1:bins:<SHA1 of its v1:sub:address member>`);
+with TfL stops or a UK postcode, every Tube line's status, `v1:notices:tfl-network`; and with parcels switched on in
+its config, the
 parcel provider's `v1:parcels:<device id>`, which its owner turns on in the tablet's Parcels section). Each value is
 answered as its provider stored it (the store contract's keys and schemas), not worded as notices; one that's missing,
 or that the contract's model won't read, is `null` (and so are the weather warnings while its place isn't known). A device that isn't paired is a `409`, and Redis being down a `503` with
@@ -384,12 +385,16 @@ looks and what it shows (`services/screen_defaults.py`), never its size, frame f
 brightness. Saving them again replaces them, and "Stop using them" goes back to the standard settings.
 
 Each screen's settings are at `/device/<id>` (and `/device` for the most recently paired one): departure stops (TfL and
-Entur), the weather place (an Open-Meteo search), a postcode for the notice board (and, for a Norwegian one, the
-household's address for its bin collection days, saved only when Kartverket's address register has exactly one match in
-the postcode, and cleared when the postcode changes), per-screen integration visibility,
+Entur), the weather place (an Open-Meteo search), a postcode for the notice board (and the household's address for its
+bin collection days, cleared when the postcode changes: in Norway saved only when Kartverket's address register has
+exactly one match in the postcode, and anywhere else as the owner types it, with its town, saved only when Binable has
+a bin collection day for it), per-screen integration visibility,
 language, style, clock format and name, and on an HD screen (1872x1404) how the weather is drawn. Connections and
 credentials for music, GitHub, Parcel and Energy live at `/account`, shared across screens; blank replacement
-secret fields keep the saved credentials. The Parcel API key also has a page of its own, `/account/parcel` (the
+secret fields keep the saved credentials. Binable (https://binable.app, `broker/clients/binable.py`) is asked about an
+address outside Norway once, as it's saved, with `BINABLE_API_KEY`: the key countdown's bins provider asks it for the
+collection days with. Unset, it is asked without one, at its anonymous limit of a handful of requests, after which an
+address can't be checked for a while. The Parcel API key also has a page of its own, `/account/parcel` (the
 contract's `connectParcelPage`): where to find the key, a box with a Paste button, and nothing else of the account. A
 touchscreen whose owner's account has no key shows a code that opens it on a phone. NRK is linked at `/account/nrk`
 (the contract's `connectNrkPage`): NRK has no sign-in for other apps, and its own asks a Cloudflare Turnstile check only
@@ -744,6 +749,9 @@ providers call the broker's internal API with), `redis.env`, `mqtt.env`, `mqtt-t
 passwords of Mosquitto's three users) and, where this repo runs the login, `tinyauth.env` and `pocket-id.env`); `.env.example` lists the broker's for local development. Settings
 that aren't secret are in `config/<environment>.env` and `docker-compose.yml`. The key the broker reads
 users' groups in Pocket ID with is `POCKET_ID_API_KEY` (`broker.env`), beside `POCKET_ID_URL` (a setting).
+`BINABLE_API_KEY` isn't in `secrets-map.json`: the broker gets it on the clusters, from the `binable` Secret
+countdown's bins provider reads there (`countdown/binable` in OpenBao, which this repository's roles can't read), and
+in Compose asks Binable without one.
 
 On every deploy, `deploy-compose.yml` runs the shared action `nvorkinn/.github/actions/openbao-secrets`, which logs in
 to OpenBao with the job's GitHub OIDC token as the role `countdown-server-dev` or `countdown-server-prod`. Each role is

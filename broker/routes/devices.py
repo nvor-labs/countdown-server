@@ -408,7 +408,7 @@ def put_config_section(device_id: str, section: str, *, by_device: bool) -> Resp
     validated with the device type's model (400 if it refuses it, or the value can't be saved); one the type doesn't
     have is a 404. A device saves its own config only as a paired touchscreen whose owner approves (403 otherwise);
     on the settings site, any device of the person's (auth.require_device_or_owner). 503 when a weather place can't
-    be checked with Open-Meteo right now, or an address with Kartverket.
+    be checked with Open-Meteo right now, or an address with Kartverket or Binable.
     """
     device = db.session.get_one(Device, device_id)
     if by_device and (refused := _refused_own_save(device)):
