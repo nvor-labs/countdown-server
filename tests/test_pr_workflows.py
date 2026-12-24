@@ -99,9 +99,10 @@ def test_every_image_is_built_when_its_build_context_or_the_scans_exceptions_cha
 
 
 def test_every_image_specific_exception_file_is_for_an_image():
+    """The scan reads .trivyignore.d/<image> where there is one. With none, as now, there is no folder either."""
     images = set(path_filters("images"))
-    exceptions = {path.name for path in (ROOT / ".trivyignore.d").iterdir()}
-    assert exceptions
+    folder = ROOT / ".trivyignore.d"
+    exceptions = {path.name for path in folder.iterdir()} if folder.is_dir() else set()
     assert exceptions <= images
 
 

@@ -35,13 +35,13 @@ jobs:
       # and the image job's config check to the same images).
       images: >-
         ${{ github.event_name != 'pull_request'
-        && '["caddy","fluent-bit","victoria-metrics","broker"]'
+        && '["broker"]'
         || steps.images.outputs.changes }}
       # The images also built and scanned on arm64, production's architecture, outside pull requests (the image job
       # builds every image on one architecture only): entries the image job's matrix adds as jobs of their own.
       arm64: >-
         ${{ github.event_name != 'pull_request'
-        && '[{"image":"broker","arch":"arm64"},{"image":"victoria-metrics","arch":"arm64"}]'
+        && '[{"image":"broker","arch":"arm64"}]'
         || '[]' }}
     steps:
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
@@ -82,24 +82,6 @@ jobs:
         if: github.event_name == 'pull_request'
         with:
           filters: |
-            # docker-compose.yml: its labels are the config Caddy serves (the plugin makes the Caddyfile of them).
-            caddy:
-              - '.github/workflows/tests.yml'
-              - '.trivyignore'
-              - '.trivyignore.d/caddy'
-              - 'caddy/**'
-              - 'docker-compose.yml'
-            fluent-bit:
-              - '.github/workflows/tests.yml'
-              - '.trivyignore'
-              - '.trivyignore.d/fluent-bit'
-              - 'fluent-bit/**'
-            victoria-metrics:
-              - '.github/workflows/tests.yml'
-              - '.trivyignore'
-              - '.trivyignore.d/victoria-metrics'
-              - 'victoria-metrics/**'
-              - 'scripts/check_vmui_dashboards.py'
             # What its Dockerfile copies, and what scripts/check_image_starts.py starts it with: compose's services
             # and dev's settings.
             broker:
@@ -258,27 +240,27 @@ jobs:
       - name: Check dependencies
         run: uv run --locked deptry .
 
-  # Builds the images and checks the config baked into each: on a pull request, the images the `changes` job found
-  # something for. Each is built on the architecture it ships for where that's one only (Caddy: only production runs
-  # it, on arm64, and the release builds it for arm64 only), else on amd64. Outside pull requests, the images production
-  # runs on arm64 are built and scanned there too (the `changes` job's arm64).
+  # Builds the images and checks each: on a pull request, the images the `changes` job found something for. There is
+  # one, the broker's: the rest of what runs is upstream's images, with their config in nvor-labs/cluster. It is built
+  # on amd64, and outside pull requests built and scanned on arm64 too, production's architecture (the `changes` job's
+  # arm64).
   image:
     name: test image (${{ matrix.image }}${{ matrix.arch == 'arm64' && ', arm64' || '' }})
     needs: changes
     # A matrix with nothing in it is an error, so with no image to build the job is skipped.
     if: needs.changes.outputs.images != '[]'
-    runs-on: ${{ (matrix.image == 'caddy' || matrix.arch == 'arm64') && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
         # Only the names: an `include` entry with an image's settings would put the image back when the list leaves it
-        # out, so the runner above, the build context below and the config check's arguments each go by the name.
+        # out, so the build context below and the config check's arguments each go by the name.
         image: ${{ fromJSON(needs.changes.outputs.images) }}
         # One value, so that an arm64 entry below matches no job and is added as one of its own.
         arch: [default]
         include: ${{ fromJSON(needs.changes.outputs.arm64) }}
     env:
-      # The broker's image is built from the repository's root, the others from their own directory.
+      # The broker's image is built from the repository's root; another would be from a directory of its name.
       CONTEXT: ${{ matrix.image == 'broker' && '.' || matrix.image }}
       CACHE_SCOPE: image-${{ matrix.image }}${{ matrix.arch == 'arm64' && '-arm64' || '' }}
     steps:
@@ -317,18 +299,8 @@ jobs:
           pending="$(docker run --rm "$base" sh -c 'apt-get update -qq && apt list --upgradable 2>/dev/null')"
           echo "upgrades=$(sha256sum <<< "$pending" | cut -c1-16)" | tee -a "$GITHUB_OUTPUT"
 
-      # The same for the Alpine images (APK_UPGRADES), whose base is the Dockerfile's last FROM.
-      - name: Pending Alpine upgrades
-        id: apk
-        if: matrix.image == 'caddy' || matrix.image == 'victoria-metrics'
-        run: |
-          base="$(awk '$1 == "FROM" && NF == 2 { b = $2 } END { print b }' "$CONTEXT/Dockerfile")"
-          pending="$(docker run --rm --entrypoint sh "$base" -c 'apk update -q && apk list --upgradable')"
-          echo "upgrades=$(sha256sum <<< "$pending" | cut -c1-16)" | tee -a "$GITHUB_OUTPUT"
-
       # Into the runner's Docker, for the steps below. Each image's layers are kept in the Actions cache (its own
-      # scope, every stage's: mode=max), so an image whose inputs haven't changed builds in seconds: without it every
-      # run compiled Caddy with xcaddy again (~60s of Go), though its versions are pinned and change only on a bump.
+      # scope, every stage's: mode=max), so an image whose inputs haven't changed builds in seconds.
       # Only pushes to main write it: a PR's layers would serve little more than that PR and crowd main's out.
       - name: Build image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
@@ -348,13 +320,12 @@ jobs:
             MTA_VERSION=${{ steps.geodata.outputs.mta }}
             LAMETRO_VERSION=${{ steps.geodata.outputs.lametro }}
             APT_UPGRADES=${{ steps.apt.outputs.upgrades }}
-            APK_UPGRADES=${{ steps.apk.outputs.upgrades }}
             UV_PYTHON=${{ env.UV_PYTHON }}
             UV_VERSION=${{ steps.uv.outputs.uv-version }}
 
       # Fixable HIGH/CRITICAL vulnerabilities in the image's OS packages, the broker's Python packages and the Go
-      # binaries inside the infra images, plus Dockerfile misconfigurations. Accepted findings live in .trivyignore
-      # (every image) and .trivyignore.d/<image> (this image), each with a reason and an expiry.
+      # binaries inside it, plus Dockerfile misconfigurations. Accepted findings live in .trivyignore (every image)
+      # and .trivyignore.d/<image> (this image), each with a reason and an expiry.
       - name: Scan image
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
@@ -370,22 +341,12 @@ jobs:
             || '.trivyignore' }}
           exit-code: "1"
 
-      # With the settings every image's environment would give it. The infra images have their program as the
-      # entrypoint, so an image's check is just its args.
+      # With the settings the image's environment would give it.
       - name: Check config
         env:
           IMAGE: ${{ matrix.image }}
         run: |
           case "$IMAGE" in
-            # The plugin is built in, and the binary runs.
-            caddy) check=(docker-proxy --help) ;;
-            # Both its configs: fluent-bit's and fluent-bit-otlp's.
-            fluent-bit)
-              docker run --rm countdown-server-fluent-bit --dry-run --config /fluent-bit/etc/otlp.yaml
-              check=(--dry-run --config /fluent-bit/etc/fluent-bit.yaml)
-              ;;
-            # Its flags; a step below starts it as compose does and checks the vmui dashboards baked into it.
-            victoria-metrics) check=(-dryRun) ;;
             # The broker itself: its CMD is overridden. Importing the submodule's code checks it was copied in and
             # installed, and making a verifier that the image's user can keep sigstore's trust root in its home, which
             # every new phone wizard needs (broker/clients/attestations.py). Offline, so it needs nothing from Sigstore.
@@ -402,15 +363,3 @@ jobs:
       - name: Start its services
         if: matrix.image == 'broker'
         run: python3 scripts/check_image_starts.py countdown-server-broker
-
-      # With the image's own CMD (loopback, host networking as in compose): every dashboard is served and every
-      # query in it parses.
-      - name: Check the vmui dashboards
-        if: matrix.image == 'victoria-metrics'
-        run: |
-          docker run --detach --name check-victoria-metrics --network host countdown-server-victoria-metrics
-          status=0
-          python3 scripts/check_vmui_dashboards.py http://127.0.0.1:8428 || status=$?
-          if [ "$status" -ne 0 ]; then docker logs check-victoria-metrics; fi
-          docker rm --force check-victoria-metrics > /dev/null
-          exit $status

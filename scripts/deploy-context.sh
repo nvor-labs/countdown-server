@@ -15,8 +15,8 @@
 # The database's pre-migration backup is the app's own (broker/db.py), and the broker's healthcheck is what `--wait`
 # waits on, so no command runs inside a container here.
 #
-# Every release builds all its images, so each deploy recreates every service that runs one (Caddy included: its sites
-# are cut off for a few seconds) and leaves alone only what is upstream's, pinned in docker-compose.yml, and unchanged.
+# Every release builds the broker's image, so each deploy recreates the services that run it and leaves alone what is
+# upstream's, pinned in docker-compose.yml, and unchanged.
 set -euo pipefail
 
 target="$1"
@@ -50,10 +50,8 @@ edge_owned="$(sed -n 's/^EDGE_OWNED=//p' settings.env)"
 redis_viewer="$(sed -n 's/^REDIS_VIEWER=//p' settings.env)"
 mqtt="$(sed -n 's/^MQTT=//p' settings.env)"
 in_cluster="$(sed -n 's/^IN_CLUSTER=//p' settings.env)"
-# The compose profiles this environment runs: `edge` where it owns the reverse proxy, `redis-viewer`
-# where REDIS_VIEWER is on, `mqtt` where MQTT is.
+# The compose profiles this environment runs: `redis-viewer` where REDIS_VIEWER is on, `mqtt` where MQTT is.
 profiles=""
-if [ "$edge_owned" = true ]; then profiles="edge"; fi
 if [ "$redis_viewer" = true ]; then profiles="${profiles:+$profiles,}redis-viewer"; fi
 if [ "$mqtt" = true ]; then profiles="${profiles:+$profiles,}mqtt"; fi
 (
@@ -68,6 +66,7 @@ if [ "$mqtt" = true ]; then profiles="${profiles:+$profiles,}mqtt"; fi
     cp "$release/docker-compose.cluster.yml" docker-compose.cluster.yml
     printf 'COMPOSE_FILE=docker-compose.yml:docker-compose.cluster.yml\n' >> .env
   fi
+  # Whose the Docker network `edge` is: this project's to create, or the host's to join.
   if [ "$edge_owned" = true ]; then
     printf 'EDGE_NETWORK_EXTERNAL=false\n' >> .env
   else
@@ -176,21 +175,22 @@ if [ -n "$not_the_brokers" ]; then
   echo "Handed the broker's data to $BROKER_USER"
 fi
 
-# --wait: the step ends once the containers are running, and healthy where they have a healthcheck (Caddy listening on
-# 443), so whatever runs after finds them serving, and a container that won't start fails the deploy. The services start
-# in the order of their depends_on (Caddy after the socket proxy). --remove-orphans takes down this project's containers
-# for services the release no longer has: a renamed service (tinyauth -> countdown-tinyauth) would otherwise leave the
-# old one running, and an old and a new Pocket ID would both write to pocket_id_data. --pull never, as the pull above has
-# just fetched every image: the release images' pull_policy: always would otherwise make `up` check and pull them all
-# again over SSH (about 15s a deploy).
+# --wait: the step ends once the containers are running, and healthy where they have a healthcheck (the broker
+# answering), so whatever runs after finds them serving, and a container that won't start fails the deploy. The services
+# start in the order of their depends_on (Telegraf after the socket proxy). --remove-orphans takes down this project's
+# containers for services the release no longer has: a renamed service (tinyauth -> countdown-tinyauth) would otherwise
+# leave the old one running, and an old and a new Pocket ID would both write to pocket_id_data. A service in a profile
+# that is off is not one of those: its container, if an earlier release started one, stays as it is. --pull never, as
+# the pull above has just fetched every image: the release image's pull_policy: always would otherwise make `up` check
+# and pull it again over SSH (about 15s a deploy).
 retry_lost_lease docker compose up -d --pull never --wait --wait-timeout 600 --remove-orphans
 docker compose ps
 
-# Every release pulls new tags of this project's images, so drop the older ones: of each, keep the tag just deployed and
-# the newest other one (to roll back to), and remove the rest along with its untagged layers. Only
-# ghcr.io/nvor-labs/countdown-server* is touched, and `docker image rm` refuses an image a container uses, so the
-# upstream images (alpine for the backups above) stay, and a countdown deploy running at once on the same host never
-# loses an image it has just pulled.
+# Every release pulls a new tag of this project's image, so drop the older ones: of each image of this repository's on
+# the host, keep the tag just deployed and the newest other one (to roll back to), and remove the rest along with its
+# untagged layers. Only ghcr.io/nvor-labs/countdown-server* is touched, and `docker image rm` refuses an image a
+# container uses, so the upstream images (alpine for the backups above) stay, and a countdown deploy running at once on
+# the same host never loses an image it has just pulled.
 IMAGES_KEPT=2
 for repo in $(docker images --format '{{.Repository}}' | grep '^ghcr\.io/nvor-labs/countdown-server' | sort -u); do
   docker images "$repo" --filter dangling=false --format '{{.Repository}}:{{.Tag}}' |

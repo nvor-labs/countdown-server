@@ -10,9 +10,10 @@ The backend for **countdown**, the e-paper screens (an ESP32 driving a Waveshare
   leaves the broker;
 - writes each screen's config and subscriptions to Redis for countdown, and serves each screen the frame the render
   pool drew;
-- runs the shared infrastructure on the host: the edge (a reverse proxy, Tinyauth and Pocket ID), Redis, Fluent
-  Bit, VictoriaLogs and VictoriaMetrics. Production runs on the Oracle Cloud ARM host, on a k3s cluster of its own
-  (see [Promoting to production](#promoting-to-production)); dev runs on the home server
+- has the shared infrastructure beside it: the login (Tinyauth and Pocket ID), Redis, VictoriaLogs and
+  VictoriaMetrics, all upstream's images. The reverse proxy (Traefik) and the log collector (Fluent Bit) are the
+  cluster's, in [cluster](https://github.com/nvor-labs/cluster). Production runs on the Oracle Cloud ARM host, on a k3s
+  cluster of its own (see [Promoting to production](#promoting-to-production)); dev runs on the home server
   (`nikolai-server`), mostly on its k3s cluster (see [Dev on the cluster](#dev-on-the-cluster)).
 
 [docs/architecture.md](docs/architecture.md) shows how the pieces fit together and which secret is which;
@@ -24,15 +25,16 @@ Everything runs from `docker-compose.yml` on one host, as the Compose project `c
 host's `/opt/countdown-server/`.
 Routes and access rules are Docker labels on the service they belong to, not a separate Caddyfile; see
 [The edge](#the-edge). That is the Compose setup: production runs on a k3s cluster instead, and dev mostly does (see
-[Deploying](#deploying)).
+[Deploying](#deploying)). The Compose setup has no reverse proxy of its own any more: the image of the one that read
+the labels, Caddy, is no longer built here.
 
 | Service | What it does |
 |---|---|
 | `countdown-server` | The Flask app (gunicorn on port 5000 of the `edge` network, and on 5001, the internal API only, for the providers, countdown's among them on the `countdown_internal` network). State is one SQLite file, `data/broker.db`, in WAL mode, which only the broker opens (see [docs/database.md](docs/database.md)). |
 | `bikes-map-provider` | Cuts the Bikes tab's map round each touchscreen's bike-share position (`broker/providers/bikes_map.py`) into the `countdown_bikes_map` volume, which the broker serves `GET /api/devices/bikes/map` from: when a position is new, and again monthly. |
-| `caddy`, `tinyauth`, `pocket-id`, `socket-proxy` | The edge, in the compose profile `edge` (prod only): [caddy-docker-proxy](https://github.com/lucaslorentz/caddy-docker-proxy), the login in front of protected routes, the passkey-only identity provider behind it, and the read-only Docker socket proxy the first two use. |
+| `countdown-tinyauth`, `countdown-pocket-id`, `socket-proxy` | The login in front of protected routes, the passkey-only identity provider behind it, and the read-only Docker socket proxy that Tinyauth and Telegraf use. |
 | `redis` | The store shared with countdown. A cache only: nothing on disk. Reached as `redis` on the compose network and, by countdown, on `countdown_internal`; not published. |
-| `fluent-bit`, `fluent-bit-otlp`, `victoria-logs`, `victoria-metrics` | Logs and metrics from every container, the render pool and the screens. `fluent-bit` is on the host's network, for the host's own metrics; `fluent-bit-otlp` takes the render pool's on `countdown_internal`. |
+| `victoria-logs`, `victoria-metrics` | Logs and metrics from every container, the render pool and the screens. What sends the containers', the host's and the render pool's is the cluster's Fluent Bit ([cluster](https://github.com/nvor-labs/cluster)): nothing in this file does. |
 | `redis-viewer` | [Redis Insight](https://redis.io/insight/) on the store, in the compose profile `redis-viewer` (dev/QA only; see [Redis](#redis)). |
 | `mosquitto`, `mosquitto-tailnet` | The tablets' latest states over MQTT, for Devi, and the way in to them: port 1883 of this host's Tailscale address. In the compose profile `mqtt` (see [Mosquitto](#mosquitto)). |
 | `telegraf` | The state and health of every container on this host, published to Mosquitto for Devi. In the compose profile `mqtt` (see [The hosts' containers, for Devi](#the-hosts-containers-for-devi)). |
@@ -294,9 +296,9 @@ no `ADMIN_GROUP` set no one is an admin.
 
 ## Pairing and settings
 
-Every browser page needs a Pocket ID login as a member of the group `countdown`. Caddy forward-auths the request to
+Every browser page needs a Pocket ID login as a member of the group `countdown`. The reverse proxy forward-auths the request to
 Tinyauth, which sets the `Remote-*` headers (`Remote-User`, `Remote-Email`, `Remote-Name`, `Remote-Groups`, `Remote-Sub`)
-that the broker trusts (so it is reachable only from the `edge` network, and Caddy strips those headers from every
+that the broker trusts (so it is reachable only from the `edge` network, and the reverse proxy strips those headers from every
 incoming request). Only the Spotify sign-in's pages (`/spotify/sign-in`, let in by the code in its link), `/about` and
 the device endpoints are public. There is no sign-up: an admin makes each account in Pocket ID beforehand
 ([The edge](#the-edge)).
@@ -332,7 +334,7 @@ broker's: each release of the-max-mix publishes the wizard as a static site (`wi
 and the phone gets the one of the version the touchscreen runs, so the two always match. The touchscreen's QR code is
 `/pair/add?v=<version>#<token>`; pairing keeps the version's release tag (`devices.wizard_tag`), and
 `/device/<id>/setup`, the one address the setup always comes back to, sends the phone on to `/wizard/<tag>/?device=<id>`.
-Caddy serves `/wizard/` itself, behind the login, from a volume the broker unpacks the bundles in
+The reverse proxy serves `/wizard/` itself, behind the login, from a volume the broker unpacks the bundles in
 (`broker/services/wizard_bundles.py`). The first phone to need a tag has the broker download its bundle from GitHub,
 check its build attestation (it was built by the-max-mix's own release workflow: `broker/clients/attestations.py`, with
 no token) and unpack it; meanwhile the phone sees a page that waits, and says so if that failed, with a button to try
@@ -509,7 +511,7 @@ its environment: another project's labels can hold its secrets. The config is in
   That's the broker's internal port: gunicorn's second listener, which isn't published. It answers 404 for any path outside `/internal`, so the login's `Remote-*`
   headers, which nothing strips on that way in, open nothing (`OnlyInternalOnItsPort` in `broker/internal_auth.py`).
 
-  Caddy never sends `/internal/*` to the broker, the broker sends no CORS headers on it and nothing in it is cached
+  The reverse proxy never sends `/internal/*` to the broker, the broker sends no CORS headers on it and nothing in it is cached
   (`no-store`). Without `INTERNAL_API_TOKEN` it answers 503.
 - **`GET /api/status/devices`** lists every device's `device_name`, `created_at`, `paired_at` and `last_seen_at`, for a
   Home Assistant REST sensor. It needs `Authorization: Bearer <STATUS_TOKEN>`, and is a 404 while `STATUS_TOKEN` is
@@ -615,26 +617,21 @@ Each change to a device's pairing also updates its config in Redis and queues a 
 ## Deploying
 
 Run the **Release** workflow from the Actions tab on `main`, picking `patch`, `minor` or `major` (or push a `v*` tag).
-It builds four images, each on a runner of its own architecture (arm64 for the production host, amd64 for dev's home
-server; Caddy, which only production's Compose setup runs, for arm64 only) and joins them under one tag, the release and
-`latest`:
-
-- `ghcr.io/nvor-labs/countdown-server` (the broker and the bikes map provider)
-- `ghcr.io/nvor-labs/countdown-server-caddy` (caddy-docker-proxy, built with xcaddy)
-- `ghcr.io/nvor-labs/countdown-server-fluent-bit` (with `fluent-bit/`)
-- `ghcr.io/nvor-labs/countdown-server-victoria-metrics` (with the vmui dashboards)
+It builds one image, `ghcr.io/nvor-labs/countdown-server` (the broker and the bikes map provider), on a runner of each
+architecture (arm64 for the production host, amd64 for dev's home server), and joins the two under one tag, the release
+and `latest`. Everything else that runs is upstream's image, pinned in `docker-compose.yml` or in
+[cluster](https://github.com/nvor-labs/cluster), which also has the config of Fluent Bit and VictoriaMetrics (the vmui
+dashboards among it).
 
 It also creates the GitHub Release for the tag, with generated notes. A release deploys to **dev** with no approval: starting the release is the
 decision. Production is never touched by a release; it gets a tag that has been through dev, by promotion (below), on
 a k3s cluster of its own. Dev's deploy is `deploy-compose.yml`, which fetches the secrets from OpenBao (see Secrets) and
-deploys through the host's Docker daemon (below): every service, one job. It is no longer how production is deployed,
-but it and the Compose files remain so that production can be rolled back to Docker (see
-[Promoting to production](#promoting-to-production)). The services are Caddy, the broker and the bikes map provider, Fluent Bit,
-VictoriaLogs, VictoriaMetrics and Redis, and where `EDGE_OWNED=true` (production) the edge: the Docker socket proxy,
-Tinyauth and Pocket ID, at the versions pinned in `docker-compose.yml`. Where `EDGE_OWNED=false` (dev) the edge profile is
-off, as the cluster has its own. A deploy backs up Pocket ID's
+deploys through the host's Docker daemon (below): every service, one job. It is no longer how production is deployed
+(see [Promoting to production](#promoting-to-production)). The services are the broker and the bikes map provider,
+VictoriaLogs, VictoriaMetrics, Redis, the Docker socket proxy, Tinyauth and Pocket ID, at the versions pinned in
+`docker-compose.yml`; on dev, most of them are the cluster's (below). A deploy backs up Pocket ID's
 data (see [Backups](#backups)) first, waits until the containers run and are healthy (the broker answering with its database
-migrated, Caddy taking connections on 443), and then removes the older tags of this repository's images, keeping the one
+migrated), and then removes the older tags of this repository's images, keeping the one
 it deployed and the newest other (to roll back to); upstream's images and countdown's are left alone. The broker backs up
 its own database, when a start has a migration to run (see [Backups](#backups)).
 
@@ -650,9 +647,10 @@ yours to merge and for which `COUNTDOWN_API_BUMP_TOKEN` has to reach that reposi
 The addresses are the cluster's too, in its `countdown/ingress.yaml`, so a route or access rule in the labels here has to be
 made there as well.
 
-The rest stays in Compose: Fluent Bit and Telegraf, which report on the host's containers, and Mosquitto's way in from the
-tailnet. For them, `docker-compose.cluster.yml` puts a small forwarder in the place of VictoriaLogs, VictoriaMetrics and
-Mosquitto, which reaches the cluster at 172.17.0.1, the host's address on Docker's network.
+The rest stays in Compose: Telegraf, which reports on the host's containers, and Mosquitto's way in from the
+tailnet. `docker-compose.cluster.yml` puts a small forwarder in the place of VictoriaLogs, VictoriaMetrics and
+Mosquitto, which reaches the cluster at 172.17.0.1, the host's address on Docker's network. The host's logs and metrics
+are collected by the cluster's log collector (cluster's `logs/`), which reads Docker's log files too.
 
 **Never run a broker in Compose on dev while the cluster runs one:** two with the database open can corrupt it. A deploy of a
 release from before the move is refused. Pocket ID guards its own data: a second one stops at
@@ -690,10 +688,10 @@ same without a promotion. If a release since that tag changed the database's sch
 [Backups](#backups)): the older broker refuses to start on the newer database. To roll back dev, release a revert, or run
 **Deploy compose** by hand with an older tag. Make compose changes in the repo: each deploy replaces what runs on the host.
 
-The Compose files (`docker-compose.yml`, `config/prod.env`) and **Deploy compose** remain so that production can be
-rolled back to Docker, but they are no longer how production is deployed. Run by hand with `prod`, Deploy compose still
-only plans: to deploy there, `promote.yml`'s `deploy` job has to call it again, as it did before the move. Stop what the
-cluster runs first: two brokers with the same database open can corrupt it.
+The Compose files (`docker-compose.yml`, `config/prod.env`) and **Deploy compose** are no longer how production is
+deployed, and can no longer put it back on Docker as it was: the reverse proxy production ran there, Caddy, and its
+image are gone from this repository, so a Compose deploy there would start the services with nothing in front of them.
+Run by hand with `prod`, Deploy compose still only plans.
 
 **Deploying through the host's Docker daemon.** `deploy-compose.yml` (a release's `deploy (dev)` job, or Actions >
 Deploy compose > Run workflow with a release tag) deploys that release to dev without running anything on the host. Run by
@@ -702,8 +700,8 @@ replace and which it would leave alone), changing no container and taking no bac
 onto the runner, stages the compose file, settings and `.env` in `/opt/countdown-server` there (a fixed path, so
 Compose's config hashes, and with them the services pinned upstream (Redis, Tinyauth, Pocket ID), don't change between
 deploys; nothing on the host is read through it), and `scripts/deploy-context.sh` runs `docker compose` against the host
-with `DOCKER_HOST=ssh://...`, over one shared SSH connection. One job deploys all the services, so there are no locks. It brings
-the edge up before Caddy (`depends_on`), and recreates every service on a release image, as each release builds them all.
+with `DOCKER_HOST=ssh://...`, over one shared SSH connection. One job deploys all the services, so there are no locks. It
+recreates the services that run the release's image and leaves alone what is upstream's and unchanged.
 Nothing is installed on the host but Docker.
 
 **One-time setup** in the repository's settings:
@@ -741,9 +739,9 @@ Every secret is in [OpenBao](https://openbao.vorkinn.org), as a key of a KV v2 s
 domain rather than by repository: `countdown/dev/...` and `countdown/prod/...` for one environment's, `countdown/...`
 for what both share (Spotify, TfL), and `infra/...` for what other projects share too. cloud-stack's
 `openbao/mapping.tsv` is the layout, and which role reads each path. `secrets-map.json` says which `<path>#<key>` fills
-which variable of which `.env` file (`broker.env`, `caddy.env` (the log ingest token), `internal.env` (the token the
+which variable of which `.env` file (`broker.env`, `internal.env` (the token the
 providers call the broker's internal API with), `redis.env`, `mqtt.env`, `mqtt-telegraf.env` and `mqtt-devi.env` (the
-passwords of Mosquitto's three users) and, where this repo runs the edge, `tinyauth.env` and `pocket-id.env`); `.env.example` lists the broker's for local development. Settings
+passwords of Mosquitto's three users) and, where this repo runs the login, `tinyauth.env` and `pocket-id.env`); `.env.example` lists the broker's for local development. Settings
 that aren't secret are in `config/<environment>.env` and `docker-compose.yml`. The key the broker reads
 users' groups in Pocket ID with is `POCKET_ID_API_KEY` (`broker.env`), beside `POCKET_ID_URL` (a setting).
 
@@ -766,11 +764,11 @@ What differs between environments and isn't secret is in `config/<environment>.e
 (`APP_HOST` for the settings site, `API_HOST` for the screens' API, `TAUTH_HOST` for Tinyauth, `ID_HOST` for Pocket ID,
 `LOGS_HOST`, `METRICS_HOST`, the bare `APEX_HOST`, which redirects to `APP_HOST`, and `LEGACY_HOST`, the `auth.` name the
 settings site and the API shared before: it still answers the API for boards flashed then and redirects everything else
-to `APP_HOST`), `POCKET_ID_URL`, whether this environment runs its own edge
+to `APP_HOST`), `POCKET_ID_URL`, whether the Docker network `edge` is this project's to create
 (`EDGE_OWNED`), whether the broker runs on a cluster instead (`IN_CLUSTER`, see [Dev on the cluster](#dev-on-the-cluster)), whether it runs the database viewer (`DB_VIEWER`, at `DB_VIEWER_HOST`) and the Redis viewer (`REDIS_VIEWER`, at `REDIS_VIEWER_HOST`), whether it publishes the tablets' states for Devi (`MQTT`), and the Spotify redirect URI. `deploy-context.sh` stages the environment's file as `settings.env`
 next to `docker-compose.yml`, where the services list it in their `env_file`, and copies it into `.env`, where
 Compose fills the names into the labels. One image and one compose file serve every environment. Each name needs an
-A record to its environment's edge before Caddy can get a certificate for it (`infra/cloudflare`), and the Spotify redirect URI has to be registered in the
+A record to its environment's edge before the reverse proxy can get a certificate for it (`infra/cloudflare`), and the Spotify redirect URI has to be registered in the
 Spotify app. A test fails if the environments' files don't set the same things.
 
 ## Operations
@@ -796,12 +794,12 @@ a single file, not in WAL mode. To an image from before the database went to WAL
 Compose deploy (the newest 5 are kept; a promotion to production's cluster takes none); copy that folder off the host, since one disk failure takes both. To restore, stop
 `pocket-id` (on dev, by turning its Deployment's `replicas` to 0 in cluster), extract a tarball into the volume (`docker run --rm -v pocket_id_data:/data -v "$PWD/backups:/backup"
 alpine sh -c 'tar -xzf /backup/<file> -C /data && chown -R 65532:65532 /data'`) and start it again: Pocket ID runs as
-65532 and won't start on data it can't write, and older backups were taken with the files owned by 1000. Caddy's certificates are in the `caddy_data` volume: never remove it
-(`docker compose down -v` would), or Caddy re-requests every certificate and hits Let's Encrypt's rate limits.
+65532 and won't start on data it can't write, and older backups were taken with the files owned by 1000.
 
 ### Logs
 
-Fluent Bit tails every container's log and ships it to VictoriaLogs, which keeps a week. The broker posts the screens'
+The cluster's Fluent Bit ([cluster](https://github.com/nvor-labs/cluster)'s `logs/`) tails every container's log, the
+cluster's and Docker's, and ships it to VictoriaLogs, which keeps a week. The broker posts the screens'
 logs there itself (`service=countdown-esp32`, `host=<device id>`), and the kiosks' errors, problems and failed updates
 (`service=countdown-kiosk`). Our own services write JSON lines with `level` and `_msg`; every record gets `service` (for
 containers, the container name) and `host`. Browse at `https://logs.countdown.run/select/vmui` (Pocket ID group `admins`
@@ -810,10 +808,10 @@ only), e.g. `{service="countdown-server"}`.
 ### Metrics
 
 VictoriaMetrics keeps a month of pushed metrics: the screens' and the kiosks' (`kiosk_up` and the rest of their health
-reports), via the broker, and the render pool's OTLP metrics and the host's (via Fluent Bit). Browse at `https://metrics.countdown.run/vmui/` (group
-`admins` only). Its Dashboards tab shows `victoria-metrics/dashboards/` (one, **Screens**, per screen and for the render
-pool); try a query in vmui before changing one, as CI checks every query parses. The ingest paths on both hosts take
-`Authorization: Bearer <LOGS_INGEST_TOKEN>`.
+reports), via the broker, and the render pool's OTLP metrics and the host's (via the cluster's Fluent Bit). Browse at `https://metrics.countdown.run/vmui/` (group
+`admins` only). Its Dashboards tab shows the dashboards in [cluster](https://github.com/nvor-labs/cluster) (one,
+**Screens**, per screen and for the render pool), where VictoriaMetrics runs; try a query in vmui before changing one.
+The ingest paths on both hosts take `Authorization: Bearer <LOGS_INGEST_TOKEN>`.
 
 ### Database
 
@@ -900,17 +898,19 @@ The port needs no opening in Oracle Cloud's own network rules, and shouldn't hav
 
 ### The edge
 
-Each environment has one reverse proxy, one Tinyauth and one Pocket ID. In production's Compose setup, every countdown service joins the Docker
-network `edge` that Caddy watches ([caddy-docker-proxy](https://github.com/lucaslorentz/caddy-docker-proxy) builds its
-Caddyfile from the `caddy*` labels of the containers on it). Where each runs:
+Each environment has one reverse proxy, one Tinyauth and one Pocket ID, all three on its cluster, where the reverse
+proxy is Traefik. In the Compose setup, every countdown service joins the Docker network `edge`, and its `caddy*` labels
+are its routes as Caddyfile: [caddy-docker-proxy](https://github.com/lucaslorentz/caddy-docker-proxy), which production
+ran in Docker, built its Caddyfile from the labels of the containers on that network. This repository no longer builds
+or runs it, so nothing reads those labels now: they stay as the record of the routes, which the tests check against the
+broker's, and the cluster's routes have to match them. Where each runs:
 
-- **Production** has all three on its own cluster, with Traefik in Caddy's place, from
-  [cluster](https://github.com/nvor-labs/cluster)'s `prod/countdown/`, which is dev's (below) with production's
-  differences. Rolled back to Docker, it runs all three from `docker-compose.yml` under the profile `edge` (`EDGE_OWNED=true`, which `deploy-context.sh`
-  turns into `COMPOSE_PROFILES=edge` and a network that compose creates). Caddy reads the labels through a
+- **Production** has all three on its own cluster, from [cluster](https://github.com/nvor-labs/cluster)'s
+  `prod/countdown/`, which is dev's (below) with production's differences. `EDGE_OWNED=true` there only says that a
+  Compose deploy would create the Docker network `edge` itself. In Compose, Tinyauth reads its apps' labels through a
   [socket proxy](https://github.com/Tecnativa/docker-socket-proxy) that allows read-only endpoints only; nothing else
   mounts the Docker socket.
-- **Dev** has all three on the home server's cluster (`EDGE_OWNED=false`), with Traefik in Caddy's place: the routes are in
+- **Dev** has all three on the home server's cluster (`EDGE_OWNED=false`: Compose joins the host's `edge` network): the routes are in
   [cluster](https://github.com/nvor-labs/cluster)'s `countdown/ingress.yaml`, and Tinyauth's rules in `countdown/login.yaml`.
 
 Tinyauth defines the snippet once, in its own labels (`caddy_0: (tinyauth)`), and a protected route adds

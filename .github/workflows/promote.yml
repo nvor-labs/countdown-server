@@ -5,8 +5,8 @@ name: Promote
 
 # Puts a release that has already been through dev on production, with one approval for all of it. Run it from
 # main (Actions > Promote > Run workflow) with the release's tag. Nothing is built, and nothing is deployed from here:
-# it opens a pull request in nvor-labs/cluster that moves production's versions (prod/countdown/kustomization.yaml) to
-# the tag, so production runs the images that Release made and dev ran. A person merges that pull request, and Argo CD
+# it opens a pull request in nvor-labs/cluster that moves production's version (prod/countdown/kustomization.yaml) to
+# the tag, so production runs the image that Release made and dev ran. A person merges that pull request, and Argo CD
 # on production's cluster then rolls it out. To roll back, promote an older tag that was deployed to dev or to
 # production before.
 on:
@@ -105,12 +105,12 @@ jobs:
     steps:
       - run: echo "Approved"
 
-  # Production runs on a k3s cluster of its own, from nvor-labs/cluster's prod/. This moves the versions of this
-  # repository's images there (prod/countdown/kustomization.yaml) with a pull request, on a branch of its own
+  # Production runs on a k3s cluster of its own, from nvor-labs/cluster's prod/. This moves the version of this
+  # repository's image there (prod/countdown/kustomization.yaml) with a pull request, on a branch of its own
   # (bump/countdown-server-prod), so it never takes over the one a release opened for dev. Nothing changes on production
   # until a person merges it: Argo CD on production's cluster then rolls it out. The job runs in the `prod` environment,
-  # which records the deployment once the pull request is open. deploy-compose.yml, which this job called before, is
-  # kept for a rollback to Docker Compose.
+  # which records the deployment once the pull request is open. deploy-compose.yml, which this job called before, can't
+  # put production back on Docker Compose: the reverse proxy it ran there, Caddy, is no longer built.
   deploy:
     name: deploy (prod)
     needs: [check, approve]
@@ -118,10 +118,7 @@ jobs:
     with:
       app: countdown
       cluster: prod
-      images: >-
-        ghcr.io/nvor-labs/countdown-server
-        ghcr.io/nvor-labs/countdown-server-fluent-bit
-        ghcr.io/nvor-labs/countdown-server-victoria-metrics
+      images: ghcr.io/nvor-labs/countdown-server
       tag: ${{ inputs.tag }}
       environment: prod
     # A PAT that may push to nvor-labs/cluster too.
