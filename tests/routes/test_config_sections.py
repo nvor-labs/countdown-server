@@ -16,11 +16,11 @@ from countdown_api import keys as store_keys
 from countdown_api.models import ConfigVersion, PlaceSearchResult, StopSearchResult, TouchscreenConfig
 from pydantic import TypeAdapter
 
-from broker.clients import weather
+from broker.clients import binable, kartverket, weather
 from broker.db import db
 from broker.models import Device, DeviceConfig
 from broker.routes import devices
-from broker.services import config_sections, device_locks, household_address, pairing, registration
+from broker.services import config_sections, device_locks, pairing, registration
 from tests.conftest import name_screen
 
 TOUCHSCREEN = fixtures.load("touchscreen.json")
@@ -650,12 +650,96 @@ def test_an_address_that_isnt_exactly_one_of_kartverkets_is_refused(client, touc
 def test_an_address_that_cant_be_checked_is_a_503(client, touchscreen):
     etag = _version(client, headers=_auth())
     sent = {"postcode": "0150", "country": "NO", "address": SAVED_ADDRESS}
-    with patch("broker.clients.kartverket.search", side_effect=household_address.AddressUnavailableError):
+    with patch("broker.clients.kartverket.search", side_effect=kartverket.AddressLookupUnavailableError):
         response = _save(client, "notice_board", sent, etag, headers=_auth())
 
     assert response.status_code == 503
     assert response.get_json()["error"] == "the address can't be checked just now"
     assert "Retry-After" in response.headers
+
+
+# The Shard and the Empire State Building: public landmarks, where no one lives.
+SHARD = {"postcode": "SE1 9SG", "street": "London Bridge Street", "house_number": "32", "city": "London"}
+EMPIRE_STATE = {"postcode": "10118", "street": "5 AVE", "house_number": "350", "city": "New York"}
+
+
+def _binable(*, found=True):
+    """Stand in for Binable, which has a collection day for any address (or, not `found`, for none)."""
+    return patch("broker.clients.binable.has_collection_days", return_value=found)
+
+
+@pytest.mark.parametrize(("place", "country"), [(SHARD, "GB"), (EMPIRE_STATE, "US")], ids=["GB", "US"])
+def test_an_address_outside_norway_is_saved_as_sent_once_binable_has_its_days(
+    client, touchscreen, fake_redis, place, country
+):
+    postcode, address = place["postcode"], {key: value for key, value in place.items() if key != "postcode"}
+    etag = _version(client, headers=_auth())
+    sent = {"postcode": postcode, "country": country, "address": {**address, "street": f" {address['street']} "}}
+    with _binable() as asked, patch("broker.clients.kartverket.search") as search:
+        saved = _save(client, "notice_board", sent, etag, headers=_auth())
+
+    asked.assert_called_once_with(postcode=postcode, country=country, **address)
+    search.assert_not_called()
+    assert saved.get_json()["notice_board"] == {"postcode": postcode, "country": country, "address": address}
+    member = f"{address['street']}|{address['house_number']}|{postcode}|{address['city']}"
+    assert fake_redis.sets["v1:sub:address"] == {member}
+
+    # Sent back as it came, it isn't asked about again; with a new postcode, it's cleared.
+    with _binable() as asked:
+        again = _save(client, "notice_board", saved.get_json()["notice_board"], saved.headers["ETag"], headers=_auth())
+        kept = _save(
+            client, "notice_board", {"postcode": postcode, "country": country}, again.headers["ETag"], headers=_auth()
+        )
+        moved = _save(
+            client,
+            "notice_board",
+            {**kept.get_json()["notice_board"], "postcode": "SW1A 1AA"},
+            kept.headers["ETag"],
+            headers=_auth(),
+        )
+    asked.assert_not_called()
+    assert again.get_json()["notice_board"]["address"] == address
+    assert kept.get_json()["notice_board"]["address"] == address
+    assert moved.get_json()["notice_board"] == {"postcode": "SW1A 1AA", "country": "GB", "address": None}
+    assert "v1:sub:address" not in fake_redis.sets
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        {"street": "London Bridge Street", "house_number": "32", "city": "London"},
+        {"street": "London Bridge Street", "house_number": "32", "city": ""},
+        {"street": "London Bridge Street|32|SE1 9SG|London", "house_number": "32", "city": "London"},
+    ],
+    ids=["no days", "no town", "a bar"],
+)
+def test_an_address_binable_has_no_days_for_is_refused(client, touchscreen, address):
+    etag = _version(client, headers=_auth())
+    sent = {"postcode": "SE1 9SG", "country": "GB", "address": address}
+    with _binable(found=False):
+        response = _save(client, "notice_board", sent, etag, headers=_auth())
+
+    assert response.status_code == 400
+    assert response.get_json()["error"] == (
+        "no bin collection days are known for this address: check the street, house number and town"
+    )
+    assert _version(client, headers=_auth()) == etag
+
+
+def test_an_address_binable_cant_be_asked_about_is_a_503(client, touchscreen):
+    etag = _version(client, headers=_auth())
+    sent = {
+        "postcode": "10118",
+        "country": "US",
+        "address": {"street": "5 AVE", "house_number": "350", "city": "New York"},
+    }
+    with patch("broker.clients.binable.has_collection_days", side_effect=binable.BinableUnavailableError):
+        response = _save(client, "notice_board", sent, etag, headers=_auth())
+
+    assert response.status_code == 503
+    assert response.get_json()["error"] == "the address can't be checked just now"
+    assert "Retry-After" in response.headers
+    assert _version(client, headers=_auth()) == etag
 
 
 def test_a_services_switch_is_saved_but_on_only_with_its_login(app, paired_client):

@@ -123,20 +123,20 @@ def bikes(store: Redis, device_id: str) -> dict[str, Any]:
 
 
 def notices(store: Redis, device_id: str) -> dict[str, Any]:
-    """Return the device's DeviceNotices: the stored values for its stops and, for a UK or Norwegian postcode, its area.
+    """Return the device's DeviceNotices: the stored values for its stops and, for a postcode, its area and household.
 
     Its TfL stops' line statuses and station disruptions; then, only for a UK postcode (the sources are the UK's),
     TfL's road disruptions near it, the Environment Agency's flood warnings near it, the Met Office's warnings for it
     and the UK's bank holidays; only for a Norwegian postcode, MET Norway's weather warnings whose area covers where it
-    is (its `v1:location:` place, as provider-locations looked it up; null until then) and, with an address set, its
-    household's bin collection days (as the bins provider stored them; null until then); for a device with either,
-    every Tube line's status (a London device's Tube status panel, shown when its notice board is empty); and
-    for one with parcels switched on, its parcels, as the parcel provider stored them (already narrowed to those its
-    settings show). Its Entur stops' situations (Entur's disruption messages on each stop and the lines serving it)
-    come whatever its postcode, as its TfL stops' do. Only for a US ZIP code, the National Weather Service's alerts at
-    its place; and for a device with MTA stops, whatever its postcode, the MTA's subway alerts in force about its
-    stations, or about the whole of a line that stops there (stored for the whole subway, narrowed here), and for its
-    subway status panel those in force that name any line.
+    is (its `v1:location:` place, as provider-locations looked it up; null until then); for a postcode in any country
+    with an address set, its household's bin collection days (as the bins provider stored them; null until then); for
+    a device with TfL stops or a UK postcode, every Tube line's status (a London device's Tube status panel, shown when
+    its notice board is empty); and for one with parcels switched on, its parcels, as the parcel provider stored them
+    (already narrowed to those its settings show). Its Entur stops' situations (Entur's disruption messages on each
+    stop and the lines serving it) come whatever its postcode, as its TfL stops' do. Only for a US ZIP code, the
+    National Weather Service's alerts at its place; and for a device with MTA stops, whatever its postcode, the MTA's
+    subway alerts in force about its stations, or about the whole of a line that stops there (stored for the whole
+    subway, narrowed here), and for its subway status panel those in force that name any line.
     """
     settings = config(store, device_id)
     board = settings.notice_board
@@ -188,10 +188,10 @@ def _area_keys(
 ) -> list[tuple[str, str, type[BaseModel]]]:
     """Return the keys for the device's place and parcels, each with the notices' field it fills (`location` none).
 
-    Only for a UK postcode, its UK sources; only for a Norwegian one, its location and MET Norway's warnings and, with
-    an address, the household's bins (the key is the SHA1 of its v1:sub:address member, so it names no home in a log);
-    only for a US one, the National Weather Service's alerts at it; the Tube's status with TfL stops or a UK postcode;
-    and the device's parcels while they're switched on.
+    Only for a UK postcode, its UK sources; only for a Norwegian one, its location and MET Norway's warnings; only for
+    a US one, the National Weather Service's alerts at it; for a postcode in any country with an address, the
+    household's bins (the key is the SHA1 of its v1:sub:address member, so it names no home in a log); the Tube's
+    status with TfL stops or a UK postcode; and the device's parcels while they're switched on.
     """
     board = settings.notice_board
     keys: list[tuple[str, str, type[BaseModel]]] = []
@@ -208,10 +208,10 @@ def _area_keys(
             ("location", store_keys.location(board.postcode), StoredLocation),
             ("metalerts", store_keys.METALERTS, StoredMetAlerts),
         ]
-        if board.address is not None:
-            keys.append(("bins", store_keys.bins(member_of(board.address, board.postcode)), StoredBinCollections))
     if board.country == "US" and board.postcode is not None:
         keys.append(("nws", store_keys.nws(board.postcode), StoredNwsAlerts))
+    if board.postcode is not None and board.address is not None:
+        keys.append(("bins", store_keys.bins(member_of(board.address, board.postcode)), StoredBinCollections))
     if has_tfl_stops or uk:
         keys.append(("tfl_network", store_keys.TFL_NETWORK, StoredNetworkStatus))
     if settings.parcels is not None and settings.parcels.enabled:

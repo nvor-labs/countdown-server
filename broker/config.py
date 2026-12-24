@@ -56,6 +56,10 @@ def load(app: Flask) -> None:
     app.config["SPOTIFY_CLIENT_SECRET"] = os.environ["SPOTIFY_CLIENT_SECRET"]
     app.config["SPOTIFY_REDIRECT_URI"] = os.environ["SPOTIFY_REDIRECT_URI"]
     app.config["TFL_APP_KEY"] = os.environ.get("TFL_APP_KEY", "")
+    # Binable's key (clients/binable.py), which a household address outside Norway is checked with as it's saved: the
+    # one countdown's bins provider has. Unset (the default), Binable is asked without one, at its anonymous limit of a
+    # handful of requests.
+    app.config["BINABLE_API_KEY"] = os.environ.get("BINABLE_API_KEY", "").strip()
     # The IP location data for suggesting a weather location (services/geoip.py); the image has it in /app/geodata.
     app.config["GEODATA_DIR"] = os.environ.get("GEODATA_DIR", str(Path(__file__).resolve().parent.parent / "geodata"))
     # Where the phone wizards' bundles are unpacked, a folder per release (services/wizard_bundles.py): the volume

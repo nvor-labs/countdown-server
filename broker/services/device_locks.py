@@ -13,9 +13,9 @@ A device's lock is kept while a request holds it or waits for it, and dropped wi
 than there are saves at once.
 
 The API's saves and the form's make their change without the lock (save), as they may ask another service first
-(Open-Meteo for a weather place, Kartverket for an address), so a slow answer holds up no other save of the device. The
-lock is then held from a fresh read to the commit, and what the change set is written only if no other save has changed
-the settings since: if one has, the change is made again, its If-Match checked again.
+(Open-Meteo for a weather place, Kartverket or Binable for an address), so a slow answer holds up no other save of the
+device. The lock is then held from a fresh read to the commit, and what the change set is written only if no other save
+has changed the settings since: if one has, the change is made again, its If-Match checked again.
 """
 
 import copy

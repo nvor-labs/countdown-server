@@ -6,10 +6,10 @@ from unittest.mock import MagicMock, Mock, patch
 import pytest
 import redis
 
-from broker.clients import weather
+from broker.clients import binable, kartverket, weather
 from broker.db import db
 from broker.models import Device, DeviceConfig, GitHubToken, GlowmarktCredentials, ParcelKey, SpotifyToken
-from broker.services import device_locks, household_address, pairing, weather_place
+from broker.services import device_locks, pairing, weather_place
 from broker.services.postcodes import normalize_postcode, postcode_country
 from tests.conftest import account_of
 
@@ -1639,7 +1639,7 @@ def test_an_unknown_parcel_window_is_refused(app, paired_client, field):
         assert (config.parcels_days_ahead, config.parcels_kept_hours) == (None, 4)
 
 
-# --- the household address, for a Norwegian notice board's bin collection days ---------------------------------------
+# --- the household address, for a notice board's bin collection days --------------------------------------------------
 
 EUFEMIAS = {"adressenavn": "Dronning Eufemias gate", "nummer": 1, "bokstav": "", "poststed": "OSLO"}
 
@@ -1692,7 +1692,7 @@ def test_an_address_that_isnt_exactly_one_of_kartverkets_saves_nothing(app, pair
 
 def test_an_address_that_cant_be_checked_saves_nothing(app, paired_client):
     client, device_id, _ = paired_client
-    with patch("broker.clients.kartverket.search", side_effect=household_address.AddressUnavailableError):
+    with patch("broker.clients.kartverket.search", side_effect=kartverket.AddressLookupUnavailableError):
         response = client.post("/device", data={"postcode": "0150", "address": "Dronning Eufemias gate 1"})
 
     assert response.status_code == 400
@@ -1714,15 +1714,35 @@ def test_a_new_postcode_clears_the_address(app, paired_client, fake_redis):
     assert "address" not in _subscriptions(fake_redis)
 
 
-def test_a_postcode_outside_norway_clears_the_address_and_hides_it(app, paired_client):
+def test_a_postcode_outside_norway_clears_the_norwegian_address(app, paired_client):
     client, device_id, _ = paired_client
     with _kartverket(EUFEMIAS):
         client.post("/device", data={"postcode": "0150", "address": "Dronning Eufemias gate 1"})
+    page = client.get("/device").get_data(as_text=True)
+    # Kartverket's town is in the page, though only a postcode outside Norway shows its field.
+    assert 'id="address_city_group" hidden' in page
+    assert re.search(r'name="address_city"\s+value="Oslo"', page)
 
-    client.post("/device", data={"postcode": "SW1A 1AA", "address": "Dronning Eufemias gate 1"})
+    # The page posts the address shown with the new postcode, as it was before its script emptied it.
+    moved = client.post(
+        "/device", data={"postcode": "SW1A 1AA", "address": "Dronning Eufemias gate 1", "address_city": "Oslo"}
+    )
 
+    assert moved.status_code == 302
     assert _address_of(app, device_id) == (None, None, None)
-    assert 'id="address_group" hidden' in client.get("/device").get_data(as_text=True)
+    page = client.get("/device").get_data(as_text=True)
+    assert 'id="address_group" hidden' not in page
+    assert 'id="address_city_group" hidden' not in page
+
+
+def test_the_address_shows_only_with_a_postcode(paired_client):
+    client, _, _ = paired_client
+
+    page = client.get("/device").get_data(as_text=True)
+
+    assert 'id="address_group" hidden' in page
+    assert 'id="address_city_group" hidden' in page
+    assert 'src="/static/notice_board.js"' in page
 
 
 def test_the_saved_address_isnt_looked_up_again(app, paired_client):
@@ -1749,6 +1769,106 @@ def test_the_config_has_the_notice_boards_address(app, paired_client, config_of)
         "country": "NO",
         "address": {"street": "Dronning Eufemias gate", "house_number": "1", "city": "Oslo"},
     }
+
+
+def _binable(*, found=True):
+    """Stand in for Binable, which has a collection day for any address (or, not `found`, for none)."""
+    return patch("broker.clients.binable.has_collection_days", return_value=found)
+
+
+# The Shard and the Empire State Building: public landmarks, where no one lives.
+@pytest.mark.parametrize(
+    ("posted", "country", "saved", "shown"),
+    [
+        (
+            {"postcode": "se1 9sg", "address": " london bridge street  32 ", "address_city": " London "},
+            "GB",
+            ("london bridge street", "32", "London", "SE1 9SG"),
+            "32 london bridge street, London SE1 9SG",
+        ),
+        (
+            {"postcode": "10118", "address": "350 5 AVE", "address_city": "New York"},
+            "US",
+            ("5 AVE", "350", "New York", "10118"),
+            "350 5 AVE, New York 10118",
+        ),
+    ],
+    ids=["GB", "US"],
+)
+def test_an_address_outside_norway_is_saved_as_typed_once_binable_has_its_days(
+    app, paired_client, fake_redis, config_of, posted, country, saved, shown
+):
+    client, device_id, _ = paired_client
+    street, house_number, city, postcode = saved
+    with _binable() as asked, _kartverket() as search:
+        response = client.post("/device", data=posted)
+
+    assert response.status_code == 302
+    asked.assert_called_once_with(
+        street=street, house_number=house_number, postcode=postcode, city=city, country=country
+    )
+    search.assert_not_called()
+    assert _address_of(app, device_id) == (street, house_number, city)
+    assert _subscriptions(fake_redis)["address"] == {f"{street}|{house_number}|{postcode}|{city}"}
+    assert config_of(device_id)["notice_board"] == {
+        "postcode": postcode,
+        "country": country,
+        "address": {"street": street, "house_number": house_number, "city": city},
+    }
+    page = client.get("/device").get_data(as_text=True)
+    assert f'value="{house_number} {street}"' in page
+    assert re.search(rf'name="address_city"\s+value="{city}"', page)
+    assert f"Saved as {shown}." in page
+    assert 'id="address_group" hidden' not in page
+    assert 'id="address_city_group" hidden' not in page
+
+    # Posted again as the page shows it, it isn't asked about again; with a new postcode, it's cleared.
+    shown_again = {"address": f"{house_number} {street}", "address_city": city}
+    with _binable() as asked:
+        kept = client.post("/device", data={"postcode": postcode, **shown_again})
+        assert _address_of(app, device_id) == (street, house_number, city)
+        moved = client.post("/device", data={"postcode": "SW1A 1AA", **shown_again})
+    asked.assert_not_called()
+    assert (kept.status_code, moved.status_code) == (302, 302)
+    assert _address_of(app, device_id) == (None, None, None)
+    assert "address" not in _subscriptions(fake_redis)
+
+
+@pytest.mark.parametrize(
+    "posted",
+    [
+        {"address": "32 London Bridge Street", "address_city": "London"},
+        {"address": "32 London Bridge Street", "address_city": ""},
+        {"address": "32 London Bridge Street"},
+        {"address": "London Bridge Street", "address_city": "London"},
+        {"address": "32 London | Bridge Street", "address_city": "London"},
+    ],
+    ids=["no days", "an empty town", "no town", "no house number", "a bar"],
+)
+def test_an_address_binable_has_no_days_for_saves_nothing(app, paired_client, posted):
+    client, device_id, _ = paired_client
+    with _binable(found=False):
+        response = client.post("/device", data={"postcode": "SE1 9SG", **posted})
+
+    assert response.status_code == 400
+    page = response.get_data(as_text=True)
+    assert "We couldn&#39;t find bin collection days for &#34;" in page
+    assert "SE1 9SG: check the house number, street and town." in page
+    assert "Nothing was saved." in page
+    assert _address_of(app, device_id) == (None, None, None)
+    with app.app_context():
+        assert db.session.get_one(DeviceConfig, device_id).postcode == ""
+
+
+def test_an_address_binable_cant_be_asked_about_saves_nothing(app, paired_client):
+    client, device_id, _ = paired_client
+    posted = {"postcode": "10118", "address": "350 5 AVE", "address_city": "New York"}
+    with patch("broker.clients.binable.has_collection_days", side_effect=binable.BinableUnavailableError):
+        response = client.post("/device", data=posted)
+
+    assert response.status_code == 400
+    assert "We couldn&#39;t check the address just now." in response.get_data(as_text=True)
+    assert _address_of(app, device_id) == (None, None, None)
 
 
 def test_a_saves_weather_place_is_looked_up_without_the_devices_lock(app, paired_client, weather_location_lookup):

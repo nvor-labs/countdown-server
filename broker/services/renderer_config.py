@@ -82,7 +82,7 @@ def build(config: DeviceConfig, *, pairing_code: str | None) -> ConfigResponse:
     )
     # The key is what the weather is subscribed under, so it's what the renderer reads (v1:weather:<key>).
     weather = Weather(location=config.weather_location, key=weather_place.weather_key(config))
-    # The household's address only for a Norwegian postcode, for its bin collection days.
+    # The household's address, for its bin collection days.
     notice_board = NoticeBoard(
         postcode=config.postcode or None, country=country, address=household_address.stored(config)
     )

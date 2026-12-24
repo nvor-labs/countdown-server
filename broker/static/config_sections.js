@@ -36,6 +36,7 @@
         bikes_longitude: bikes,
         postcode: noticeBoard,
         address: noticeBoard,
+        address_city: noticeBoard,
         parcels_enabled: parcels,
         parcels_days_ahead: parcels,
         parcels_kept_hours: parcels,
@@ -74,20 +75,18 @@
         return ["display", value];
     }
 
-    // The postcode and the household address typed, which the server looks up with Kartverket: split into its street
-    // and house number as best it can ("Thorvald Meyers gate 12B"), as it's looked up by both together. The address as
-    // saved is sent as it is, and none while the box is empty (or hidden, as it is for a postcode that isn't Norway's).
+    // The postcode and the household address typed (notice_board.js, which makes the address from its two fields), or
+    // nothing to save while an address outside Norway waits for its town.
     function noticeBoard() {
-        const saved = config.notice_board.address;
-        const typed = form.elements.address.value.trim().replace(/\s+/g, " ");
-        let address = null;
-        if (typed && saved && typed === `${saved.street} ${saved.house_number}`) {
-            address = saved;
-        } else if (typed) {
-            const [, street, number] = typed.match(/^(.*\S)\s+([0-9]+\s*[A-Za-z]?)$/) || [null, typed, ""];
-            address = { street, house_number: number.replace(/\s+/g, ""), city: "" };
-        }
-        return ["notice_board", { ...config.notice_board, postcode: form.elements.postcode.value.trim(), address }];
+        const postcode = form.elements.postcode.value.trim();
+        const address = window.noticeBoardAddress(
+            postcode,
+            form.elements.address.value,
+            form.elements.address_city.value,
+            config.notice_board.address,
+        );
+        if (address === undefined) return null;
+        return ["notice_board", { ...config.notice_board, postcode, address }];
     }
 
     function lyrics() {

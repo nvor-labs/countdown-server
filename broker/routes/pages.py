@@ -87,7 +87,7 @@ from broker.services import (
     weather_place,
     wizard_bundles,
 )
-from broker.services.postcodes import normalize_postcode
+from broker.services.postcodes import normalize_postcode, postcode_country
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -164,8 +164,7 @@ def _subscriptions() -> dict[str, set[str]]:
         "parcel": set(),
         # The notice board's place, for the notice providers: each postcode in canonical form ("SW1A 1AA", "0150").
         "postcode": set(),
-        # A Norwegian notice board's household address, for the bins provider:
-        # "<street>|<house_number>|<postcode>|<city>".
+        # A notice board's household address, for the bins provider: "<street>|<house_number>|<postcode>|<city>".
         "address": set(),
         # The touchscreens with podcasts on whose owner has NRK linked, for the NRK provider.
         "nrk": set(),
@@ -786,15 +785,24 @@ def _weather_place(config: DeviceConfig) -> tuple[dict[str, Any] | None, list[st
 def _address(config: DeviceConfig, postcode: str) -> tuple[NoticeBoardAddress | None, list[str]]:
     """Return the household address to save with the notice board's `postcode`, and what's wrong with the one posted.
 
-    Only a Norwegian postcode has one, and only one Kartverket has, exactly one match in the postcode
-    (household_address.posted); a new postcode clears it. If Kartverket can't be asked right now, that's refused rather
-    than saved unchecked.
+    In Norway only one Kartverket has, exactly one match in the postcode; elsewhere only one Binable has bin collection
+    days for, with the town posted beside it (household_address.posted). A new postcode clears it. If neither can be
+    asked right now, that's refused rather than saved unchecked.
     """
     text = request.form.get("address")
+    town = request.form.get("address_city", "")
     try:
-        return household_address.posted(config, postcode, text), []
+        return household_address.posted(config, postcode, text, town), []
     except household_address.AddressNotFoundError as error:
         typed = " ".join((text or "").split())
+        if postcode_country(postcode) != "NO":
+            where = " ".join([*town.split(), postcode])
+            return None, [
+                (
+                    f'We couldn\'t find bin collection days for "{typed}" in {where}: check the house number, street '
+                    "and town."
+                )
+            ]
         if error.several:
             return None, [
                 (
@@ -1015,6 +1023,7 @@ def _render_device_config(device_id: str, errors: list[str] | None = None) -> st
     drawn = frame_record.head(device_id)
     now = pace.clock()
     built = renderer_config.build(config, pairing_code=None) if device.type == "touchscreen" else None
+    address = household_address.stored(config)
     return render_template(
         "device.html",
         device_id=device_id,
@@ -1031,8 +1040,10 @@ def _render_device_config(device_id: str, errors: list[str] | None = None) -> st
             for section in PAGE_SECTIONS[device.type]
             if section != "podcasts" or accounts.may_use_podcasts(user_id, current_groups())
         ],
-        # A Norwegian notice board's household address, as saved (NoticeBoardAddress), or None.
-        notice_address=household_address.stored(config),
+        # The notice board's household address, as saved (NoticeBoardAddress), or None, and its street and house
+        # number as its country writes them.
+        notice_address=address,
+        notice_address_text=household_address.text_of(address, config.postcode) if address else "",
         device_type=device.type,
         device_types=DEVICE_TYPE_LABELS,
         # What the user's new screens of this type start with (services/screen_defaults), if they saved any.

@@ -1,10 +1,10 @@
 """A New York device's notices (GET /api/devices/notices): NWS alerts at its ZIP code, MTA alerts about its stations.
 
 device_notices_new_york.json is what getNotices answers a Manhattan touchscreen: the National Weather Service's alerts
-stored for 10036, and the MTA's subway alerts narrowed to those in force about its station (Times Sq-42 St) or the
-whole of a line that stops there, which the broker knows from the subway's static GTFS (tests/new_york.py's stations).
-The server's clock is the fixtures' time, mta_alerts.json's fetched_at; which alerts are kept is in
-tests/services/test_mta_alerts.py.
+stored for 10036, the bin collection days stored for its household's address (bins.json's), and the MTA's subway
+alerts narrowed to those in force about its station (Times Sq-42 St) or the whole of a line that stops there, which
+the broker knows from the subway's static GTFS (tests/new_york.py's stations). The server's clock is the fixtures'
+time, mta_alerts.json's fetched_at; which alerts are kept is in tests/services/test_mta_alerts.py.
 """
 
 import json
@@ -32,12 +32,12 @@ def device(app, client, monkeypatch):
 
 
 def _manhattan(app, tmp_path, device_id: str, **changes) -> None:
-    """Store device_notices_new_york.json's touchscreen (10036, Times Sq-42 St) and the NWS and MTA alerts' examples."""
+    """Store device_notices_new_york.json's touchscreen (10036, its address, Times Sq-42 St) and the alerts' values."""
     app.config["GEODATA_DIR"] = str(new_york.write(tmp_path))
     config = {
         **PANELS["config"],
         "arrivals": {"stops": [{"source": "mta", "id": stop_id} for stop_id in NEW_YORK["mta_stops"]]},
-        "notice_board": {"postcode": NEW_YORK["postcode"], "country": "US"},
+        "notice_board": {"postcode": NEW_YORK["postcode"], "country": "US", "address": NEW_YORK["address"]},
         "parcels": {"enabled": False},
         **changes,
     }
@@ -53,7 +53,18 @@ def test_a_new_york_device_has_its_nws_alerts_and_the_mta_alerts_about_its_stati
     notices = client.get("/api/devices/notices", headers=_auth()).get_json()
 
     assert notices == NEW_YORK["notices"]
-    assert DeviceNotices.model_validate(notices).nws is not None
+    read = DeviceNotices.model_validate(notices)
+    assert read.nws is not None
+    assert read.bins is not None
+    assert read.bins.provider == "NYC Department of Sanitation"
+
+
+def test_a_new_york_device_without_an_address_has_no_bins(app, client, device, tmp_path):
+    _manhattan(app, tmp_path, device, notice_board={"postcode": NEW_YORK["postcode"], "country": "US"})
+
+    notices = client.get("/api/devices/notices", headers=_auth()).get_json()
+
+    assert notices == {**NEW_YORK["notices"], "bins": None}
 
 
 def test_the_subway_status_has_every_line_alert_in_force_wherever_it_is(app, client, device, tmp_path):
