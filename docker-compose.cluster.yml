@@ -81,7 +81,7 @@ services:
   # Only here to keep its volume: the cluster's Pocket ID has every user and passkey in there, and Docker's `volume
   # prune` removes the ones no container has.
   countdown-pocket-id:
-    image: docker.io/library/alpine:3.22
+    image: docker.io/library/alpine:3.25
     pull_policy: missing
     entrypoint: !override [sleep, infinity]
     user: "65534:65534"
