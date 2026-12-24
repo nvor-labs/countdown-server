@@ -42,7 +42,7 @@ RUN python /fetch_geodata.py lametro /geodata
 # (broker/services/bikes_map.py). Built from the source of a pinned release (its tag's archive, checked against its
 # SHA-256 before it is unpacked; v1.31.2 is commit a3e4951), not the release's own binary: that one is built with Go
 # 1.26.1 and modules that Trivy finds 47 fixed HIGH CVEs in (Go's stdlib, x/crypto, x/net, x/text, gRPC, OpenTelemetry's
-# SDK, go-jose). So, as caddy/Dockerfile does, it is built with the Go image below (Renovate bumps it) and those modules
+# SDK, go-jose). So it is built with the Go image below (Renovate bumps it) and those modules
 # raised to fixed versions, which go.sum and Go's checksum database check. Drop each raise once a go-pmtiles release
 # requires that version or later itself. Cross-compiled for the image's architecture on the build machine's. Go's module
 # and build caches are cleaned in the same step: left in, they make this layer about 1 GB, which every release then

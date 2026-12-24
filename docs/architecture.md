@@ -12,25 +12,26 @@ it; [the database](database.md) has the tables.
 | **countdown's providers** | countdown, on the same host | Fetch TfL, Entur, weather and notice data for the stops and places in the broker's subscriptions, into Redis. And glow (energy), music (Spotify), developer (GitHub), parcel (Parcel) and nrk (NRK podcasts), which need credentials only the broker holds: they ask the broker for them over its internal API (`/internal/providers/*`, `broker/routes/internal`). They moved there from this repository. |
 | **countdown-server** (the broker) | this repository | Device identities, pairing, settings, linked accounts, the configs and subscriptions in Redis, and serving frames. State is one SQLite file, in WAL mode, which only the broker opens ([the database](database.md#one-owner-in-wal-mode)). |
 | **The bikes map provider** | this repository, the broker's image | The Bikes tab's maps, cut from Protomaps' planet build into a volume the broker serves, so it runs here. It asks the broker for the positions over its internal API (`/internal/providers/*`, `broker/routes/internal`): it has no database, no key and none of the broker's other secrets. |
-| **Caddy** | this repository (prod); in dev, the cluster's Traefik does this | caddy-docker-proxy: TLS and routing, from the Docker labels on each service, and the sign-in gate for browser pages. |
-| **Tinyauth** | this repository (prod) or cluster (dev) | Answers Caddy's forward auth: checks the visitor's Pocket ID login and group against each app's `tinyauth.apps.*` labels, and passes the user on in `Remote-*` headers. |
+| **The reverse proxy** | [cluster](https://github.com/nvor-labs/cluster): each environment's Traefik | TLS and routing, and the sign-in gate for browser pages. The routes are written here too, as the `caddy*` labels on each service in `docker-compose.yml`, from when production ran caddy-docker-proxy in Docker: nothing reads them now, and the cluster's routes have to match them. |
+| **Tinyauth** | this repository (prod) or cluster (dev) | Answers the reverse proxy's forward auth: checks the visitor's Pocket ID login and group against each app's `tinyauth.apps.*` labels, and passes the user on in `Remote-*` headers. |
 | **Pocket ID** | this repository (prod) or cluster (dev) | The passkey-only identity provider, at `id.<domain>`. Users sign in here, with accounts an admin makes beforehand; the broker reads their groups through its API. |
 | **Redis** | this repository | The store between the broker, the providers and the render pool. A cache: nothing on disk. |
 | **Mosquitto** | this repository | The MQTT broker that keeps each touchscreen's latest state, which countdown-server publishes, for Devi. |
 | **Devi** | [devi](https://github.com/nvor-labs/devi), on dev's host | Shows the touchscreens live, from Mosquitto, which it reaches at the host's Tailscale address as a user of its own. |
-| **Fluent Bit, VictoriaLogs, VictoriaMetrics** | this repository | Logs and metrics from the containers, the render pool and the screens. |
+| **VictoriaLogs, VictoriaMetrics** | this repository (upstream's images) | Logs and metrics from the containers, the render pool and the screens. |
+| **Fluent Bit** | [cluster](https://github.com/nvor-labs/cluster) | Collects the containers' logs and the host's metrics, and relays the render pool's metrics, to the two above. |
 | **countdown-api** | [countdown-api](https://github.com/nvor-labs/countdown-api), the `vendor/countdown-api` submodule | The store contract: every Redis key shared with countdown, the models of their values, and the fixtures both sides test against. |
 
 ## Who talks to whom
 
 Arrows point the way the data goes. The blue path is a frame on its way to the screen: the render pool writes it to
-Redis, the broker reads it from there, and serves it through Caddy to the ESP32 when the screen polls.
+Redis, the broker reads it from there, and serves it through the reverse proxy to the ESP32 when the screen polls.
 
 ```mermaid
 flowchart TB
     PH["Phone / browser"]
     ESP["ESP32 screen"]
-    CD["Caddy"]
+    CD["Reverse proxy"]
     TA["Tinyauth"]
     PI["Pocket ID"]
     subgraph broker["countdown-server"]
@@ -71,17 +72,17 @@ flowchart TB
     linkStyle 3,5,9,14 stroke:#2f81f7,stroke-width:3px
 ```
 
-Services reach each other by name on the compose network (`redis`, `countdown-server`), and Caddy reaches the ones it
-routes to over the Docker network `edge`, which is created here in production. Countdown's
-containers are in compose projects of their own and reach three services by name over a third network,
+Services reach each other by name on the compose network (`redis`, `countdown-server`), and a reverse proxy reaches the
+ones it routes to over the Docker network `edge`, which is created here where `EDGE_OWNED` is on. Countdown's
+containers are in compose projects of their own and reach two services by name over a third network,
 `countdown_internal`, which this project creates (so it's deployed before a countdown release that needs it):
 - Redis, `redis:6379`.
 - The broker's internal port, `countdown-server:5001`. This is gunicorn's second listener, beside 5000, and it serves the
   internal API (`/internal/*`) and nothing else. Countdown's providers call it at `BROKER_INTERNAL_URL`, with the same
   `INTERNAL_API_TOKEN`, as does the bikes map provider here.
-- `fluent-bit-otlp:4318`, for the render pool's metrics.
 
-None of the three is published, not even on loopback. To look in Redis on the host, go through its container (see
+Neither is published, not even on loopback. The render pool's metrics go to the cluster's Fluent Bit, which relays
+them to VictoriaMetrics. To look in Redis on the host, go through its container (see
 [Redis](../README.md#redis)).
 
 Devi is in a project of its own on dev's host, and reads production's Mosquitto from there too. So where `MQTT` is on,
@@ -91,22 +92,22 @@ Mosquitto on a Unix socket in a volume the two share. The broker reaches Mosquit
 waits for either: without Mosquitto the broker starts, takes the tablets' reports and unpairs them all the same, and a
 host whose Tailscale is down costs Devi its view and nothing else.
 
-A request on the broker's internal port bypasses Caddy, which is what strips and sets the login's `Remote-*` headers. So
+A request on the broker's internal port bypasses the reverse proxy, which is what strips and sets the login's `Remote-*` headers. So
 the broker answers 404 there for any path outside `/internal` (`OnlyInternalOnItsPort`, `broker/internal_auth.py`). It
 tells the ports apart by the socket's port (gunicorn's `SERVER_PORT`), never the `Host` header. Port 5000 is not
-published, but anything on a network the broker is on can reach it at its container's address, so only Caddy and trusted
+published, but anything on a network the broker is on can reach it at its container's address, so only the reverse proxy and trusted
 services join `edge`, and only countdown's own containers join `countdown_internal`.
 
-VictoriaLogs and VictoriaMetrics are published on loopback (9428, 8428), for the Fluent Bit on the host's
-network. Nothing is published on a public address except Caddy's 80 and 443.
+VictoriaLogs and VictoriaMetrics are published on loopback (9428, 8428), for what is on the host's
+network. Nothing here is published on a public address: that is the reverse proxy's 80 and 443, on the cluster.
 
-Caddy routes by name first. `api.<domain>` (`API_HOST`) is the screens' API: the screen's paths (`/api/frame`,
+The reverse proxy routes by name first. `api.<domain>` (`API_HOST`) is the screens' API: the screen's paths (`/api/frame`,
 `/api/devices/*`) and the status endpoint (`/api/status/*`) go straight to the broker, which checks the bearer secret
 itself, and anything else there is a 404. `app.<domain>` (`APP_HOST`) is the settings site: every path asks Tinyauth
 first (group `countdown`), then passes its `Remote-*` headers (`Remote-Sub`, `Remote-Name`, ...) to the broker, except
 the Spotify sign-in (`/spotify/sign-in`), the `/about` page and `/static/*`, which are public. `auth.<domain>` (`LEGACY_HOST`) is the
 name both shared before: it still answers the screens' API, for boards flashed then, and redirects everything else to
-`app.<domain>`. Caddy strips those headers from
+`app.<domain>`. The reverse proxy strips those headers from
 every incoming request, and the broker is reachable only over the `edge` network, which is what makes it safe for the
 broker to trust them. The broker has no user table: the Pocket ID user id is stored as a device's `owner`.
 
@@ -140,7 +141,7 @@ broker to trust them. The broker has no user table: the Pocket ID user id is sto
 | **`MQTT_PASSWORD`** | operator | OpenBao (`mqtt.env`), given to the broker and Mosquitto | Mosquitto's user `countdown-server`, which may only write `v1/devices/+/status`. |
 | **`MQTT_TELEGRAF_PASSWORD`** | operator | OpenBao (`mqtt-telegraf.env`), given to Telegraf and Mosquitto | Mosquitto's user `telegraf`, which may only write `v1/hosts/+/containers/+`. |
 | **`MQTT_DEVI_PASSWORD`** | operator | OpenBao (`mqtt-devi.env`), given to Mosquitto; Devi's deploy reads the same copy | Mosquitto's user `devi`, which may only read `v1/devices/+/status` and `v1/hosts/+/containers/+`. |
-| **`LOGS_INGEST_TOKEN`** | operator | OpenBao (`caddy.env`) | Bearer for the ingest paths on `logs.` and `metrics.`. The broker forwards inside the network without it. The routes' labels name it as Caddy's `{env.LOGS_INGEST_TOKEN}` placeholder, so the value is never in a label or in `.env`. |
+| **`LOGS_INGEST_TOKEN`** | operator | OpenBao, given to the cluster's vmauth ([cluster](https://github.com/nvor-labs/cluster)'s `countdown/ingest.yaml`) | Bearer for the ingest paths on `logs.` and `metrics.`. The broker forwards inside the network without it. The routes' labels here name it as Caddy's `{env.LOGS_INGEST_TOKEN}` placeholder, so the value is never in a label or in `.env`; no Compose service reads it any more. |
 
 No credential is ever written to Redis: configs carry only flags like `glowmarkt.enabled`, and the providers write only
 the data they fetched. The pairing code is the exception, in `v1:pairing:<device id>` for its ten minutes.
@@ -255,14 +256,14 @@ A touchscreen's setup goes on after pairing, on the same phone: Spotify, its Sol
 Bluetooth. Those pages are the **phone wizard**, a single-page app that belongs to the-max-mix, not to the broker, so
 that the phone and the touchscreen always run the same version of the setup. Each release of the-max-mix publishes it
 as `wizard-<tag>.tar.gz`, with a GitHub build attestation; the broker fetches a version's bundle the first time a
-phone needs it, and Caddy serves it.
+phone needs it, and the reverse proxy serves it.
 
 ```mermaid
 sequenceDiagram
     autonumber
     participant T as Touchscreen
     participant P as Phone
-    participant C as Caddy
+    participant C as Reverse proxy
     participant B as Broker
     participant G as GitHub
 
@@ -296,14 +297,14 @@ sequenceDiagram
   attestation verifies it. A download or a check that fails is a failure the phone is shown, with a button to try
   again; a rate limit (60 an hour without a token, by address) is one of those.
 - **Unpacking is defensive too**: only files and folders, no links, absolute paths or `..`, capped in size and count,
-  into a dot-named folder beside the others (Caddy hides those) which is renamed into place when it is whole.
+  into a dot-named folder beside the others (the reverse proxy hides those) which is renamed into place when it is whole.
 - **One fetch a tag.** The claim is a key in Redis (`broker:wizard:<tag>`, the broker's own, not the store
   contract's), so two phones pairing at once, or two workers, share one download. It runs on a thread of its own, two
   at most at once; the phone's page asks how it stands. A claim lapses by itself if its process died, and a failure is
   remembered for ten minutes or until the phone tries again, which downloads again once a minute at most.
-- **Caddy serves `/wizard/*`** on the settings site from the `countdown_wizard` volume (`docker-compose.yml`), which
-  the broker mounts read-write and Caddy read-only, behind the same login as everything else there. The hashed files
-  under a bundle's `assets/` are cached for good; its page is checked every time. In dev the
+- **The reverse proxy serves `/wizard/*`** on the settings site from the `countdown_wizard` volume (`docker-compose.yml`), which
+  the broker mounts read-write and the reverse proxy reads, behind the same login as everything else there. The hashed files
+  under a bundle's `assets/` are cached for good; its page is checked every time. The
   cluster serves it from the same volume.
 - **The wizard calls the broker same-origin**, with the owner's login: `GET /api/devices/setup?device_id=` for where
   the setup stands, and `/device/<id>/setup/api/...` to act (`broker/routes/setup_api.py`). Its POSTs are JSON and

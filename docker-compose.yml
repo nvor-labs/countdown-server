@@ -1,11 +1,11 @@
-# Shared by the images this repo releases (ghcr.io/nvor-labs/countdown-server*),
-# each pinned to a release tag in .env by deploy-context.sh.
+# Shared by the services that run the image this repo releases (ghcr.io/nvor-labs/countdown-server), pinned to a
+# release tag in .env by deploy-context.sh.
 x-release-image: &release-image
   pull_policy: always
   restart: unless-stopped
 
-# Shared by every service. Fluent Bit reads the log files directly, and the tag (the container name,
-# which is the service name here) becomes each record's `service`.
+# Shared by every service. The cluster's log collector (nvor-labs/cluster, logs/) reads the log files directly, and the
+# tag (the container name, which is the service name here) becomes each record's `service`.
 x-logging: &logging
   driver: json-file
   options:
@@ -25,7 +25,7 @@ x-redis-url: &redis-url
 
 # Where the bikes map provider calls the broker's internal API (/internal/providers/*, broker/routes/internal), with the
 # token internal.env gives both sides: the broker's internal port, by its container name on the default network, which
-# both are on. Caddy never sends /internal/* to the broker (its labels below).
+# both are on. A reverse proxy never sends /internal/* to the broker (the labels below).
 x-broker-internal-url: &broker-internal-url
   BROKER_INTERNAL_URL: http://countdown-server:5001
 
@@ -47,17 +47,18 @@ x-victoria-urls: &victoria-urls
   VICTORIA_LOGS_URL: "http://victoria-logs:9428/insert/jsonline?_stream_fields=service,host&_msg_field=_msg&_time_field=_time"
   VICTORIA_METRICS_URL: http://victoria-metrics:8428/write
 
-# The routes and access rules are labels: caddy-docker-proxy turns each `caddy*` label into Caddyfile, and Tinyauth reads
-# each `tinyauth.apps.*` label as the access rule of the app (the hostname in its config.domain; the subdomain must match
-# the container's name otherwise, so every app here sets the domain). The hostnames come from config/<environment>.env,
-# which deploy-context.sh copies into .env for Compose to fill in.
+# The routes and access rules are labels. Each `caddy*` label is a line of Caddyfile, as caddy-docker-proxy made of
+# them: this file ran that reverse proxy for production until production moved to a k3s cluster of its own. Nothing
+# here reads them now, as both environments' routes are their cluster's Traefik's (nvor-labs/cluster, countdown/ and
+# prod/countdown/), and they stay as the record of what a reverse proxy in front of these services has to do.
+# Tinyauth reads each `tinyauth.apps.*` label as the access rule of the app (the hostname in its config.domain; the
+# subdomain must match the container's name otherwise, so every app here sets the domain). The hostnames come from
+# config/<environment>.env, which deploy-context.sh copies into .env for Compose to fill in.
 #
-# Every environment runs its own login: Tinyauth and Pocket ID (countdown-tinyauth, countdown-pocket-id) at its own
-# TAUTH_HOST and ID_HOST, with users and passkeys of its own. The reverse proxy is the part that differs, told apart by
-# two settings (config/<environment>.env):
-# - prod owns it: the `edge` profile starts Caddy here, and the network `edge` is created by this file;
-# - dev is on the home server's k3s cluster, whose Traefik has its own routes (nvor-labs/cluster, countdown/): no
-#   profile, and this file only joins the Docker network `edge` there.
+# Every environment has its own login: Tinyauth and Pocket ID (countdown-tinyauth, countdown-pocket-id) at its own
+# TAUTH_HOST and ID_HOST, with users and passkeys of its own. EDGE_OWNED (config/<environment>.env) says whose the
+# Docker network `edge` is: where it's true this file creates it, and where it's false (dev) this file only joins the
+# host's.
 #
 # Tinyauth 5.x denied every OAuth user of an app restricted only by oauth.groups (issue #1016, closed upstream). Until
 # a Tinyauth release is tested without it, the OAuth whitelist `/.*/` is set globally and on each app; the group is the
@@ -69,8 +70,8 @@ services:
     image: ghcr.io/nvor-labs/countdown-server:${COUNTDOWN_SERVER_VERSION:-latest}
     container_name: countdown-server
     logging: *logging
-    # Gunicorn binds the container's own address on two ports. 5000 serves everything: Caddy reaches it over the edge
-    # network, and it isn't published. Anything else on the edge network could reach it too, and it trusts the
+    # Gunicorn binds the container's own address on two ports. 5000 serves everything: a reverse proxy reaches it over
+    # the edge network, and it isn't published. Anything else on the edge network could reach it too, and it trusts the
     # Remote-* headers Tinyauth's forward auth sets, so the edge network is for the reverse proxy and trusted services
     # only. 5001, the internal port (broker/internal_auth.py's INTERNAL_PORT), serves the internal API, /internal/*, and
     # answers 404 for anything else, so the login's headers count for nothing there. Countdown's providers reach it by
@@ -83,7 +84,8 @@ services:
     volumes:
       # The database, which only the broker opens (in WAL mode: see docs/database.md).
       - broker_data:/app/data
-      # The phone wizards' bundles (broker/services/wizard_bundles.py), which the broker unpacks here and Caddy serves.
+      # The phone wizards' bundles (broker/services/wizard_bundles.py), which the broker unpacks here and the reverse
+      # proxy serves.
       - countdown_wizard:/srv/wizard
       # The Bikes tab's maps (broker/services/bikes_map.py), which the bikes map provider cuts and the broker serves.
       - countdown_bikes_map:/srv/bikes-map:ro
@@ -270,36 +272,8 @@ services:
       start_period: 5s
       start_interval: 1s
 
-  # Fluent Bit, with fluent-bit/ baked in: the containers' logs to VictoriaLogs and the host's metrics to
-  # VictoriaMetrics. On the host's network, as it reports the host's metrics (its network interfaces among them) and puts
-  # the host's name on every log. It sends to the loopback ports VictoriaLogs and VictoriaMetrics publish. The render
-  # pool's metrics are fluent-bit-otlp's.
-  fluent-bit:
-    <<: *release-image
-    image: ghcr.io/nvor-labs/countdown-server-fluent-bit:${FLUENT_BIT_VERSION:-latest}
-    container_name: fluent-bit
-    logging: *logging
-    network_mode: host
-    volumes:
-      - /var/lib/docker/containers:/var/lib/docker/containers:ro
-      - fluent-bit-state:/state
-
-  # The same image with the config fluent-bit/otlp.yaml: the render pool's metrics, at http://fluent-bit-otlp:4318 on
-  # countdown_internal, to VictoriaMetrics on the default network. It keeps nothing.
-  fluent-bit-otlp:
-    <<: *release-image
-    image: ghcr.io/nvor-labs/countdown-server-fluent-bit:${FLUENT_BIT_VERSION:-latest}
-    container_name: fluent-bit-otlp
-    logging: *logging
-    command: ["--config=/fluent-bit/etc/otlp.yaml"]
-    networks: [default, countdown_internal]
-    read_only: true
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
-    mem_limit: 64m
-
-  # The ingest routes match the token as Caddy's runtime placeholder {env.LOGS_INGEST_TOKEN}, read from the Caddy
-  # container's own environment (caddy.env), so the secret is never in a label, `docker inspect` or Caddy's logs.
+  # The ingest routes match the token as Caddy's runtime placeholder {env.LOGS_INGEST_TOKEN}, read from the reverse
+  # proxy's own environment, so the secret is never in a label, `docker inspect` or its logs.
   # Logs: single-node VictoriaLogs, served at LOGS_HOST: ingest with the ingest token, the UI to Pocket ID's `admins`.
   victoria-logs:
     image: docker.io/victoriametrics/victoria-logs:v1.56.0
@@ -307,10 +281,10 @@ services:
     logging: *logging
     restart: unless-stopped
     # Upstream's defaults, including the one-week retention, on the container's own address: published on the host's
-    # loopback only, and on the edge network, where Caddy is the one way in.
+    # loopback only, and on the edge network, where the reverse proxy is the one way in.
     command: ["-httpListenAddr=0.0.0.0:9428", "-storageDataPath=/victoria-logs-data", "-loggerFormat=json"]
     networks: [default, edge]
-    # For Fluent Bit, on the host's network; Caddy goes over the edge network.
+    # For what is on the host's network; a reverse proxy goes over the edge network.
     ports:
       - "127.0.0.1:9428:9428"
     mem_limit: 512m
@@ -329,12 +303,16 @@ services:
       tinyauth.apps.logs.oauth.groups: admins
       tinyauth.apps.logs.oauth.whitelist: /.*/
 
-  # Metrics: single-node VictoriaMetrics, served at METRICS_HOST, with the same ingest token as logs.
+  # Metrics: single-node VictoriaMetrics (upstream's image, pinned), served at METRICS_HOST, with the same ingest token
+  # as logs. The vmui dashboards are the cluster's (nvor-labs/cluster), where both environments' VictoriaMetrics runs.
   victoria-metrics:
-    <<: *release-image
-    image: ghcr.io/nvor-labs/countdown-server-victoria-metrics:${VICTORIA_METRICS_VERSION:-latest}
+    image: docker.io/victoriametrics/victoria-metrics:v1.159.0
     container_name: victoria-metrics
     logging: *logging
+    restart: unless-stopped
+    # It scrapes nothing: metrics are pushed to it. Otherwise upstream's defaults, including the one-month retention,
+    # on the container's own address, as VictoriaLogs above.
+    command: ["-httpListenAddr=0.0.0.0:8428", "-storageDataPath=/victoria-metrics-data", "-loggerFormat=json"]
     networks: [default, edge]
     ports:
       - "127.0.0.1:8428:8428"
@@ -368,8 +346,9 @@ services:
   # it as RI_REDIS_PASSWORD by the entrypoint, as Compose can't fill a variable in from an env_file), and that one
   # connection is all it has: adding or editing connections is off. It can write (its CLI and
   # Workbench take any command), so it is for people who may change the store; everything in it is a cache, refetched
-  # within minutes. It is on the edge network for Caddy, and anything else there reaches its port without the login, like
-  # every service here. It keeps nothing: its settings and the copy of its tutorials it makes at start are in a tmpfs.
+  # within minutes. It is on the edge network for the reverse proxy, and anything else there reaches its port without the
+  # login, like every service here. It keeps nothing: its settings and the copy of its tutorials it makes at start are in
+  # a tmpfs.
   redis-viewer:
     image: docker.io/redis/redisinsight:3.12.0
     container_name: redis-viewer
@@ -389,8 +368,8 @@ services:
       # Skips the first-run terms dialog, with analytics and notifications off.
       RI_ACCEPT_TERMS_AND_CONDITIONS: "true"
       RI_DATABASE_MANAGEMENT: "false"
-      # Logs to stdout only (Fluent Bit), no fetching newer tutorials and commands at start, and no OS keychain (there
-      # is none in the image, and the connection comes from the environment at each start anyway).
+      # Logs to stdout only (for the log collector), no fetching newer tutorials and commands at start, and no OS
+      # keychain (there is none in the image, and the connection comes from the environment at each start anyway).
       RI_FILES_LOGGER: "false"
       RI_STDOUT_LOGGER: "true"
       RI_STATICS_AUTO_UPDATE: "false"
@@ -635,9 +614,9 @@ services:
     security_opt: [no-new-privileges:true]
     mem_limit: 64m
 
-  # ---- The login (every environment) and the reverse proxy (profile `edge`: prod's alone). ----
+  # ---- The login (every environment). ----
 
-  # The only way to the Docker socket, for Caddy (to read the labels) and Tinyauth (to read its apps): read-only
+  # The only way to the Docker socket, for Tinyauth (to read its apps) and Telegraf (to read the containers): read-only
   # endpoints (GET containers, networks, events, ...) and nothing that creates, execs or deletes. A `:ro` mount of the
   # socket would still allow all of that. Reachable only on the `socket` network, which is internal.
   socket-proxy:
@@ -670,43 +649,6 @@ services:
       start_period: 10s
       start_interval: 1s
 
-  # caddy-docker-proxy (caddy/Dockerfile): Caddy, with its Caddyfile built from the labels of the containers on the
-  # edge network, kept up to date as they come and go. 80/443 are published directly.
-  caddy:
-    <<: *release-image
-    image: ghcr.io/nvor-labs/countdown-server-caddy:${CADDY_VERSION:-latest}
-    container_name: caddy
-    profiles: [edge]
-    logging: *logging
-    networks: [edge, socket]
-    ports:
-      - "80:80"
-      - "443:443"
-      - "443:443/udp"
-    # LOGS_INGEST_TOKEN, which the victoria-logs and victoria-metrics labels read as {env.LOGS_INGEST_TOKEN}.
-    env_file:
-      - caddy.env
-    environment:
-      DOCKER_HOST: tcp://socket-proxy:2375
-      CADDY_INGRESS_NETWORKS: edge
-    depends_on:
-      - socket-proxy
-    volumes:
-      # Certificates and ACME account. Losing this makes Caddy re-request every
-      # certificate, and Let's Encrypt rate-limits repeated issuance.
-      - caddy_data:/data
-      - caddy_config:/config
-      # The phone wizards the broker unpacks, to serve at /wizard/ on the settings site (countdown-server's labels).
-      - countdown_wizard:/srv/wizard:ro
-    # Up means taking connections on 443. deploy-context.sh's `--wait` holds the deploy job until then.
-    healthcheck:
-      test: ["CMD", "nc", "-z", "-w", "3", "127.0.0.1", "443"]
-      interval: 10s
-      timeout: 5s
-      retries: 3
-      start_period: 10s
-      start_interval: 1s
-
   # Tinyauth: the login in front of the protected routes, with Pocket ID as its only provider (no local users). Upstream's
   # image, pinned here and bumped by hand. Its labels define the `countdown_auth` snippet every protected route imports.
   # the OpenBao paths for tinyauth.env (secrets-map.json) have the OIDC client's id and secret from Pocket ID.
@@ -720,8 +662,8 @@ services:
     environment:
       TINYAUTH_APPURL: https://${TAUTH_HOST:?}
       DOCKER_HOST: tcp://socket-proxy:2375
-      # Caddy's address as Tinyauth sees it: the edge network's range (Docker's default pools; Caddy is the only
-      # thing on the network that sends it requests).
+      # The reverse proxy's address as Tinyauth sees it: the edge network's range (Docker's default pools; the reverse
+      # proxy is the only thing on the network that sends it requests).
       TINYAUTH_AUTH_TRUSTEDPROXIES: ${EDGE_TRUSTED_PROXIES:-172.16.0.0/12,192.168.0.0/16}
       TINYAUTH_AUTH_SECURECOOKIE: "true"
       # Pocket ID is the only provider: straight to it, no login form.
@@ -773,16 +715,16 @@ services:
 
 
 networks:
-  # Prod creates it (EDGE_NETWORK_EXTERNAL=false, with the `edge` profile); dev joins the host's (true).
+  # Created here where EDGE_OWNED is true (EDGE_NETWORK_EXTERNAL=false); dev joins the host's (true).
   edge:
     name: edge
     external: ${EDGE_NETWORK_EXTERNAL:-false}
   # What this project shares with countdown's containers (the providers and the render pool, projects of their own that
-  # join it as an external network): Redis, the broker's internal port and fluent-bit-otlp. Its name is fixed, so theirs
-  # can name it, and this project creates it, so it has to be deployed before one of theirs that needs it.
+  # join it as an external network): Redis and the broker's internal port. Its name is fixed, so theirs can name it, and
+  # this project creates it, so it has to be deployed before one of theirs that needs it.
   countdown_internal:
     name: countdown_internal
-  # Caddy and Tinyauth to the socket proxy and nothing else, with no way out.
+  # Tinyauth and Telegraf to the socket proxy and nothing else, with no way out.
   socket:
     internal: true
 
@@ -801,8 +743,8 @@ volumes:
       o: bind
       device: /opt/countdown-server/data
   # The phone wizards' bundles, a folder per release of the-max-mix: fetched again whenever one is missing, so nothing
-  # in it needs backing up. The broker writes it and the reverse proxy reads it: prod's Caddy here. In dev the
-  # cluster serves this volume, which it has by its folder on the host.
+  # in it needs backing up. The broker writes it and the reverse proxy reads it: a cluster serves this volume, which
+  # it has by its folder on the host.
   countdown_wizard:
     name: countdown_wizard
   # The Bikes tab's maps, a file per bike-share position: cut again whenever one is missing, so nothing in it needs
@@ -822,13 +764,6 @@ volumes:
       device: tmpfs
       o: uid=1883,gid=1883,mode=0700,size=1m
   # Fixed names so the volumes don't depend on the compose project (directory) name.
-  caddy_data:
-    name: caddy_data
-  caddy_config:
-    name: caddy_config
-  # What Docker Compose named it after the project: a new name would lose how far into each log it had read.
-  fluent-bit-state:
-    name: countdown-server_fluent-bit-state
   pocket_id_data:
     name: pocket_id_data
   victoria_logs_data:

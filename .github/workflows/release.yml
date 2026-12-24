@@ -20,6 +20,10 @@ on:
 permissions:
   contents: read
 
+env:
+  # The image this repository releases: the broker's.
+  IMAGE: ghcr.io/${{ github.repository_owner }}/countdown-server
+
 jobs:
   tag:
     runs-on: ubuntu-latest
@@ -59,13 +63,12 @@ jobs:
           [[ "$tag" =~ ^v[0-9A-Za-z._-]+$ ]] || { echo "Unsupported tag: $tag" >&2; exit 1; }
           echo "value=$tag" >> "$GITHUB_OUTPUT"
 
-  # One build per image and architecture, side by side, each on a runner of its own architecture (no emulation): arm64
-  # for production's host (ARM), amd64 for dev, which runs on the x86 home server. Caddy is built for arm64 only, as only
-  # production deploys it. Each build is pushed by digest, with BuildKit's provenance and SBOM beside it, and the `images`
-  # job below joins the two into the tags. The broker's image is the code; the others are built every release too, so a
-  # release is one tag across all of them.
+  # The broker's image, the one this repository releases: one build per architecture, side by side, each on a runner of
+  # its own architecture (no emulation): arm64 for production's host (ARM), amd64 for dev, which runs on the x86 home
+  # server. Each build is pushed by digest, with BuildKit's provenance and SBOM beside it, and the `image` job below
+  # joins the two into the tags.
   build:
-    name: build ${{ matrix.image }} (${{ matrix.arch }})
+    name: build countdown-server (${{ matrix.arch }})
     needs: tag
     runs-on: ${{ matrix.runner }}
     permissions:
@@ -74,20 +77,13 @@ jobs:
     strategy:
       matrix:
         include:
-          - {image: countdown-server, context: ., arch: amd64, runner: ubuntu-24.04}
-          - {image: countdown-server, context: ., arch: arm64, runner: ubuntu-24.04-arm}
-          - {image: countdown-server-caddy, context: caddy, arch: arm64, runner: ubuntu-24.04-arm}
-          - {image: countdown-server-fluent-bit, context: fluent-bit, arch: amd64, runner: ubuntu-24.04}
-          - {image: countdown-server-fluent-bit, context: fluent-bit, arch: arm64, runner: ubuntu-24.04-arm}
-          - {image: countdown-server-victoria-metrics, context: victoria-metrics, arch: amd64, runner: ubuntu-24.04}
-          - {image: countdown-server-victoria-metrics, context: victoria-metrics, arch: arm64, runner: ubuntu-24.04-arm}
-    env:
-      IMAGE: ghcr.io/${{ github.repository_owner }}/${{ matrix.image }}
+          - {arch: amd64, runner: ubuntu-24.04}
+          - {arch: arm64, runner: ubuntu-24.04-arm}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # The broker image bakes in vendor/countdown-api; the infra images don't use it.
-          submodules: ${{ matrix.context == '.' }}
+          # The image bakes in vendor/countdown-api.
+          submodules: true
           persist-credentials: false
 
       - name: Log in to GitHub Container Registry
@@ -101,10 +97,9 @@ jobs:
 
       # The versions (month and ETag) of the IP location data on the server: a file that changed misses the build cache
       # and is fetched again, one that didn't keeps its layer, so a host pulls the 60 MB DB-IP layer once a month, not
-      # with every new day's first release. Only the broker's Dockerfile uses them.
+      # with every new day's first release.
       - name: IP location data versions
         id: geodata
-        if: matrix.context == '.'
         run: python3 scripts/fetch_geodata.py versions | tee -a "$GITHUB_OUTPUT"
 
       # The Python and uv versions .tool-versions pins, for the python and uv images' tags (the UV_PYTHON and
@@ -121,24 +116,10 @@ jobs:
       # rebuilt when this changes, rather than coming from the cache with an upgrade from before a security fix.
       - name: Pending Debian upgrades
         id: apt
-        if: matrix.context == '.'
-        env:
-          DOCKERFILE: ${{ matrix.context }}/Dockerfile
         run: |
-          base="$(awk '$1 == "FROM" && $2 ~ /^python:/ && NF == 2 { b = $2 } END { print b }' "$DOCKERFILE")"
+          base="$(awk '$1 == "FROM" && $2 ~ /^python:/ && NF == 2 { b = $2 } END { print b }' Dockerfile)"
           base="${base//\$\{UV_PYTHON\}/$UV_PYTHON}"
           pending="$(docker run --rm "$base" sh -c 'apt-get update -qq && apt list --upgradable 2>/dev/null')"
-          echo "upgrades=$(sha256sum <<< "$pending" | cut -c1-16)" | tee -a "$GITHUB_OUTPUT"
-
-      # The same for the Alpine images (APK_UPGRADES), whose base is the Dockerfile's last FROM.
-      - name: Pending Alpine upgrades
-        id: apk
-        if: matrix.context == 'caddy' || matrix.context == 'victoria-metrics'
-        env:
-          DOCKERFILE: ${{ matrix.context }}/Dockerfile
-        run: |
-          base="$(awk '$1 == "FROM" && NF == 2 { b = $2 } END { print b }' "$DOCKERFILE")"
-          pending="$(docker run --rm --entrypoint sh "$base" -c 'apk update -q && apk list --upgradable')"
           echo "upgrades=$(sha256sum <<< "$pending" | cut -c1-16)" | tee -a "$GITHUB_OUTPUT"
 
       # BuildKit's own attestations are pushed beside the image as extra (unknown/unknown platform) manifests in the
@@ -147,16 +128,15 @@ jobs:
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
-          context: ${{ matrix.context }}
+          context: .
           platforms: linux/${{ matrix.arch }}
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
           provenance: mode=max
           sbom: true
-          # The previous release's layers, from the registry (a tag's run can't read another tag's Actions cache), so an
-          # image whose inputs haven't changed is rebuilt in seconds with the same layers. Caddy's xcaddy build (Go, ~60s)
-          # was the slowest build of all and held up the dev deploy, which doesn't even run Caddy. In the broker's image
-          # the dependencies (uv.lock) and the IP location data keep their layers too, so a host pulls only the code
-          # that changed; the data's versions refetch a file only when it changes (Dockerfile).
+          # The previous release's layers, from the registry (a tag's run can't read another tag's Actions cache), so
+          # what hasn't changed is rebuilt in seconds with the same layers. The dependencies (uv.lock) and the IP
+          # location data keep their layers, so a host pulls only the code that changed; the data's versions refetch a
+          # file only when it changes (Dockerfile).
           cache-from: type=registry,ref=${{ env.IMAGE }}:buildcache-${{ matrix.arch }}
           cache-to: type=registry,ref=${{ env.IMAGE }}:buildcache-${{ matrix.arch }},mode=max,image-manifest=true,oci-mediatypes=true
           build-args: |
@@ -167,7 +147,6 @@ jobs:
             MTA_VERSION=${{ steps.geodata.outputs.mta }}
             LAMETRO_VERSION=${{ steps.geodata.outputs.lametro }}
             APT_UPGRADES=${{ steps.apt.outputs.upgrades }}
-            APK_UPGRADES=${{ steps.apk.outputs.upgrades }}
             UV_PYTHON=${{ env.UV_PYTHON }}
             UV_VERSION=${{ steps.uv.outputs.uv-version }}
 
@@ -180,35 +159,25 @@ jobs:
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          # The image last, so the join's pattern below matches this image's and no other's (`*` matches hyphens, and
-          # one image's name begins another's).
-          name: digests-${{ matrix.arch }}-${{ matrix.image }}
+          name: digests-${{ matrix.arch }}
           path: ${{ runner.temp }}/digests/*
           if-no-files-found: error
           retention-days: 1
 
-  # Each image's architectures joined into one multi-platform tag: the release's, and latest.
-  images:
-    name: image ${{ matrix.image }}
+  # The image's architectures joined into one multi-platform tag: the release's, and latest.
+  image:
+    name: image countdown-server
     needs: [tag, build]
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
-    strategy:
-      matrix:
-        image:
-          - countdown-server
-          - countdown-server-caddy
-          - countdown-server-fluent-bit
-          - countdown-server-victoria-metrics
     env:
-      IMAGE: ghcr.io/${{ github.repository_owner }}/${{ matrix.image }}
       TAG: ${{ needs.tag.outputs.value }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: digests-*-${{ matrix.image }}
+          pattern: digests-*
           merge-multiple: true
           path: ${{ runner.temp }}/digests
 
@@ -245,15 +214,14 @@ jobs:
 
   # A release deploys to dev only, with no approval (starting the release is
   # the decision). Production is promote.yml's, for a tag that has been through
-  # here. The services wait for the images. A target's environment holds its
-  # host's secrets (DEPLOY_HOST and the rest). Dev runs no edge of its own (home-stack's Caddy, Tinyauth and Pocket
-  # ID serve it, so the edge profile is off there); production's edge is promote.yml's, in the same deploy. DNS is not
-  # part of a release: it is applied on its own (cloudflare.yml).
+  # here. A target's environment holds its host's secrets (DEPLOY_HOST and the rest). DNS is not part of a release: it
+  # is applied on its own (cloudflare.yml).
   # Dev, through the host's Docker daemon (deploy-compose.yml): one job fetches the secrets from OpenBao and deploys
-  # every service once the images are built. It starts with the builds rather than after them, so joining the tailnet and
-  # fetching the secrets (~35s) happen while they run, and deploy-context.sh waits for the tag's images in the registry
-  # (wait_for_images) before it pulls. A re-run of a whole release finds the first attempt's tags already there and may
-  # deploy those before the new builds are joined: run deploy-compose.yml by hand afterwards if that matters.
+  # what dev still runs in Docker. It starts with the builds rather than after them, so joining the tailnet and
+  # fetching the secrets (~35s) happen while they run, and deploy-context.sh waits for the tag's image in the registry
+  # (wait_for_images) before it pulls, where the environment runs it in Docker. A re-run of a whole release finds the
+  # first attempt's tag already there and may deploy that before the new builds are joined: run deploy-compose.yml by
+  # hand afterwards if that matters.
   deploy-dev:
     name: deploy (dev)
     needs: tag
@@ -268,18 +236,15 @@ jobs:
       wait_for_images: true
     secrets: inherit
 
-  # And what of dev runs on the home server's k3s cluster: the broker, its provider, the viewers and the metrics. This moves their
-  # version in nvor-labs/cluster with a pull request, and Argo CD rolls it out once someone merges that.
+  # And what of dev runs on the home server's k3s cluster: the broker and its provider. This moves their version in
+  # nvor-labs/cluster with a pull request, and Argo CD rolls it out once someone merges that.
   deploy-dev-cluster:
     name: deploy (dev, cluster)
-    needs: [tag, images]
+    needs: [tag, image]
     uses: nvor-labs/cluster/.github/workflows/bump.yml@4752a7cf6d5e3f3b60c6f0ebc6e674ad0a78e5f3
     with:
       app: countdown
-      images: >-
-        ghcr.io/nvor-labs/countdown-server
-        ghcr.io/nvor-labs/countdown-server-fluent-bit
-        ghcr.io/nvor-labs/countdown-server-victoria-metrics
+      images: ghcr.io/nvor-labs/countdown-server
       tag: ${{ needs.tag.outputs.value }}
       environment: dev
     # A PAT that may push to nvor-labs/cluster too.

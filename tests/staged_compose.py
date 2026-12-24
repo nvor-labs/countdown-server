@@ -11,7 +11,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 # The compose profile each setting turns on, as deploy-context.sh has them (tests/test_config_envs.py checks).
-PROFILES = {"EDGE_OWNED": "edge", "REDIS_VIEWER": "redis-viewer", "MQTT": "mqtt"}
+PROFILES = {"REDIS_VIEWER": "redis-viewer", "MQTT": "mqtt"}
 
 
 def needs(*command: str) -> None:

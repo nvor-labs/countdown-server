@@ -1,7 +1,7 @@
 # What changes in docker-compose.yml where the broker, its provider, Redis, the viewers, the logs, the metrics, Mosquitto
 # and the login run on the k3s cluster of the same host (nvor-labs/cluster, countdown/) instead of here. deploy-context.sh
-# adds it where config/<environment>.env has IN_CLUSTER=true: dev. The rest still runs here: the host's Fluent Bit
-# and Telegraf, and Mosquitto's way in from the tailnet.
+# adds it where config/<environment>.env has IN_CLUSTER=true: dev. The rest still runs here: Telegraf, and Mosquitto's
+# way in from the tailnet. The host's logs and metrics are the cluster's log collector's (nvor-labs/cluster, logs/).
 #
 # 172.17.0.1 is the host's address on Docker's default network. Containers reach it, and nothing off the host does: the
 # cluster takes the logs, the metrics and MQTT on ports 15003 to 15005 there.
@@ -106,8 +106,6 @@ services:
   redis-viewer:
     profiles: !override [in-cluster]
   bikes-map-provider:
-    profiles: [in-cluster]
-  fluent-bit-otlp:
     profiles: [in-cluster]
   redis:
     profiles: [in-cluster]

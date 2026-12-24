@@ -180,7 +180,7 @@ def test_nothing_the_cluster_has_runs_in_compose_too(tmp_path):
     """Two brokers with the database open could corrupt it: in the cluster's place there are only ways in to it."""
     services = _in_cluster(tmp_path)
 
-    moved = {"bikes-map-provider", "countdown-server", "countdown-tinyauth", "fluent-bit-otlp", "redis", "redis-viewer"}
+    moved = {"bikes-map-provider", "countdown-server", "countdown-tinyauth", "redis", "redis-viewer"}
     assert not moved & set(services)
     for name in WAYS_IN:
         service = services[name]
@@ -360,19 +360,6 @@ def test_on_dev_the_way_in_from_the_tailnet_is_healthy_once_it_listens(tmp_path,
     assert (result.returncode == 0) == is_healthy
 
 
-def test_caddy_has_every_variable_the_labels_read_from_its_environment():
-    """Caddy fills a `{env.NAME}` placeholder in the labels from its own environment, and an unset one is empty.
-
-    An empty ingest token makes the bearer match `Authorization "Bearer "`, so the ingest routes would refuse every
-    sender.
-    """
-    labels = [str(value) for service in COMPOSE["services"].values() for value in service.get("labels", {}).values()]
-    placeholders = {name for value in labels for name in re.findall(r"\{env\.(\w+)\}", value)}
-    caddy = COMPOSE["services"]["caddy"]
-    assert placeholders
-    assert placeholders - set(caddy.get("environment", {})) - _env_file_names(caddy) == set()
-
-
 def _all_providers() -> dict[str, dict]:
     """Return every provider: the services run with `python -m broker.providers.<name>`."""
     return {
@@ -422,10 +409,10 @@ def test_the_broker_listens_on_its_main_port_and_on_the_internal_one():
     assert binds == ["0.0.0.0:5000", f"0.0.0.0:{INTERNAL_PORT}"]
 
 
-def test_only_caddy_and_the_victorias_publish_ports():
-    """Caddy's are the site's, and the Victorias' are on loopback for the Fluent Bit on the host's network.
+def test_only_the_victorias_publish_ports():
+    """On loopback, for what is on the host's network. No reverse proxy runs here, so nothing is on a public address.
 
-    The broker's, Redis's and fluent-bit-otlp's are reached by name, over the networks their callers share with them.
+    The broker's and Redis's are reached by name, over the networks their callers share with them.
     """
     published = {
         name: {(address, container_port) for address, _, container_port in _published_ports(service)}
@@ -433,7 +420,6 @@ def test_only_caddy_and_the_victorias_publish_ports():
         if service.get("ports")
     }
     assert published == {
-        "caddy": {("", "80"), ("", "443")},
         "victoria-logs": {("127.0.0.1", "9428")},
         "victoria-metrics": {("127.0.0.1", "8428")},
     }
@@ -443,32 +429,16 @@ def test_the_brokers_healthcheck_asks_its_main_port():
     assert "http://127.0.0.1:5000/" in COMPOSE["services"]["countdown-server"]["healthcheck"]["test"][-1]
 
 
-def test_countdowns_containers_reach_redis_the_broker_and_fluent_bit_by_name():
+def test_countdowns_containers_reach_redis_and_the_broker_by_name():
     """They join countdown_internal, which this project creates under a fixed name, and nothing else of it is there."""
     network = COMPOSE["networks"]["countdown_internal"]
     assert network == {"name": "countdown_internal"}
     shared = {name for name, service in COMPOSE["services"].items() if "countdown_internal" in _networks(service)}
-    assert shared == {"redis", "countdown-server", "fluent-bit-otlp"}
+    assert shared == {"redis", "countdown-server"}
     for name in shared:
         assert COMPOSE["services"][name]["container_name"] == name
         # Also on the project's own network, where the rest of it, and VictoriaMetrics, are.
         assert "default" in _networks(COMPOSE["services"][name]), name
-
-
-def test_the_render_pools_metrics_go_to_victoriametrics_by_name():
-    """fluent-bit-otlp's config is in the image it shares with fluent-bit, and takes OTLP off loopback."""
-    service = COMPOSE["services"]["fluent-bit-otlp"]
-    assert service["image"] == COMPOSE["services"]["fluent-bit"]["image"]
-    assert service["command"] == ["--config=/fluent-bit/etc/otlp.yaml"]
-    assert "otlp.yaml" in (ROOT / "fluent-bit" / "Dockerfile").read_text()
-    pipeline = yaml.safe_load((ROOT / "fluent-bit" / "otlp.yaml").read_text())["pipeline"]
-    assert [(i["name"], i["listen"], i["port"]) for i in pipeline["inputs"]] == [("opentelemetry", "0.0.0.0", 4318)]  # noqa: S104
-    assert [(o["host"], o["port"]) for o in pipeline["outputs"]] == [("victoria-metrics", 8428)]
-
-
-def test_fluent_bits_place_in_each_log_keeps_its_volume():
-    """The name Docker Compose gave it after the project, now fixed: another would start every log over."""
-    assert COMPOSE["volumes"]["fluent-bit-state"] == {"name": "countdown-server_fluent-bit-state"}
 
 
 def test_a_deploy_hands_the_brokers_volumes_to_the_images_user():
