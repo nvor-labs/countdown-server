@@ -12,9 +12,9 @@ it; [the database](database.md) has the tables.
 | **countdown's providers** | countdown, on the same host | Fetch TfL, Entur, weather and notice data for the stops and places in the broker's subscriptions, into Redis. And glow (energy), music (Spotify), developer (GitHub), parcel (Parcel) and nrk (NRK podcasts), which need credentials only the broker holds: they ask the broker for them over its internal API (`/internal/providers/*`, `broker/routes/internal`). They moved there from this repository. |
 | **countdown-server** (the broker) | this repository | Device identities, pairing, settings, linked accounts, the configs and subscriptions in Redis, and serving frames. State is one SQLite file, in WAL mode, which only the broker opens ([the database](database.md#one-owner-in-wal-mode)). |
 | **The bikes map provider** | this repository, the broker's image | The Bikes tab's maps, cut from Protomaps' planet build into a volume the broker serves, so it runs here. It asks the broker for the positions over its internal API (`/internal/providers/*`, `broker/routes/internal`): it has no database, no key and none of the broker's other secrets. |
-| **The reverse proxy** | [cluster](https://github.com/nvor-labs/cluster): each environment's Traefik | TLS and routing, and the sign-in gate for browser pages. The routes are written here too, as the `caddy*` labels on each service in `docker-compose.yml`, from when production ran caddy-docker-proxy in Docker: nothing reads them now, and the cluster's routes have to match them. |
-| **Tinyauth** | this repository (prod) or cluster (dev) | Answers the reverse proxy's forward auth: checks the visitor's Pocket ID login and group against each app's `tinyauth.apps.*` labels, and passes the user on in `Remote-*` headers. |
-| **Pocket ID** | this repository (prod) or cluster (dev) | The passkey-only identity provider, at `id.<domain>`. Users sign in here, with accounts an admin makes beforehand; the broker reads their groups through its API. |
+| **The reverse proxy** | [cluster](https://github.com/nvor-labs/cluster): each environment's Traefik | TLS and routing, and the sign-in gate for browser pages. The routes are there, in `countdown/ingress.yaml`. |
+| **Tinyauth** | cluster | Answers the reverse proxy's forward auth: checks the visitor's Pocket ID login and group against each app's rule, and passes the user on in `Remote-*` headers. |
+| **Pocket ID** | cluster | The passkey-only identity provider, at `id.<domain>`. Users sign in here, with accounts an admin makes beforehand; the broker reads their groups through its API. |
 | **Redis** | this repository | The store between the broker, the providers and the render pool. A cache: nothing on disk. |
 | **Mosquitto** | this repository | The MQTT broker that keeps each touchscreen's latest state, which countdown-server publishes, for Devi. |
 | **Devi** | [devi](https://github.com/nvor-labs/devi), on dev's host | Shows the touchscreens live, from Mosquitto, which it reaches at the host's Tailscale address as a user of its own. |
@@ -72,31 +72,32 @@ flowchart TB
     linkStyle 3,5,9,14 stroke:#2f81f7,stroke-width:3px
 ```
 
-Services reach each other by name on the compose network (`redis`, `countdown-server`), and a reverse proxy reaches the
-ones it routes to over the Docker network `edge`, which is created here where `EDGE_OWNED` is on. Countdown's
-containers are in compose projects of their own and reach two services by name over a third network,
-`countdown_internal`, which this project creates (so it's deployed before a countdown release that needs it):
+Everything but Devi and what `docker-compose.yml` has (Telegraf and the ways in to the cluster, see the
+[README](../README.md#services)) runs on the environment's cluster, where services reach each other by name and the
+reverse proxy reaches the ones it routes to. Countdown's providers and render pool are there too, and reach two of this
+repository's services:
 - Redis, `redis:6379`.
 - The broker's internal port, `countdown-server:5001`. This is gunicorn's second listener, beside 5000, and it serves the
   internal API (`/internal/*`) and nothing else. Countdown's providers call it at `BROKER_INTERNAL_URL`, with the same
   `INTERNAL_API_TOKEN`, as does the bikes map provider here.
 
-Neither is published, not even on loopback. The render pool's metrics go to the cluster's Fluent Bit, which relays
-them to VictoriaMetrics. To look in Redis on the host, go through its container (see
+Neither is reachable from outside the cluster. The render pool's metrics go to the cluster's Fluent Bit, which relays
+them to VictoriaMetrics. To look in Redis on the host, go through its pod (see
 [Redis](../README.md#redis)).
 
 Devi is in a project of its own on dev's host, and reads production's Mosquitto from there too. So where `MQTT` is on,
 Mosquitto answers on this host's Tailscale address, port 1883, and on no other. `mosquitto-tailnet`, a small container on
 the host's network, waits for the interface `tailscale0` to have an address, listens on it, and hands each connection to
-Mosquitto on a Unix socket in a volume the two share. The broker reaches Mosquitto by name on the compose network. Nothing
+a forwarder to the cluster's Mosquitto, on a Unix socket in a volume the two share. The broker reaches Mosquitto by name
+on the cluster. Nothing
 waits for either: without Mosquitto the broker starts, takes the tablets' reports and unpairs them all the same, and a
 host whose Tailscale is down costs Devi its view and nothing else.
 
 A request on the broker's internal port bypasses the reverse proxy, which is what strips and sets the login's `Remote-*` headers. So
 the broker answers 404 there for any path outside `/internal` (`OnlyInternalOnItsPort`, `broker/internal_auth.py`). It
 tells the ports apart by the socket's port (gunicorn's `SERVER_PORT`), never the `Host` header. Port 5000 is not
-published, but anything on a network the broker is on can reach it at its container's address, so only the reverse proxy and trusted
-services join `edge`, and only countdown's own containers join `countdown_internal`.
+published, and the cluster's network policies (its `countdown/network-policies.yaml`) let only the reverse proxy reach
+it; the other pods of the namespace reach the internal port alone.
 
 VictoriaLogs and VictoriaMetrics are published on loopback (9428, 8428), for what is on the host's
 network. Nothing here is published on a public address: that is the reverse proxy's 80 and 443, on the cluster.
@@ -123,25 +124,25 @@ broker to trust them. The broker has no user table: the Pocket ID user id is sto
 | **NRK session** | radio.nrk.no's cookies (the `Cookie` request header), which the owner copies from a browser signed in there and pastes on `/account/nrk` | `nrk_sessions`, encrypted | NRK has no sign-in for other apps, and its own asks a Turnstile check only its page passes. Keeps the cookies and the access token they renew (`_auth/web/session/token/refresh`), used by the touchscreen's podcast routes and handed to the NRK provider through the internal API (`POST /internal/providers/nrk/owners/<owner>/token`, `routes/internal/nrk.py`), which renews it in the broker one owner at a time. The cookies never leave the broker, nor go to a device, the browser or a log. |
 | **Parcel API key** | the owner, on the account page | `parcel_keys`, encrypted | From the owner's own Parcel Premium account (web.parcelapp.net). Handed to the parcel provider through the internal API (`GET /internal/providers/parcel/targets`, `routes/internal/parcel.py`); never sent to the browser or logged. |
 | **Soloist API key** | a touchscreen's owner, in the phone wizard's key step (`POST /device/<id>/setup/api/soloist-key`) | `soloist_keys`, encrypted, one for each touchscreen | The owner's own, from their Spotify for Developers dashboard; the touchscreen's Soloist plays with it for each of its people. The one saved key that leaves the broker: `GET /api/devices/soloist/key` sends it (`no-store`, never to a web page) to the touchscreen it was saved for, which starts Spotify Soloist with it. A new one replaces it. Never shown on the site or logged. Dropped when the touchscreen changes hands; only revoking it in the dashboard ends it. |
-| **`MATRIX_AS_TOKEN`** | operator | OpenBao (`broker.env`, dev only), and the homeserver's appservice registration | The tablet clips' application service token: with it the broker acts as any `@kiosk-*` Matrix user and its bot `@clips-bot`. Never sent to a device or logged. Unset, clips are off. |
-| **`MATRIX_HS_TOKEN`** | operator | OpenBao (`broker.env`, dev only), and the registration | Required by the registration; unused, as the registration has no URL for the homeserver to push to. |
-| **Tailscale OAuth client** | operator, in Tailscale's admin console (scope `auth_keys`, tag `tag:kiosk`) | OpenBao (`broker.env`): `TAILSCALE_OAUTH_CLIENT_ID` and `TAILSCALE_OAUTH_CLIENT_SECRET` | Makes auth keys for the admin's tailnet (`broker/clients/tailscale.py`). Only ever sent to Tailscale; never sent to a device or logged. Unset, no keys are made. |
+| **`MATRIX_AS_TOKEN`** | operator | OpenBao (dev only), and the homeserver's appservice registration | The tablet clips' application service token: with it the broker acts as any `@kiosk-*` Matrix user and its bot `@clips-bot`. Never sent to a device or logged. Unset, clips are off. |
+| **`MATRIX_HS_TOKEN`** | operator | OpenBao (dev only), and the registration | Required by the registration; unused, as the registration has no URL for the homeserver to push to. |
+| **Tailscale OAuth client** | operator, in Tailscale's admin console (scope `auth_keys`, tag `tag:kiosk`) | OpenBao: `TAILSCALE_OAUTH_CLIENT_ID` and `TAILSCALE_OAUTH_CLIENT_SECRET` | Makes auth keys for the admin's tailnet (`broker/clients/tailscale.py`). Only ever sent to Tailscale; never sent to a device or logged. Unset, no keys are made. |
 | **Tailscale auth key** | `POST /api/devices/tailscale/key`, by a paired touchscreen | nowhere: made by Tailscale and sent on | One use, 10 minutes, tagged, and not approved beforehand unless `TAILSCALE_PREAUTHORIZED` is set, so the touchscreen waits for the admin's approval in the tailnet. Sent (`no-store`, never to a web page) to the touchscreen, whose root service passes it to `tailscale up`. Never logged. A new key takes the place of the touchscreen's last one, which is revoked, so a touchscreen has one that works at most. |
-| **`TELEGRAM_BOT_TOKEN`** | operator, from BotFather | OpenBao (`broker.env`), with `TELEGRAM_ADMIN_CHAT_ID` | The bot that tells the admin a touchscreen was handed a Tailscale auth key (`broker/clients/telegram.py`). Part of Telegram's URL, so neither it nor the URL is ever logged. Unset, no one is told. |
+| **`TELEGRAM_BOT_TOKEN`** | operator, from BotFather | OpenBao, with `TELEGRAM_ADMIN_CHAT_ID` | The bot that tells the admin a touchscreen was handed a Tailscale auth key (`broker/clients/telegram.py`). Part of Telegram's URL, so neither it nor the URL is ever logged. Unset, no one is told. |
 | **GitHub token** | the owner, on the account page | `github_tokens`, encrypted | A read-only fine-grained PAT, used only by the developer provider. |
-| **`CREDENTIAL_ENCRYPTION_KEY`** | operator | OpenBao (`broker.env`) | The Fernet key for the encrypted columns. Changing it makes them unreadable. The broker's alone: no provider has `broker.env`. |
-| **App keys** | operator | OpenBao (`broker.env`) | Spotify client id and secret, `TFL_APP_KEY` (only for the settings page's stop search). |
-| **`BINABLE_API_KEY`** | operator, from Binable | OpenBao (`countdown/binable`), given to the broker on the clusters, as to countdown's bins provider; not in `broker.env` | Asks Binable whether it has bin collection days for a household address outside Norway, as it's saved (`broker/clients/binable.py`). Only ever sent to Binable; never logged, nor is the address. Unset, Binable is asked without one, at its anonymous limit of a handful of requests. |
-| **`FLASK_SECRET_KEY`** | operator | OpenBao (`broker.env`) | Signs the session cookie, which holds only the Spotify OAuth state. |
-| **`STATUS_TOKEN`** | operator | OpenBao (`broker.env`) | Bearer for `GET /api/status/devices`. |
-| **`INTERNAL_API_TOKEN`** | operator | OpenBao (`internal.env`), given to the broker, the bikes map provider and countdown's providers | Bearer the providers call `/internal/providers/*` with (`broker/internal_auth.py`). Unset, that API answers 503. Never logged; Caddy never sends `/internal/*` to the broker. |
-| **`POCKET_ID_API_KEY`** | operator | OpenBao (`broker.env`) | A Pocket ID admin API key, with only the scope `users:read`: which groups a touchscreen's owner is in. |
-| **Tinyauth's Pocket ID client** | operator | OpenBao (`tinyauth.env`) | The OIDC client id and secret Pocket ID issued for Tinyauth. |
-| **Pocket ID's `ENCRYPTION_KEY`** | operator | OpenBao (`pocket-id.env`) | Encrypts what Pocket ID stores. Never changed after first start. |
-| **`REDIS_PASSWORD`** | operator | OpenBao (`redis.env`) | Used by everything that talks to Redis, including countdown. |
-| **`MQTT_PASSWORD`** | operator | OpenBao (`mqtt.env`), given to the broker and Mosquitto | Mosquitto's user `countdown-server`, which may only write `v1/devices/+/status`. |
-| **`MQTT_TELEGRAF_PASSWORD`** | operator | OpenBao (`mqtt-telegraf.env`), given to Telegraf and Mosquitto | Mosquitto's user `telegraf`, which may only write `v1/hosts/+/containers/+`. |
-| **`MQTT_DEVI_PASSWORD`** | operator | OpenBao (`mqtt-devi.env`), given to Mosquitto; Devi's deploy reads the same copy | Mosquitto's user `devi`, which may only read `v1/devices/+/status` and `v1/hosts/+/containers/+`. |
+| **`CREDENTIAL_ENCRYPTION_KEY`** | operator | OpenBao | The Fernet key for the encrypted columns. Changing it makes them unreadable. The broker's alone: no provider has the broker's secrets. |
+| **App keys** | operator | OpenBao | Spotify client id and secret, `TFL_APP_KEY` (only for the settings page's stop search). |
+| **`BINABLE_API_KEY`** | operator, from Binable | OpenBao (`countdown/binable`), given to the broker on the clusters, as to countdown's bins provider | Asks Binable whether it has bin collection days for a household address outside Norway, as it's saved (`broker/clients/binable.py`). Only ever sent to Binable; never logged, nor is the address. Unset, Binable is asked without one, at its anonymous limit of a handful of requests. |
+| **`FLASK_SECRET_KEY`** | operator | OpenBao | Signs the session cookie, which holds only the Spotify OAuth state. |
+| **`STATUS_TOKEN`** | operator | OpenBao | Bearer for `GET /api/status/devices`. |
+| **`INTERNAL_API_TOKEN`** | operator | OpenBao, given to the broker, the bikes map provider and countdown's providers | Bearer the providers call `/internal/providers/*` with (`broker/internal_auth.py`). Unset, that API answers 503. Never logged; Caddy never sends `/internal/*` to the broker. |
+| **`POCKET_ID_API_KEY`** | operator | OpenBao | A Pocket ID admin API key, with only the scope `users:read`: which groups a touchscreen's owner is in. |
+| **Tinyauth's Pocket ID client** | operator | OpenBao | The OIDC client id and secret Pocket ID issued for Tinyauth. |
+| **Pocket ID's `ENCRYPTION_KEY`** | operator | OpenBao | Encrypts what Pocket ID stores. Never changed after first start. |
+| **`REDIS_PASSWORD`** | operator | OpenBao | Used by everything that talks to Redis, including countdown. |
+| **`MQTT_PASSWORD`** | operator | OpenBao, given to the broker and Mosquitto | Mosquitto's user `countdown-server`, which may only write `v1/devices/+/status`. |
+| **`MQTT_TELEGRAF_PASSWORD`** | operator | OpenBao, given to Mosquitto and, by a Compose deploy (`mqtt-telegraf.env` in `secrets-map.json`), to Telegraf | Mosquitto's user `telegraf`, which may only write `v1/hosts/+/containers/+`. |
+| **`MQTT_DEVI_PASSWORD`** | operator | OpenBao, given to Mosquitto; Devi's deploy reads the same copy | Mosquitto's user `devi`, which may only read `v1/devices/+/status` and `v1/hosts/+/containers/+`. |
 | **`LOGS_INGEST_TOKEN`** | operator | OpenBao, given to the cluster's vmauth ([cluster](https://github.com/nvor-labs/cluster)'s `countdown/ingest.yaml`) | Bearer for the ingest paths on `logs.` and `metrics.`. The broker forwards inside the network without it. The routes' labels here name it as Caddy's `{env.LOGS_INGEST_TOKEN}` placeholder, so the value is never in a label or in `.env`; no Compose service reads it any more. |
 
 No credential is ever written to Redis: configs carry only flags like `glowmarkt.enabled`, and the providers write only
@@ -303,7 +304,7 @@ sequenceDiagram
   contract's), so two phones pairing at once, or two workers, share one download. It runs on a thread of its own, two
   at most at once; the phone's page asks how it stands. A claim lapses by itself if its process died, and a failure is
   remembered for ten minutes or until the phone tries again, which downloads again once a minute at most.
-- **The reverse proxy serves `/wizard/*`** on the settings site from the `countdown_wizard` volume (`docker-compose.yml`), which
+- **The reverse proxy serves `/wizard/*`** on the settings site from the `countdown_wizard` volume, which
   the broker mounts read-write and the reverse proxy reads, behind the same login as everything else there. The hashed files
   under a bundle's `assets/` are cached for good; its page is checked every time. The
   cluster serves it from the same volume.

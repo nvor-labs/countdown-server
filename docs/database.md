@@ -193,9 +193,9 @@ erDiagram
 
 Only the broker opens `broker.db`. The providers (the bikes map provider here, and countdown's) ask it over its
 internal API (`/internal/providers/*`, `broker/routes/internal`) for what they need from the database, and post back
-what they'd write. The bikes map provider doesn't mount the data volume (`tests/test_compose.py` checks) or import the
+what they'd write. The bikes map provider doesn't mount the data volume (cluster's `countdown/server.yaml`) or import the
 database code (`tests/providers/test_no_database.py` checks), and countdown's are another project's containers.
-The credentials stay in the broker too: the providers have neither `broker.env` nor `CREDENTIAL_ENCRYPTION_KEY`.
+The credentials stay in the broker too: the providers have none of its secrets, `CREDENTIAL_ENCRYPTION_KEY` among them.
 
 With one process on the file, it runs in SQLite's write-ahead log mode. Every connection sets, in
 `db._configure_sqlite` (`tests/test_db.py` checks):
@@ -219,7 +219,7 @@ WAL's index, which every reader writes). Hence:
   that way. To take one by hand while the broker runs:
 
   ```sh
-  docker exec countdown-server python -c 'from pathlib import Path; from broker import db; db.copy_to(Path("/app/data/broker.db.copy"))'
+  kubectl -n countdown exec deploy/countdown-server -- python -c 'from pathlib import Path; from broker import db; db.copy_to(Path("/app/data/broker.db.copy"))'
   ```
 
   A host backup of `/opt/countdown-server/data` should take such a copy, or stop the broker first (its last connection
@@ -229,14 +229,12 @@ WAL's index, which every reader writes). Hence:
 
 ### Going back to the rollback journal
 
-An image from before the providers left the database mounts the
-data volume read-only in four providers, which can't read a WAL database, and gives all six `broker.env`; its
-`docker-compose.yml` does both. To deploy one, convert the database back first, with the broker stopped so nothing
-holds it open:
+An image from before the providers left the database can't read a WAL database from the providers' read-only mounts.
+To run one, convert the database back first, with the broker stopped so nothing holds it open (turn its Deployment's
+`replicas` to 0 in cluster):
 
 ```sh
-docker compose stop countdown-server
-docker run --rm -v broker_data:/app/data ghcr.io/nvor-labs/countdown-server:<current tag> \
+docker run --rm -v /opt/countdown-server/data:/app/data ghcr.io/nvor-labs/countdown-server:<current tag> \
   python -c 'import sqlite3; c = sqlite3.connect("/app/data/broker.db"); print(c.execute("PRAGMA journal_mode = DELETE").fetchone()); c.close()'
 ```
 

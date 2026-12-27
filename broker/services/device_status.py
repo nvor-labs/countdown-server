@@ -1,9 +1,9 @@
 """Each tablet's latest state over MQTT, which Devi shows live.
 
-Devi (nvor-labs/devi) is another app, which subscribes to these topics on Mosquitto (docker-compose.yml) as a user of
-its own, `devi`. That user may read them and nothing else. So the layout below is between this server and Devi. It is
-not in the store contract (countdown-api), which is what this server shares with countdown; countdown has no part in it.
-Change it here and in Devi together.
+Devi (nvor-labs/devi) is another app, which subscribes to these topics on Mosquitto (nvor-labs/cluster,
+countdown/mosquitto.yaml) as a user of its own, `devi`. That user may read them and nothing else. So the layout below
+is between this server and Devi. It is not in the store contract (countdown-api), which is what this server shares with
+countdown; countdown has no part in it. Change it here and in Devi together.
 
 Topic `v1/devices/<device id>/status`, for each paired touchscreen that has reported its health
 (routes/kiosk_health.py), by its device id, 12 hex digits. MQTT 5, QoS 1, retained, so that a new subscriber gets each

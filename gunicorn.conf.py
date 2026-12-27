@@ -17,8 +17,8 @@ workers = 1
 worker_class = "gthread"
 threads = 32
 # On SIGTERM (a deploy stopping the container), give requests this long, then exit: the live feeds above hold their
-# threads for minutes, and the screens reconnect to the new container. Below the service's stop_grace_period in
-# docker-compose.yml, so gunicorn exits by itself before Docker would kill it.
+# threads for minutes, and the screens reconnect to the new container. Below the time the cluster gives a pod to stop
+# (30 seconds by default), so gunicorn exits by itself before it would be killed.
 graceful_timeout = 5
 
 # No control socket (gunicornc): nothing here uses it, and the image's user has no home directory to keep it in.

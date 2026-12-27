@@ -326,7 +326,7 @@ def test_a_db_newer_than_the_code_is_refused_and_its_backup_kept(app):
 
 
 def test_a_restarted_failed_migration_keeps_the_backup_from_before_it(app):
-    """Compose restarts a broker that fails mid-migration: the copy must stay the DB as it was before the first try."""
+    """A broker that fails mid-migration is restarted: the copy must stay the DB as it was before the first try."""
     path = db_module._db_path()
     _downgrade_to(app, "0023")
     path.with_name(f"{path.name}.bak-0023").write_bytes(b"as it was")

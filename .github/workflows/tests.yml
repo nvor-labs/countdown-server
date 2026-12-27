@@ -82,8 +82,7 @@ jobs:
         if: github.event_name == 'pull_request'
         with:
           filters: |
-            # What its Dockerfile copies, and what scripts/check_image_starts.py starts it with: compose's services
-            # and dev's settings.
+            # What its Dockerfile copies, and the settings its config check runs it with: dev's.
             broker:
               - '.github/workflows/tests.yml'
               - '.trivyignore'
@@ -97,8 +96,6 @@ jobs:
               - 'wsgi.py'
               - 'gunicorn.conf.py'
               - 'scripts/fetch_geodata.py'
-              - 'scripts/check_image_starts.py'
-              - 'docker-compose.yml'
               - 'config/dev.env'
               - '.tool-versions'
 
@@ -132,12 +129,12 @@ jobs:
 
       - name: Install redis-server
         # For the render queue's script's tests against a real Redis (tests/services/test_render_jobs.py starts its
-        # own; they skip without it). A redis-server on the PATH that runs the image docker-compose.yml runs (read
-        # from it, so Renovate's bumps reach CI), on the host network, so the tests get production's Redis without apt
-        # (whose Ubuntu mirror can be unreachable).
+        # own; they skip without it). A redis-server on the PATH that runs the image below, on the host network, so the
+        # tests get a real Redis without apt (whose Ubuntu mirror can be unreachable). Keep the image at the one the
+        # cluster runs (nvor-labs/cluster, countdown/redis.yaml); Renovate bumps it here (renovate.json5).
+        env:
+          REDIS_IMAGE: docker.io/library/redis:8.12-alpine
         run: |
-          REDIS_IMAGE="$(grep -oP 'image: \Kdocker.io/library/redis:\S+' docker-compose.yml)"
-          test -n "$REDIS_IMAGE"
           echo "Redis image: $REDIS_IMAGE"
           docker pull --quiet "$REDIS_IMAGE"
           sudo tee /usr/local/bin/redis-server >/dev/null <<EOF
@@ -145,14 +142,6 @@ jobs:
           exec docker run --rm --network host $REDIS_IMAGE redis-server "\$@"
           EOF
           sudo chmod +x /usr/local/bin/redis-server
-
-      - name: Pull Mosquitto
-        # For the tests of the tablets' states on a real one (tests/test_mosquitto.py), which start docker-compose.yml's
-        # service with Docker Compose. Pulled here, so that a slow registry doesn't run into a test's timeout.
-        run: |
-          MOSQUITTO_IMAGE="$(grep -oP 'image: \Kdocker.io/library/eclipse-mosquitto:\S+' docker-compose.yml)"
-          test -n "$MOSQUITTO_IMAGE"
-          docker pull --quiet "$MOSQUITTO_IMAGE"
 
       # Exactly what uv.lock pins, dev group included, into .venv.
       - name: Install dependencies
@@ -341,7 +330,8 @@ jobs:
             || '.trivyignore' }}
           exit-code: "1"
 
-      # With the settings the image's environment would give it.
+      # With the settings the image's environment would give it. Importing the code isn't starting it: nothing here
+      # starts gunicorn or the provider until the check that did is rebuilt on the cluster's manifests (issue #844).
       - name: Check config
         env:
           IMAGE: ${{ matrix.image }}
@@ -356,10 +346,3 @@ jobs:
             *) echo "::error::No config check for the image $IMAGE"; exit 1 ;;
           esac
           docker run --rm --env-file config/dev.env "countdown-server-$IMAGE" "${check[@]}"
-
-      # The broker's image as docker-compose.yml runs it: the broker and each provider, with stand-in secrets and no
-      # Redis, must start and then stop cleanly. Importing the code (above) isn't starting it: gunicorn checks
-      # gunicorn.conf.py only as it starts.
-      - name: Start its services
-        if: matrix.image == 'broker'
-        run: python3 scripts/check_image_starts.py countdown-server-broker

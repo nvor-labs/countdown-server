@@ -1,7 +1,7 @@
 """The providers' client for the broker's internal API (/internal/providers/*, broker/routes/internal).
 
-It calls the broker at BROKER_INTERNAL_URL (the broker's container name on the compose network) with the token both
-share, INTERNAL_API_TOKEN (internal.env). Every failure is one exception, InternalApiError, which a provider catches to
+It calls the broker at BROKER_INTERNAL_URL (the broker's name on the cluster's network) with the token both
+share, INTERNAL_API_TOKEN. Every failure is one exception, InternalApiError, which a provider catches to
 end its cycle. Neither its message nor the logs here ever have the URL (a path can name a device or an owner), the
 token or what the broker answered: only the method and the status.
 

@@ -42,7 +42,7 @@ def test_a_missing_or_wrong_token_is_401(internal, authorization):
 
 
 def test_the_login_proxys_headers_are_not_a_way_in(internal, app):
-    """Nothing on the compose network goes through the login, so its headers prove nothing here."""
+    """Nothing on the cluster's network goes through the login, so its headers prove nothing here."""
     headers = {
         app.config["USER_HEADER"]: "user-1",
         app.config["GROUPS_HEADER"]: "admins,countdown",
@@ -125,7 +125,7 @@ def test_each_provider_has_a_blueprint_of_its_own_under_internal_providers(app):
 
 
 def test_every_internal_route_needs_the_internal_token(app):
-    """A route under /internal without require_internal_auth would be open to anything on the compose network."""
+    """A route under /internal without require_internal_auth would be open to anything on the cluster's network."""
     unguarded = [
         rule.rule
         for rule in app.url_map.iter_rules()

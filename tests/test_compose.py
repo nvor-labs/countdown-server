@@ -1,53 +1,30 @@
+"""docker-compose.yml: what of countdown-server runs in Docker on a host, beside its cluster (nvor-labs/cluster)."""
+
 import json
 import os
 import re
-import runpy
 import subprocess
 from pathlib import Path
 
 import pytest
 import yaml
 
-from broker.clients.mqtt import MAX_PAYLOAD_BYTES
-from broker.internal_auth import INTERNAL_PORT
 from tests import staged_compose
 
 ROOT = Path(__file__).parent.parent
 COMPOSE = yaml.safe_load((ROOT / "docker-compose.yml").read_text())
 # What the deploy writes into each secrets file, per target: the OpenBao values it fetches.
 SECRETS_MAP = json.loads((ROOT / "secrets-map.json").read_text())
-# What broker.create_app() cannot start without: config.load() reads each of these with os.environ[...].
-REQUIRED = re.findall(r'os\.environ\["(\w+)"\]', (ROOT / "broker" / "config.py").read_text())
+# The ways in to what the cluster runs, and the port of the host it takes each on.
+WAYS_IN = {"victoria-logs": "15003", "victoria-metrics": "15004", "mosquitto": "15005"}
+MQTT = {"mosquitto", "mosquitto-tailnet", "telegraf"}
+ALWAYS = {"countdown-pocket-id", "socket-proxy", "victoria-logs", "victoria-metrics"}
 
 
 def _env_files(service: dict) -> list[str]:
     """Return the names of a service's env_files, the optional ones (`required: false`) included."""
     files = service.get("env_file", [])
     return [f if isinstance(f, str) else f["path"] for f in ([files] if isinstance(files, str) else files)]
-
-
-def _env_file_names(service: dict) -> set[str]:
-    """Return the variables a service's env_files provide.
-
-    Those are the variables secrets-map.json has for each secrets file in every target that has it (what the deploy
-    writes), and for settings.env config/dev.env's (every environment's has the same).
-    """
-    names: set[str] = set()
-    for env_file in _env_files(service):
-        if env_file == "settings.env":
-            names |= set(re.findall(r"^([A-Z][A-Z0-9_]*)=", (ROOT / "config" / "dev.env").read_text(), re.MULTILINE))
-            continue
-        per_target = [set(files[env_file]) for files in SECRETS_MAP.values() if env_file in files]
-        assert per_target, f"{env_file} is in no target of secrets-map.json"
-        names |= set.intersection(*per_target)
-    return names
-
-
-def test_the_broker_has_the_variables_it_needs():
-    """A missing one crash-loops it on a KeyError once deployed."""
-    broker = COMPOSE["services"]["countdown-server"]
-    assert REQUIRED
-    assert sorted(set(REQUIRED) - set(broker.get("environment", {})) - _env_file_names(broker)) == []
 
 
 def _mounts_of(volume: str) -> set[str]:
@@ -59,182 +36,158 @@ def _mounts_of(volume: str) -> set[str]:
     }
 
 
-def test_only_the_broker_mounts_the_database():
-    """The broker is the database's only owner: the providers ask it over its internal API (broker/routes/internal).
-
-    So SQLite can run in WAL mode, which a reader on a read-only mount can't read, and no provider holds a lock the
-    broker's writes wait for. Nor does the db-viewer: it reads the broker's copy.
-    """
-    assert _mounts_of("broker_data") == {"countdown-server"}
-    assert "broker_data:/app/data" in COMPOSE["services"]["countdown-server"]["volumes"]
+def _networks(service: dict) -> set[str]:
+    return set(service.get("networks") or ["default"])
 
 
-def test_no_provider_has_the_brokers_secrets_or_settings():
-    """Only Redis's password and the internal API's token: the credentials and their key stay in the broker."""
-    providers = _all_providers()
-    assert set(providers) == {"bikes-map-provider"}
-    assert {name: s.get("env_file") for name, s in providers.items()} == {
-        name: ["redis.env", "internal.env"] for name in providers
-    }
-    assert not _mounts_of("broker_data") & set(providers)
+def _staged(tmp_path: Path, target: str = "dev", *, mqtt: bool = True) -> dict[str, dict]:
+    """Return the services Compose runs on `target`, of the file as a deploy stages it."""
+    staged_compose.needs("compose", "version")
+    staged_compose.stage(tmp_path, target, secret="secret", mqtt=mqtt)
+    return json.loads(staged_compose.compose(tmp_path, "config", "--format", "json"))["services"]
 
 
-def test_every_provider_starts_once_the_broker_and_redis_are_healthy():
-    """Its first cycle asks the broker's internal API and writes to Redis, so it waits for both."""
-    for name, service in _all_providers().items():
-        assert service["depends_on"] == {
-            "countdown-server": {"condition": "service_healthy"},
-            "redis": {"condition": "service_healthy"},
-        }, name
-
-
-def test_the_database_is_a_named_volume_not_a_path_on_the_runner():
-    """A host path in a mount is read on the runner, which the deploy runs from, so the data would have to be there."""
-    mounts = [v for s in COMPOSE["services"].values() for v in s.get("volumes", [])]
-    assert not [v for v in mounts if v.startswith((".", "/opt"))]
-    assert "broker_data" in COMPOSE["volumes"]
-
-
-def test_the_broker_has_a_healthcheck_so_a_deploy_waits_for_it():
-    assert COMPOSE["services"]["countdown-server"]["healthcheck"]["test"][0] == "CMD"
-
-
-def test_every_healthcheck_probes_each_second_until_the_service_is_up():
-    """So the deploy's `--wait` sees a service is healthy as soon as it is, not at its next interval."""
-    healthchecks = {name: s["healthcheck"] for name, s in COMPOSE["services"].items() if "healthcheck" in s}
-    assert healthchecks
-    assert {name: h.get("start_interval") for name, h in healthchecks.items()} == dict.fromkeys(healthchecks, "1s")
-
-
-def test_the_broker_stops_by_itself_before_docker_would_kill_it():
-    """Gunicorn's graceful_timeout ends a deploy's stop before stop_grace_period runs out and Docker sends SIGKILL."""
-    graceful_timeout = runpy.run_path(str(ROOT / "gunicorn.conf.py"))["graceful_timeout"]
-    stop_grace_period = COMPOSE["services"]["countdown-server"]["stop_grace_period"]
-    assert graceful_timeout < int(stop_grace_period.removesuffix("s"))
-
-
-def test_the_redis_viewer_runs_only_in_its_profile_behind_the_admins_login():
-    """Off unless deploy-context.sh turns its profile on (REDIS_VIEWER), and only its one preconfigured connection."""
-    viewer = COMPOSE["services"]["redis-viewer"]
-    assert viewer["profiles"] == ["redis-viewer"]
-    assert viewer["labels"]["caddy.import"] == "countdown_auth"
-    assert viewer["labels"]["tinyauth.apps.redis.oauth.groups"] == "admins"
-    assert viewer["environment"]["RI_REDIS_HOST"] == "redis"
-    assert viewer["environment"]["RI_DATABASE_MANAGEMENT"] == "false"
-    assert "REDIS_PASSWORD" in _env_file_names({"env_file": [viewer["env_file"]]})
-
-
-def test_only_mosquitto_and_each_users_client_have_the_mqtt_passwords():
-    """Each user's in an env file of its own: the broker has no need of Telegraf's or Devi's."""
-    services = COMPOSE["services"].items()
-    assert {name for name, service in services if "mqtt.env" in _env_files(service)} == {
-        "countdown-server",
-        "mosquitto",
-    }
-    assert {name for name, service in services if "mqtt-telegraf.env" in _env_files(service)} == {
-        "mosquitto",
-        "telegraf",
-    }
-    assert {name for name, service in services if "mqtt-devi.env" in _env_files(service)} == {"mosquitto"}
-    assert _env_file_names({"env_file": ["mqtt.env"]}) == {"MQTT_PASSWORD"}
-    assert _env_file_names({"env_file": ["mqtt-telegraf.env"]}) == {"MQTT_TELEGRAF_PASSWORD"}
-    assert _env_file_names({"env_file": ["mqtt-devi.env"]}) == {"MQTT_DEVI_PASSWORD"}
-
-
-def test_the_broker_publishes_to_mosquitto_by_its_name():
-    broker, mosquitto = COMPOSE["services"]["countdown-server"], COMPOSE["services"]["mosquitto"]
-    assert broker["environment"]["MQTT_HOST"] == mosquitto["container_name"] == "mosquitto"
-    assert "default" in _networks(broker) & _networks(mosquitto)
+def test_nothing_the_cluster_has_runs_in_compose_too():
+    """Two brokers with the database open could corrupt it: of what the cluster runs there are only ways in here."""
+    assert set(COMPOSE["services"]) == ALWAYS | MQTT
+    upstream = ("docker.io/alpine/socat:", "docker.io/library/alpine:", "docker.io/library/telegraf:")
+    for name, service in COMPOSE["services"].items():
+        assert service["image"].startswith((*upstream, "docker.io/tecnativa/docker-socket-proxy:")), name
 
 
 @pytest.mark.parametrize("is_on", [True, False], ids=["mqtt", "no mqtt"])
 @pytest.mark.parametrize("target", ["dev", "prod"])
 def test_compose_takes_the_file_with_the_env_files_the_deploy_fetches(tmp_path, target, is_on):
-    """An env file that isn't there fails the deploy, unless it's optional: with MQTT off there's no password for it."""
-    staged_compose.needs("compose", "version")
-    staged_compose.stage(tmp_path, target, secret="secret", mqtt=is_on)
+    """An env file that isn't there fails the deploy: with MQTT off there's no password, and nothing that needs it."""
+    services = _staged(tmp_path, target, mqtt=is_on)
 
-    config = staged_compose.compose(tmp_path, "config", "--format", "json")
-
-    services = json.loads(config)["services"]
-    ours = {"mosquitto", "mosquitto-tailnet", "telegraf"}
-    assert ours & set(services) == (ours if is_on else set())
-    environment = services["countdown-server"]["environment"]
-    assert environment["MQTT"] == ("true" if is_on else "false")
-    assert ("MQTT_PASSWORD" in environment) == is_on
-    assert "MQTT_TELEGRAF_PASSWORD" not in environment
-    assert "MQTT_DEVI_PASSWORD" not in environment
+    assert set(services) == (ALWAYS | MQTT if is_on else ALWAYS)
 
 
-WAYS_IN = ("victoria-logs", "victoria-metrics")
+def test_a_deploy_fetches_only_the_secrets_a_service_here_reads():
+    """The rest are the cluster's, which has them from OpenBao itself."""
+    read = {env_file for service in COMPOSE["services"].values() for env_file in _env_files(service)}
+    for target, files in SECRETS_MAP.items():
+        assert set(files) == read, target
 
 
-def _in_cluster(tmp_path: Path) -> dict[str, dict]:
-    """Return what Compose runs on dev, where the cluster has the rest."""
-    staged_compose.needs("compose", "version")
-    staged_compose.stage(tmp_path, "dev", secret="secret", in_cluster=True)
-    return json.loads(staged_compose.compose(tmp_path, "config", "--format", "json"))["services"]
+def test_only_telegraf_has_its_mqtt_password(tmp_path):
+    """The ways in to Mosquitto have none: Mosquitto asks for one."""
+    services = COMPOSE["services"]
+    assert {name for name, service in services.items() if _env_files(service)} == {"telegraf"}
+    assert _env_files(services["telegraf"]) == ["mqtt-telegraf.env"]
+    for target, files in SECRETS_MAP.items():
+        assert set(files["mqtt-telegraf.env"]) == {"MQTT_TELEGRAF_PASSWORD"}, target
+    with_a_secret = {
+        name for name, service in _staged(tmp_path).items() if "secret" in json.dumps(service.get("environment", {}))
+    }
+    assert with_a_secret == {"telegraf"}
 
 
-def test_nothing_the_cluster_has_runs_in_compose_too(tmp_path):
-    """Two brokers with the database open could corrupt it: in the cluster's place there are only ways in to it."""
-    services = _in_cluster(tmp_path)
+def test_a_release_that_would_start_a_broker_here_is_refused(tmp_path):
+    """One from before the broker's services left the compose file: the cluster's has the database open."""
+    release, project = tmp_path / "release", tmp_path / "project"
+    (release / "config").mkdir(parents=True)
+    project.mkdir()
+    (release / "docker-compose.yml").write_text("services:\n  countdown-server:\n    image: example\n")
+    (release / "config" / "dev.env").write_text((ROOT / "config" / "dev.env").read_text())
 
-    moved = {"bikes-map-provider", "countdown-server", "countdown-tinyauth", "redis", "redis-viewer"}
-    assert not moved & set(services)
-    for name in WAYS_IN:
+    result = subprocess.run(  # noqa: S603 -- the repository's own script
+        [str(ROOT / "scripts" / "deploy-context.sh"), "dev", "v1.0.0", str(tmp_path / "secrets")],
+        env={
+            **os.environ,
+            "RELEASE_DIR": str(release),
+            "PROJECT_DIR": str(project),
+            # Nothing is there: the script must stop before it asks Docker for anything.
+            "DOCKER_HOST": f"unix://{tmp_path}/no-docker.sock",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=20,
+    )
+
+    assert result.returncode == 1
+    assert "v1.0.0 would start another here" in result.stderr
+    assert not (project / ".env").exists()
+
+
+def test_every_healthcheck_probes_each_second_until_the_service_is_up():
+    """So the deploy's `--wait` sees a service is healthy as soon as it is, not at its next interval."""
+    healthchecks = {
+        name: service["healthcheck"]
+        for name, service in COMPOSE["services"].items()
+        if not service.get("healthcheck", {"disable": True}).get("disable")
+    }
+    assert set(healthchecks) == {*WAYS_IN, "mosquitto-tailnet", "socket-proxy"}
+    assert {name: h.get("start_interval") for name, h in healthchecks.items()} == dict.fromkeys(healthchecks, "1s")
+
+
+def test_each_way_in_goes_to_a_port_of_its_own_and_keeps_nothing(tmp_path):
+    services = _staged(tmp_path)
+
+    for name, port in WAYS_IN.items():
         service = services[name]
         assert service["image"].startswith("docker.io/alpine/socat:"), name
-        assert not {"volumes", "tmpfs", "environment", "depends_on"} & set(service), name
-
-
-def test_each_way_in_goes_to_a_port_of_its_own(tmp_path):
-    services = _in_cluster(tmp_path)
-
-    commands = [json.dumps(services[name]) for name in (*WAYS_IN, "mosquitto")]
-    ports = [set(re.findall(r"TCP4:172\.17\.0\.1:(\d+)", command)) for command in commands]
-    assert ports == [{"15003"}, {"15004"}, {"15005"}]
+        assert set(re.findall(r"TCP4:172\.17\.0\.1:(\d+)", json.dumps(service))) == {port}, name
+        assert not {"tmpfs", "environment", "depends_on", "labels"} & set(service), name
+        assert service["read_only"] is True, name
+        assert service["cap_drop"] == ["ALL"], name
+        # But the socket, for Mosquitto's.
+        assert ("volumes" in service) == (name == "mosquitto"), name
 
 
 def test_the_way_in_to_mosquitto_takes_telegraf_and_the_tailnet(tmp_path):
     """It has none of Mosquitto's passwords or messages, only the socket mosquitto-tailnet connects to."""
-    service = _in_cluster(tmp_path)["mosquitto"]
+    service = _staged(tmp_path)["mosquitto"]
 
-    assert service["image"].startswith("docker.io/alpine/socat:")
-    assert "environment" not in service
     assert [volume["source"] for volume in service["volumes"]] == ["mosquitto_socket"]
     script = service["entrypoint"][-1]
     assert "TCP4-LISTEN:1883," in script
     assert "UNIX-LISTEN:/run/mosquitto/mosquitto.sock," in script
+    assert _mounts_of("mosquitto_socket") == {"mosquitto", "mosquitto-tailnet"}
 
 
 def test_pocket_ids_volume_stays_in_use(tmp_path):
     """Docker's `volume prune` removes a volume no container has, and this one has every passkey."""
-    service = _in_cluster(tmp_path)["countdown-pocket-id"]
+    service = _staged(tmp_path)["countdown-pocket-id"]
 
     assert service["entrypoint"] == ["sleep", "infinity"]
     assert not {"environment", "labels", "ports"} & set(service)
     volumes = service["volumes"]
     assert [(volume["source"], volume["read_only"]) for volume in volumes] == [("pocket_id_data", True)]
+    assert COMPOSE["volumes"]["pocket_id_data"] == {"name": "pocket_id_data"}
 
 
-def test_what_is_left_in_compose_is_published_to_the_host_alone(tmp_path):
+def test_what_runs_in_compose_is_published_to_the_host_alone(tmp_path):
+    """On loopback, for what is on the host's network: nothing here is on a public address."""
     published = {
         name: [(port["host_ip"], port["published"]) for port in service["ports"]]
-        for name, service in _in_cluster(tmp_path).items()
+        for name, service in _staged(tmp_path).items()
         if "ports" in service
     }
 
     assert published == {"victoria-logs": [("127.0.0.1", "9428")], "victoria-metrics": [("127.0.0.1", "8428")]}
 
 
-def test_mosquitto_runs_only_in_its_profile_and_nothing_waits_for_it():
+def test_no_host_path_is_mounted_but_the_docker_socket():
+    """A host path in a mount is read on the host, not on the runner the deploy runs from: only the socket is there."""
+    mounts = {
+        (name, mount)
+        for name, service in COMPOSE["services"].items()
+        for mount in service.get("volumes", [])
+        if mount.startswith((".", "/"))
+    }
+    assert mounts == {("socket-proxy", "/var/run/docker.sock:/var/run/docker.sock:ro")}
+
+
+def test_what_is_for_devi_runs_only_in_its_profile_and_nothing_else_waits_for_it():
     """Off unless deploy-context.sh turns its profile on (MQTT), and the rest starts whatever becomes of it."""
     services = COMPOSE["services"]
-    ours = {"mosquitto", "mosquitto-tailnet", "telegraf"}
-    assert {name for name, service in services.items() if service.get("profiles") == ["mqtt"]} == ours
+    assert {name for name, service in services.items() if service.get("profiles") == ["mqtt"]} == MQTT
+    assert {name for name, service in services.items() if "profiles" not in service} == ALWAYS
     for name, service in services.items():
-        assert name in ours or not ours & set(service.get("depends_on", [])), name
+        assert name in MQTT or not MQTT & set(service.get("depends_on", [])), name
     assert _networks(services["mosquitto"]) == {"default"}
 
 
@@ -262,18 +215,6 @@ def test_telegraf_tags_nothing_but_compose_labels():
     config = COMPOSE["services"]["telegraf"]["entrypoint"][-1]
     assert 'docker_label_include = ["com.docker.compose.project", "com.docker.compose.service"]' in config
     assert "tag_env = []" in config
-
-
-def test_mosquittos_messages_are_in_a_volume():
-    assert "mosquitto_data:/mosquitto/data" in COMPOSE["services"]["mosquitto"]["volumes"]
-    assert _mounts_of("mosquitto_data") == {"mosquitto"}
-
-
-def test_mosquitto_takes_every_message_the_broker_sends():
-    """The broker drops what is over its own limit; Mosquitto would cut it off for what is over this one."""
-    [limit] = re.findall(r"max_packet_size (\d+)", COMPOSE["services"]["mosquitto"]["entrypoint"][-1])
-    # The topic and the rest of the packet are well under a kilobyte.
-    assert int(limit) >= MAX_PAYLOAD_BYTES + 1024
 
 
 def test_the_way_in_from_the_tailnet_has_no_secrets_and_publishes_nothing():
@@ -337,12 +278,12 @@ def test_the_listener_waits_for_tailscale_to_be_up(tmp_path, before):
         ("192.0.2.7:18830", False),
     ],
 )
-def test_on_dev_the_way_in_from_the_tailnet_is_healthy_once_it_listens(tmp_path, listening, is_healthy):
+def test_the_way_in_from_the_tailnet_is_healthy_once_it_listens(tmp_path, listening, is_healthy):
     """Whether or not the cluster's Mosquitto answers, as the other ways in are: a deploy doesn't depend on it.
 
     It connects to nothing, so it asks the same whatever is behind the port.
     """
-    kind, script = _in_cluster(tmp_path)["mosquitto-tailnet"]["healthcheck"]["test"]
+    kind, script = _staged(tmp_path)["mosquitto-tailnet"]["healthcheck"]["test"]
     assert kind == "CMD-SHELL"
     netstat = f'[ "$*" = "-ltn" ] && echo "tcp        0      0 {listening}          0.0.0.0:*               LISTEN"'
     for name, stand_in in {"ip": ON_THE_TAILNET, "netstat": netstat, "socat": "exit 1", "nc": "exit 1"}.items():
@@ -358,105 +299,3 @@ def test_on_dev_the_way_in_from_the_tailnet_is_healthy_once_it_listens(tmp_path,
     )
 
     assert (result.returncode == 0) == is_healthy
-
-
-def _all_providers() -> dict[str, dict]:
-    """Return every provider: the services run with `python -m broker.providers.<name>`."""
-    return {
-        name: service
-        for name, service in COMPOSE["services"].items()
-        if (service.get("command") or [])[:2] == ["python", "-m"]
-        and service["command"][2].startswith("broker.providers.")
-    }
-
-
-def _networks(service: dict) -> set[str]:
-    return set(service.get("networks") or ["default"])
-
-
-def test_the_broker_and_every_provider_have_the_internal_api_token():
-    """The broker checks it on /internal/*, and the providers send it (broker/providers/internal_client.py)."""
-    providers = _all_providers()
-    assert providers
-    for name, service in {"countdown-server": COMPOSE["services"]["countdown-server"], **providers}.items():
-        assert "INTERNAL_API_TOKEN" in _env_file_names(service), name
-
-
-def test_every_provider_reaches_the_broker_by_its_name_on_a_shared_network():
-    broker = COMPOSE["services"]["countdown-server"]
-    assert broker["container_name"] == "countdown-server"
-    assert "0.0.0.0:5000" in broker["command"]
-    for name, service in _all_providers().items():
-        assert service["environment"]["BROKER_INTERNAL_URL"] == f"http://countdown-server:{INTERNAL_PORT}", name
-        assert service["environment"]["REDIS_URL"] == "redis://redis:6379/0", name
-        assert _networks(service) & _networks(broker), name
-
-
-def _published_ports(service: dict) -> list[tuple[str, str, str]]:
-    """Return a service's published ports as (host address, host port, container port), the address "" for all."""
-    published = []
-    for mapping in service.get("ports", []):
-        parts = str(mapping).split("/")[0].split(":")
-        address = parts[0] if len(parts) == 3 else ""
-        published.append((address, parts[-2] if len(parts) > 1 else parts[-1], parts[-1]))
-    return published
-
-
-def test_the_broker_listens_on_its_main_port_and_on_the_internal_one():
-    """Gunicorn's second listener, which answers only /internal/* (internal_auth.OnlyInternalOnItsPort)."""
-    command = COMPOSE["services"]["countdown-server"]["command"]
-    binds = [command[i + 1] for i, argument in enumerate(command) if argument == "--bind"]
-    assert binds == ["0.0.0.0:5000", f"0.0.0.0:{INTERNAL_PORT}"]
-
-
-def test_only_the_victorias_publish_ports():
-    """On loopback, for what is on the host's network. No reverse proxy runs here, so nothing is on a public address.
-
-    The broker's and Redis's are reached by name, over the networks their callers share with them.
-    """
-    published = {
-        name: {(address, container_port) for address, _, container_port in _published_ports(service)}
-        for name, service in COMPOSE["services"].items()
-        if service.get("ports")
-    }
-    assert published == {
-        "victoria-logs": {("127.0.0.1", "9428")},
-        "victoria-metrics": {("127.0.0.1", "8428")},
-    }
-
-
-def test_the_brokers_healthcheck_asks_its_main_port():
-    assert "http://127.0.0.1:5000/" in COMPOSE["services"]["countdown-server"]["healthcheck"]["test"][-1]
-
-
-def test_countdowns_containers_reach_redis_and_the_broker_by_name():
-    """They join countdown_internal, which this project creates under a fixed name, and nothing else of it is there."""
-    network = COMPOSE["networks"]["countdown_internal"]
-    assert network == {"name": "countdown_internal"}
-    shared = {name for name, service in COMPOSE["services"].items() if "countdown_internal" in _networks(service)}
-    assert shared == {"redis", "countdown-server"}
-    for name in shared:
-        assert COMPOSE["services"][name]["container_name"] == name
-        # Also on the project's own network, where the rest of it, and VictoriaMetrics, are.
-        assert "default" in _networks(COMPOSE["services"][name]), name
-
-
-def test_a_deploy_hands_the_brokers_volumes_to_the_images_user():
-    """The image isn't root's, so everything the broker and its provider write has to be its user's."""
-    dockerfile = (ROOT / "Dockerfile").read_text()
-    user = re.search(r"^USER (\d+:\d+)$", dockerfile, re.MULTILINE)
-    assert user
-    script = (ROOT / "scripts" / "deploy-context.sh").read_text()
-    assert f"\nBROKER_USER={user[1]}\n" in script
-    mounts = [
-        mount.split(":")
-        for name in ("countdown-server", "bikes-map-provider")
-        for mount in COMPOSE["services"][name]["volumes"]
-    ]
-    made = re.search(r"install -d -o broker -g broker (.+)", dockerfile)
-    assert made
-    # Dev's broker writes the database viewer's copy in /app/db-viewer, where only the cluster mounts a volume.
-    directories = {path for _, path, *_ in mounts} | {"/app/db-viewer"}
-    assert {f"/app/{path}" if path[0] != "/" else path for path in made[1].split()} == directories
-    for volume, *_ in mounts:
-        assert volume in script.split("broker_volumes=", 1)[1], volume

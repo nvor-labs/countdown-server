@@ -62,7 +62,7 @@ def test_session_cookie_domain_comes_from_the_environment(monkeypatch, app):
 
 
 def test_session_cookie_is_secure_and_lax_as_the_environment_says(monkeypatch, app):
-    """docker-compose.yml sets both on the broker; Flask reads neither from the environment by itself."""
+    """The cluster's manifests set both on the broker; Flask reads neither from the environment by itself."""
     monkeypatch.setenv("SESSION_COOKIE_SECURE", "true")
     monkeypatch.setenv("SESSION_COOKIE_SAMESITE", "Strict")
     config = create_app().config
