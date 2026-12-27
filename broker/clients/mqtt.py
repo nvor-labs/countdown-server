@@ -25,8 +25,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# The longest message sent, well under Mosquitto's max_packet_size (docker-compose.yml): it cuts off a client that sends
-# more than that, and the message would be sent again on every new connection, with the rest waiting behind it.
+# The longest message sent, well under Mosquitto's max_packet_size (nvor-labs/cluster, countdown/mosquitto.yaml): it
+# cuts off a client that sends more than that, and the message would be sent again on every new connection, with the
+# rest waiting behind it.
 MAX_PAYLOAD_BYTES = 16 * 1024
 # How many topics may have a message waiting.
 MAX_WAITING = 1000

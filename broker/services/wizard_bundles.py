@@ -1,7 +1,8 @@
 """The phone wizard's bundles: the static site a touchscreen's owner's phone runs its setup in, one per release.
 
 The wizard is the-max-mix's, not the broker's: each of its releases publishes the built site as `wizard-<tag>.tar.gz`,
-and Caddy serves the unpacked ones from WIZARD_ROOT at /wizard/<tag>/ (docker-compose.yml), behind the login. A
+and Caddy serves the unpacked ones from WIZARD_ROOT at /wizard/<tag>/ (nvor-labs/cluster, countdown/wizard.yaml), behind
+the login. A
 touchscreen says which version it runs when it is paired (`tag_of`), and its owner's phone is sent to that version's
 wizard, so the two always match.
 

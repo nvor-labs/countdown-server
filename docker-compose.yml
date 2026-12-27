@@ -1,8 +1,10 @@
-# Shared by the services that run the image this repo releases (ghcr.io/nvor-labs/countdown-server), pinned to a
-# release tag in .env by deploy-context.sh.
-x-release-image: &release-image
-  pull_policy: always
-  restart: unless-stopped
+# What of countdown-server runs in Docker on a host, beside its k3s cluster: Telegraf, which reports on the host's
+# containers, and the ways between Docker and the cluster. The broker, its provider, Redis, its viewer, VictoriaLogs,
+# VictoriaMetrics, Mosquitto, Tinyauth and Pocket ID run on the cluster, from nvor-labs/cluster (countdown/, and
+# prod/countdown/ for production): how each of them runs is there, and so are the routes and the access rules.
+#
+# 172.17.0.1 is the host's address on Docker's default network. Containers reach it, and nothing off the host does: the
+# cluster takes the logs, the metrics and MQTT on ports 15003 to 15005 there.
 
 # Shared by every service. The cluster's log collector (nvor-labs/cluster, logs/) reads the log files directly, and the
 # tag (the container name, which is the service name here) becomes each record's `service`.
@@ -13,493 +15,92 @@ x-logging: &logging
     max-size: 10m
     max-file: "3"
 
-# QA tracing of every request's headers, by the broker (broker/request_log.py). "true" turns it on. Read at start, so it
-# takes `docker compose up -d`.
-x-request-logging: &request-logging
-  LOG_REQUEST_HEADERS: "false"
+# A way in to the cluster, under the name and on the port of a service that moved there: it passes each connection on,
+# so what used the service sees no difference. It's healthy once it listens, whether or not the cluster answers, so
+# that a deploy here doesn't depend on what runs there.
+x-way-in: &way-in
+  image: docker.io/alpine/socat:1.8.1.3
+  pull_policy: missing
+  logging: *logging
+  restart: unless-stopped
+  entrypoint: [socat]
+  user: "65534:65534"
+  # Reaps socat's child for each connection.
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  mem_limit: 64m
 
-# Redis by its name, `redis`, on the default network.
-# This wins over REDIS_URL in broker.env.
-x-redis-url: &redis-url
-  REDIS_URL: redis://redis:6379/0
-
-# Where the bikes map provider calls the broker's internal API (/internal/providers/*, broker/routes/internal), with the
-# token internal.env gives both sides: the broker's internal port, by its container name on the default network, which
-# both are on. A reverse proxy never sends /internal/* to the broker (the labels below).
-x-broker-internal-url: &broker-internal-url
-  BROKER_INTERNAL_URL: http://countdown-server:5001
-
-# What the bikes map provider waits for: the broker answering (its healthcheck: the database migrated), whose internal
-# API its first cycle asks, and Redis, which it writes.
-x-after-the-broker: &after-the-broker
-  countdown-server:
-    condition: service_healthy
-  redis:
-    condition: service_healthy
-
-# Mosquitto by its name, `mosquitto`, on the default network, where MQTT (config/<environment>.env) is on.
-x-mqtt-host: &mqtt-host
-  MQTT_HOST: mosquitto
-
-# Where the broker forwards the screens' logs and metrics: VictoriaLogs and VictoriaMetrics by their service names on
-# the default network (the broker no longer shares the host's loopback, which is what its built-in defaults assume).
-x-victoria-urls: &victoria-urls
-  VICTORIA_LOGS_URL: "http://victoria-logs:9428/insert/jsonline?_stream_fields=service,host&_msg_field=_msg&_time_field=_time"
-  VICTORIA_METRICS_URL: http://victoria-metrics:8428/write
-
-# The routes and access rules are labels. Each `caddy*` label is a line of Caddyfile, as caddy-docker-proxy made of
-# them: this file ran that reverse proxy for production until production moved to a k3s cluster of its own. Nothing
-# here reads them now, as both environments' routes are their cluster's Traefik's (nvor-labs/cluster, countdown/ and
-# prod/countdown/), and they stay as the record of what a reverse proxy in front of these services has to do.
-# Tinyauth reads each `tinyauth.apps.*` label as the access rule of the app (the hostname in its config.domain; the
-# subdomain must match the container's name otherwise, so every app here sets the domain). The hostnames come from
-# config/<environment>.env, which deploy-context.sh copies into .env for Compose to fill in.
-#
-# Every environment has its own login: Tinyauth and Pocket ID (countdown-tinyauth, countdown-pocket-id) at its own
-# TAUTH_HOST and ID_HOST, with users and passkeys of its own. EDGE_OWNED (config/<environment>.env) says whose the
-# Docker network `edge` is: where it's true this file creates it, and where it's false (dev) this file only joins the
-# host's.
-#
-# Tinyauth 5.x denied every OAuth user of an app restricted only by oauth.groups (issue #1016, closed upstream). Until
-# a Tinyauth release is tested without it, the OAuth whitelist `/.*/` is set globally and on each app; the group is the
-# real rule.
+# Every healthcheck here probes each second until its first success (start_interval, Docker Engine 25+), then at its
+# interval, so the deploy's `--wait` notices a service is up as soon as it is.
+x-listening: &listening
+  interval: 30s
+  timeout: 5s
+  retries: 3
+  start_period: 10s
+  start_interval: 1s
 
 services:
-  countdown-server:
-    <<: *release-image
-    image: ghcr.io/nvor-labs/countdown-server:${COUNTDOWN_SERVER_VERSION:-latest}
-    container_name: countdown-server
-    logging: *logging
-    # Gunicorn binds the container's own address on two ports. 5000 serves everything: a reverse proxy reaches it over
-    # the edge network, and it isn't published. Anything else on the edge network could reach it too, and it trusts the
-    # Remote-* headers Tinyauth's forward auth sets, so the edge network is for the reverse proxy and trusted services
-    # only. 5001, the internal port (broker/internal_auth.py's INTERNAL_PORT), serves the internal API, /internal/*, and
-    # answers 404 for anything else, so the login's headers count for nothing there. Countdown's providers reach it by
-    # name over the countdown_internal network. The edge network's rule above goes for that one too: both ports answer
-    # there, so only countdown's own containers join it.
-    networks: [default, edge, countdown_internal]
-    command: ["gunicorn", "--bind", "0.0.0.0:5000", "--bind", "0.0.0.0:5001", "wsgi:app"]
-    # Above gunicorn's graceful_timeout (gunicorn.conf.py), so a deploy's stop ends with gunicorn exiting, not SIGKILL.
-    stop_grace_period: 10s
-    volumes:
-      # The database, which only the broker opens (in WAL mode: see docs/database.md).
-      - broker_data:/app/data
-      # The phone wizards' bundles (broker/services/wizard_bundles.py), which the broker unpacks here and the reverse
-      # proxy serves.
-      - countdown_wizard:/srv/wizard
-      # The Bikes tab's maps (broker/services/bikes_map.py), which the bikes map provider cuts and the broker serves.
-      - countdown_bikes_map:/srv/bikes-map:ro
-    # Fetched from OpenBao by the deploy workflow, as are the other services' env_files.
-    env_file:
-      - broker.env
-      - redis.env
-      - settings.env
-      - internal.env
-      # The password the broker publishes the tablets' states to Mosquitto with. Only the environments with MQTT on have
-      # it in secrets-map.json (a test checks), so the others get no such file.
-      - path: mqtt.env
-        required: false
-    environment:
-      <<: [*request-logging, *redis-url, *mqtt-host, *victoria-urls]
-      SESSION_COOKIE_SECURE: "true"
-      SESSION_COOKIE_SAMESITE: Lax
-    # Up means serving with the database migrated and readable (the app migrates it as it starts, before gunicorn takes a
-    # request), so the deploy's `--wait` ends only when the broker works. The image has no curl; Python's is enough.
-    # Every healthcheck here probes each second until its first success (start_interval, Docker Engine 25+), then at
-    # its interval, so `--wait` notices a service is up as soon as it is.
-    healthcheck:
-      test:
-        - CMD
-        - python
-        - -c
-        - import urllib.request; urllib.request.urlopen("http://127.0.0.1:5000/api/status/health", timeout=4)
-      interval: 10s
-      timeout: 5s
-      retries: 3
-      start_period: 60s
-      start_interval: 1s
-    labels:
-      # One broker, three names (config/<environment>.env):
-      # - APP_HOST, the settings site. Everything needs a Pocket ID login, as a member of `countdown`, but the public
-      #   /about page, /spotify/sign-in and its callback (where a phone signs one of a touchscreen's people in to
-      #   Spotify, let in by the code in its link) and the static files.
-      #   Pairing (/pair and what is under it) is behind the login, and so are the browser calls (/api/stops, /api/places).
-      #   /wizard/* is behind the login too, and never reaches the broker: Caddy serves it from the wizards' volume.
-      # - API_HOST, the screens' API (Bearer secrets) and the status endpoint (its own token): no login, and nothing
-      #   else is served there.
-      # - LEGACY_HOST, the one name both shared before the split: the screens' API still, for boards flashed then, and
-      #   a redirect to APP_HOST for everything else. Remove it once no board calls it.
-      # The broker trusts the Remote-* headers (set by forward auth) as the signed-in user, so nothing a visitor
-      # sends in these may get through: every name strips them from every request. The X-Authentik-* ones are the
-      # headers of the login this replaced, which the broker may still read.
-      caddy_0: ${APP_HOST:?}
-      caddy_0.request_header_0: -Remote-User
-      caddy_0.request_header_1: -Remote-Email
-      caddy_0.request_header_2: -Remote-Name
-      caddy_0.request_header_3: -Remote-Groups
-      caddy_0.request_header_4: -Remote-Sub
-      caddy_0.request_header_5: -X-Authentik-Uid
-      caddy_0.request_header_6: -X-Authentik-Username
-      caddy_0.request_header_7: -X-Authentik-Email
-      caddy_0.@public.path: /about /spotify/sign-in /spotify/sign-in/callback /static/*
-      caddy_0.handle_1: "@public"
-      caddy_0.handle_1.reverse_proxy: "{{upstreams 5000}}"
-      # The phone wizards (the-max-mix's, a folder per release: broker/services/wizard_bundles.py), which Caddy serves
-      # itself from the volume the broker unpacks them in, mounted read-only at /srv/wizard: /wizard/<tag>/... is
-      # /srv/wizard/<tag>/..., behind the same login as the rest of the site. A release's files never change, but only
-      # the hashed ones under assets/ are kept for good; the page itself (and anything else) is checked each time, so a
-      # phone never runs a wizard from before its bundle was replaced by hand. Dot-names are hidden: the broker
-      # unpacks a bundle in one (.<tag>-<random>) and renames it into place when it is whole.
-      caddy_0.@wizard.path: /wizard/*
-      caddy_0.@wizard_assets.path: /wizard/*/assets/*
-      caddy_0.@wizard_pages.path: /wizard/*
-      caddy_0.@wizard_pages.not: path /wizard/*/assets/*
-      caddy_0.handle_2: "@wizard"
-      caddy_0.handle_2.import: countdown_auth
-      caddy_0.handle_2.root: "* /srv"
-      caddy_0.handle_2.header_0: '@wizard_assets Cache-Control "max-age=31536000, immutable"'
-      caddy_0.handle_2.header_1: "@wizard_pages Cache-Control no-cache"
-      caddy_0.handle_2.file_server.hide: ".*"
-      # The broker's internal API (broker/routes/internal), which only the providers call (the bikes map provider over
-      # the compose network, countdown's over countdown_internal): not served here, before the login. Its own handle with
-      # a matcher, so Caddy tries it before the catch-all below, which has none. (A handle's suffix must be a number:
-      # caddy-docker-proxy reads `handle_internal` as a directive of that name.) The screens' API never sends
-      # /internal/* to the broker either: API_HOST answers 404 and LEGACY_HOST redirects here.
-      caddy_0.@internal.path: /internal /internal/*
-      caddy_0.handle_3: "@internal"
-      caddy_0.handle_3.respond: "404"
-      caddy_0.handle_4.import: countdown_auth
-      caddy_0.handle_4.reverse_proxy: "{{upstreams 5000}}"
-      # The bare domain has nothing of its own: send it to the settings site, keeping the path (so the apex's /about
-      # works). A temporary redirect, so browsers don't remember it if the apex ever gets a page. Needs A records for
-      # both names pointing at the edge, or Caddy can't get a certificate.
-      caddy_1: ${APEX_HOST:?}, www.${APEX_HOST}
-      caddy_1.redir: https://${APP_HOST}{uri}
-      # The screens' API, for API_HOST and LEGACY_HOST: only these paths reach the broker, with no login.
-      caddy_2: (countdown_screen_api)
-      caddy_2.request_header_0: -Remote-User
-      caddy_2.request_header_1: -Remote-Email
-      caddy_2.request_header_2: -Remote-Name
-      caddy_2.request_header_3: -Remote-Groups
-      caddy_2.request_header_4: -Remote-Sub
-      caddy_2.request_header_5: -X-Authentik-Uid
-      caddy_2.request_header_6: -X-Authentik-Username
-      caddy_2.request_header_7: -X-Authentik-Email
-      # Most frame answers are 304s, which through Caddy have no Content-Length, so the ESP32 reads until the
-      # connection closes: Caddy's idle timeout, 5 minutes. The screen opens a new connection for every poll anyway,
-      # so close each one after its answer.
-      caddy_2.header: /api/frame Connection close
-      # The pickers' searches too (and the setup wizard's postcode and nearby stops), which a touchscreen's own settings
-      # call with its secret, and the weather
-      # backgrounds, which take none (an <img> can't send one; routes/backgrounds.py).
-      caddy_2.@screen_api.path: /api/frame /api/frame/* /api/config /api/devices/* /api/backgrounds/* /api/stops/search /api/stops/near /api/places/search /api/places/here /api/postcodes/lookup /api/postcodes/near /api/status/*
-      caddy_2.handle: "@screen_api"
-      caddy_2.handle.reverse_proxy: "{{upstreams 5000}}"
-      caddy_3: ${API_HOST:?}
-      caddy_3.import: countdown_screen_api
-      caddy_3.handle.respond: "404"
-      caddy_4: ${LEGACY_HOST:?}
-      caddy_4.import: countdown_screen_api
-      caddy_4.handle.redir: https://${APP_HOST}{uri}
-      tinyauth.apps.countdown.config.domain: ${APP_HOST}
-      tinyauth.apps.countdown.oauth.groups: countdown
-      tinyauth.apps.countdown.oauth.whitelist: /.*/
-
-  # The bikes map provider (broker/providers/bikes_map.py): the Bikes tab's map round each touchscreen's bike-share
-  # position, cut with the pmtiles CLI from Protomaps' daily planet build when the position is new and again monthly,
-  # into the volume the broker serves getBikesMap from. The broker hands it the positions. It runs the broker's image
-  # with another command, and nothing of the broker's but its internal API: no database (it is the broker's alone, so
-  # SQLite can run in WAL mode), no broker.env (the credentials and the key that decrypts them) and no settings.env.
-  # What it reads of the database, it asks the broker for over /internal/providers/* (broker/routes/internal) with the
-  # token internal.env gives both sides. So it starts once the broker answers (its healthcheck) and Redis does: its
-  # first cycle needs both. The other providers (music, NRK, developer, parcel and glow) are countdown's, which calls
-  # the same internal API over countdown_internal.
-  bikes-map-provider:
-    <<: *release-image
-    image: ghcr.io/nvor-labs/countdown-server:${COUNTDOWN_SERVER_VERSION:-latest}
-    container_name: bikes-map-provider
-    logging: *logging
-    command: ["python", "-m", "broker.providers.bikes_map"]
-    volumes:
-      - countdown_bikes_map:/srv/bikes-map
-    env_file:
-      - redis.env
-      - internal.env
-    environment:
-      <<: [*redis-url, *broker-internal-url]
-    depends_on: *after-the-broker
-    # A cut takes seconds: let the one under way finish.
-    stop_grace_period: 30s
-
-  # The store shared with countdown (every key is in countdown-api). A cache only: everything in it is refetched
-  # within minutes or rebuilt from the broker's database, so it keeps nothing on disk. Upstream's image, pinned
-  # here. The broker and the bikes map provider reach it as `redis` on the default network, and countdown (not in this
-  # project) by the same name on countdown_internal. The password is the only guard inside the networks, and nothing is
-  # published, so on the host it's `docker exec redis redis-cli`.
-  redis:
-    image: docker.io/library/redis:8.12-alpine
-    container_name: redis
-    logging: *logging
-    restart: unless-stopped
-    networks: [default, countdown_internal]
-    # Not root. The image's entrypoint only drops to this user when the command is redis-server itself.
-    user: redis
-    env_file: redis.env
-    # The config arrives on stdin (`redis-server -`), so the password never shows in the process list.
-    # volatile-lru: when full, evict only keys with a TTL (the providers' data, refetched anyway), never
-    # what has none (the subscriptions, which say what to fetch).
-    command:
-      - sh
-      - -c
-      - |
-        exec redis-server - <<EOF
-        bind 0.0.0.0
-        port 6379
-        protected-mode yes
-        requirepass $$REDIS_PASSWORD
-        save ""
-        appendonly no
-        maxmemory 128mb
-        maxmemory-policy volatile-lru
-        EOF
-    mem_limit: 256m
-    healthcheck:
-      # REDISCLI_AUTH rather than -a, to keep the password out of the process list here too.
-      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli -h 127.0.0.1 ping | grep -q PONG"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 5s
-      start_interval: 1s
-
-  # The ingest routes match the token as Caddy's runtime placeholder {env.LOGS_INGEST_TOKEN}, read from the reverse
-  # proxy's own environment, so the secret is never in a label, `docker inspect` or its logs.
-  # Logs: single-node VictoriaLogs, served at LOGS_HOST: ingest with the ingest token, the UI to Pocket ID's `admins`.
+  # VictoriaLogs, for what sends it logs from Docker or from the host: on the default and edge networks by its name,
+  # and on the host's loopback.
   victoria-logs:
-    image: docker.io/victoriametrics/victoria-logs:v1.57.0
+    <<: *way-in
     container_name: victoria-logs
-    logging: *logging
-    restart: unless-stopped
-    # Upstream's defaults, including the one-week retention, on the container's own address: published on the host's
-    # loopback only, and on the edge network, where the reverse proxy is the one way in.
-    command: ["-httpListenAddr=0.0.0.0:9428", "-storageDataPath=/victoria-logs-data", "-loggerFormat=json"]
+    command: ["TCP4-LISTEN:9428,reuseaddr,fork,nodelay", "TCP4:172.17.0.1:15003,nodelay"]
     networks: [default, edge]
-    # For what is on the host's network; a reverse proxy goes over the edge network.
     ports:
       - "127.0.0.1:9428:9428"
-    mem_limit: 512m
-    volumes:
-      - victoria_logs_data:/victoria-logs-data
-    labels:
-      caddy: ${LOGS_HOST:?}
-      # /insert/* takes the bearer token and no login: the machines sending logs can't sign in.
-      caddy.@ingest.path: /insert/*
-      caddy.@ingest.header: Authorization "Bearer {env.LOGS_INGEST_TOKEN}"
-      caddy.handle_0: "@ingest"
-      caddy.handle_0.reverse_proxy: "{{upstreams 9428}}"
-      caddy.handle_1.import: countdown_auth
-      caddy.handle_1.reverse_proxy: "{{upstreams 9428}}"
-      tinyauth.apps.logs.config.domain: ${LOGS_HOST}
-      tinyauth.apps.logs.oauth.groups: admins
-      tinyauth.apps.logs.oauth.whitelist: /.*/
+    healthcheck:
+      <<: *listening
+      test: ["CMD", "nc", "-z", "127.0.0.1", "9428"]
 
-  # Metrics: single-node VictoriaMetrics (upstream's image, pinned), served at METRICS_HOST, with the same ingest token
-  # as logs. The vmui dashboards are the cluster's (nvor-labs/cluster), where both environments' VictoriaMetrics runs.
+  # VictoriaMetrics, the same way.
   victoria-metrics:
-    image: docker.io/victoriametrics/victoria-metrics:v1.159.0
+    <<: *way-in
     container_name: victoria-metrics
-    logging: *logging
-    restart: unless-stopped
-    # It scrapes nothing: metrics are pushed to it. Otherwise upstream's defaults, including the one-month retention,
-    # on the container's own address, as VictoriaLogs above.
-    command: ["-httpListenAddr=0.0.0.0:8428", "-storageDataPath=/victoria-metrics-data", "-loggerFormat=json"]
+    command: ["TCP4-LISTEN:8428,reuseaddr,fork,nodelay", "TCP4:172.17.0.1:15004,nodelay"]
     networks: [default, edge]
     ports:
       - "127.0.0.1:8428:8428"
-    # VictoriaMetrics sizes its caches from this limit (60% of it by default).
-    mem_limit: 512m
-    volumes:
-      - victoria_metrics_data:/victoria-metrics-data
-    # VictoriaLogs has none: its image is the binary alone, with nothing to ask it with.
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8428/health"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 30s
-      start_interval: 1s
-    labels:
-      caddy: ${METRICS_HOST:?}
-      caddy.@ingest.path: /api/v1/write /api/v1/import /api/v1/import/* /influx/*
-      caddy.@ingest.header: Authorization "Bearer {env.LOGS_INGEST_TOKEN}"
-      caddy.handle_0: "@ingest"
-      caddy.handle_0.reverse_proxy: "{{upstreams 8428}}"
-      caddy.handle_1.import: countdown_auth
-      caddy.handle_1.reverse_proxy: "{{upstreams 8428}}"
-      tinyauth.apps.metrics.config.domain: ${METRICS_HOST}
-      tinyauth.apps.metrics.oauth.groups: admins
-      tinyauth.apps.metrics.oauth.whitelist: /.*/
+      <<: *listening
+      test: ["CMD", "nc", "-z", "127.0.0.1", "8428"]
 
-  # Redis Insight (upstream's image, pinned): the store in the browser, at REDIS_VIEWER_HOST, to Pocket ID's `admins`.
-  # dev/QA only: it runs in the profile `redis-viewer`, which deploy-context.sh turns on where
-  # config/<environment>.env has REDIS_VIEWER=true. It connects to `redis` with the store's password (redis.env, handed to
-  # it as RI_REDIS_PASSWORD by the entrypoint, as Compose can't fill a variable in from an env_file), and that one
-  # connection is all it has: adding or editing connections is off. It can write (its CLI and
-  # Workbench take any command), so it is for people who may change the store; everything in it is a cache, refetched
-  # within minutes. It is on the edge network for the reverse proxy, and anything else there reaches its port without the
-  # login, like every service here. It keeps nothing: its settings and the copy of its tutorials it makes at start are in
-  # a tmpfs.
-  redis-viewer:
-    image: docker.io/redis/redisinsight:3.12.0
-    container_name: redis-viewer
-    profiles: [redis-viewer]
-    logging: *logging
-    restart: unless-stopped
-    networks: [default, edge]
-    env_file: redis.env
-    entrypoint:
-      - sh
-      - -c
-      - RI_REDIS_PASSWORD="$$REDIS_PASSWORD" exec ./docker-entry.sh node redisinsight/api/dist/src/main
-    environment:
-      RI_REDIS_HOST: redis
-      RI_REDIS_PORT: "6379"
-      RI_REDIS_ALIAS: countdown
-      # Skips the first-run terms dialog, with analytics and notifications off.
-      RI_ACCEPT_TERMS_AND_CONDITIONS: "true"
-      RI_DATABASE_MANAGEMENT: "false"
-      # Logs to stdout only (for the log collector), no fetching newer tutorials and commands at start, and no OS
-      # keychain (there is none in the image, and the connection comes from the environment at each start anyway).
-      RI_FILES_LOGGER: "false"
-      RI_STDOUT_LOGGER: "true"
-      RI_STATICS_AUTO_UPDATE: "false"
-      RI_ENCRYPTION_KEYTAR: "false"
-    read_only: true
-    # The image's user is node (1000), which has to own /data.
-    tmpfs: [/tmp, "/data:uid=1000,gid=1000"]
-    security_opt: [no-new-privileges:true]
-    mem_limit: 512m
-    healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:5540/api/health"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 30s
-      start_interval: 1s
-    depends_on:
-      redis:
-        condition: service_healthy
-    labels:
-      caddy: ${REDIS_VIEWER_HOST:?}
-      caddy.import: countdown_auth
-      caddy.reverse_proxy: "{{upstreams 5540}}"
-      tinyauth.apps.redis.config.domain: ${REDIS_VIEWER_HOST}
-      tinyauth.apps.redis.oauth.groups: admins
-      tinyauth.apps.redis.oauth.whitelist: /.*/
+  # ---- MQTT, for Devi (nvor-labs/devi): the profile `mqtt`, which deploy-context.sh turns on where
+  # config/<environment>.env has MQTT=true. ----
 
-  # Mosquitto (upstream's image, pinned): the tablets' latest states over MQTT, for Devi (nvor-labs/devi), which shows them
-  # live. The broker publishes each on a topic of its own (broker/services/device_status.py has the layout), and Mosquitto
-  # keeps the last of each for whoever subscribes. In the profile `mqtt`, which deploy-context.sh turns on where
-  # config/<environment>.env has MQTT=true; the broker publishes there and nowhere else. Nothing depends on it: the broker
-  # starts without it, and takes the tablets' reports whether it answers or not.
-  #
-  # The broker reaches it as `mosquitto` on the default network. Its port isn't published: Devi comes in by the host's
-  # Tailscale address, through mosquitto-tailnet below and the socket they share.
+  # Mosquitto, which keeps the tablets' latest states and the host's containers' for Devi. Two ways in: the port, for
+  # Telegraf, and the socket, for mosquitto-tailnet. It has none of Mosquitto's passwords: Mosquitto asks for one.
   mosquitto:
-    image: docker.io/library/eclipse-mosquitto:2.1.4-alpine
+    <<: *way-in
     container_name: mosquitto
     profiles: [mqtt]
-    logging: *logging
-    restart: unless-stopped
     networks: [default]
-    user: mosquitto
-    # The password of each user: countdown-server's, telegraf's and devi's.
-    env_file:
-      - mqtt.env
-      - mqtt-telegraf.env
-      - mqtt-devi.env
-    volumes:
-      - mosquitto_data:/mosquitto/data
-      - mosquitto_socket:/run/mosquitto
-    # The passwords go to mosquitto_passwd on its stdin, so they never show in the process list, and into its file as
-    # hashes, so no character in one can break it. With one missing it doesn't start.
-    #
-    # - Two ways in, both with a password: the network's, and the socket. Each takes 32 connections at most, so what is on
-    #   the tailnet can't use up the broker's.
-    # - Each user may do its one thing: countdown-server writes the tablets' states, telegraf the host's containers', and
-    #   devi reads both.
-    # - Every change is saved as it comes: at Mosquitto's own pace (half an hour) a power cut could bring back a tablet
-    #   that was removed.
-    # - max_packet_size is above the longest message the broker sends (broker/clients/mqtt.py's MAX_PAYLOAD_BYTES).
+    # Mosquitto's user, whose the socket is.
+    user: "1883:1883"
     entrypoint:
       - sh
       - -c
       - |
-        set -eu
-        umask 077
-        cd /mosquitto/config
-        [ -n "$$MQTT_PASSWORD" ] && [ -n "$$MQTT_TELEGRAF_PASSWORD" ] && [ -n "$$MQTT_DEVI_PASSWORD" ] ||
-          { echo "a password is empty" >&2; exit 1; }
-        printf '%s\n%s\n' "$$MQTT_PASSWORD" "$$MQTT_PASSWORD" | mosquitto_passwd -c passwords countdown-server >/dev/null
-        printf '%s\n%s\n' "$$MQTT_TELEGRAF_PASSWORD" "$$MQTT_TELEGRAF_PASSWORD" | mosquitto_passwd passwords telegraf >/dev/null
-        printf '%s\n%s\n' "$$MQTT_DEVI_PASSWORD" "$$MQTT_DEVI_PASSWORD" | mosquitto_passwd passwords devi >/dev/null
-        cat > acl <<EOF
-        user countdown-server
-        topic write v1/devices/+/status
-
-        user telegraf
-        topic write v1/hosts/+/containers/+
-
-        user devi
-        topic read v1/devices/+/status
-        topic read v1/hosts/+/containers/+
-        EOF
-        cat > mosquitto.conf <<EOF
-        listener 1883 0.0.0.0
-        max_connections 32
-        listener 0 /run/mosquitto/mosquitto.sock
-        max_connections 32
-        allow_anonymous false
-        password_file /mosquitto/config/passwords
-        acl_file /mosquitto/config/acl
-        persistence true
-        persistence_location /mosquitto/data/
-        autosave_on_changes true
-        autosave_interval 1
-        persistent_client_expiration 1d
-        max_packet_size 20480
-        memory_limit 50331648
-        sys_interval 0
-        connection_messages false
-        log_dest stdout
-        log_type error
-        log_type warning
-        log_type notice
-        EOF
-        exec mosquitto -c /mosquitto/config/mosquitto.conf
-    read_only: true
-    tmpfs: [/tmp, /mosquitto/log, "/mosquitto/config:uid=1883,gid=1883,mode=0700"]
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
+        socat UNIX-LISTEN:/run/mosquitto/mosquitto.sock,unlink-early,fork TCP4:172.17.0.1:15005,nodelay &
+        exec socat TCP4-LISTEN:1883,reuseaddr,fork,nodelay TCP4:172.17.0.1:15005,nodelay
+    volumes:
+      - mosquitto_socket:/run/mosquitto
     mem_limit: 96m
-    # Up means it answers, and that no one gets in without a password.
     healthcheck:
-      test: ["CMD-SHELL", "mosquitto_pub -h 127.0.0.1 -t health -n 2>&1 | grep -qi 'not authori'"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 10s
-      start_interval: 1s
+      <<: *listening
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 1883 && test -S /run/mosquitto/mosquitto.sock"]
 
   # Mosquitto on the tailnet: port 1883 of this host's Tailscale address, and of no other. Devi runs on dev's host, in a
   # project of its own, so it reaches dev's Mosquitto there without leaving the host, and production's over the
-  # tailnet. In the profile `mqtt` too.
+  # tailnet.
   #
-  # Mosquitto's own port isn't published on the address, as Docker won't start a container whose address isn't up yet, as
-  # at boot before tailscaled. This one is on the host's network, where it waits for tailscale0 to have an address and
-  # listens on it. It hands each connection to Mosquitto on a socket in a volume they share, as it can't look `mosquitto`
-  # up there. It has no password: Mosquitto asks for one. The tailnet's access rules say what else on it may reach the
-  # port.
+  # The port isn't published on the address by Docker, which won't start a container whose address isn't up yet, as at
+  # boot before tailscaled. This one is on the host's network, where it waits for tailscale0 to have an address and
+  # listens on it. It hands each connection to `mosquitto` above on a socket in a volume they share, as it can't look
+  # the name up there. It has no password: Mosquitto asks for one. The tailnet's access rules say what else on it may
+  # reach the port.
   mosquitto-tailnet:
     image: docker.io/alpine/socat:1.8.1.3
     container_name: mosquitto-tailnet
@@ -532,15 +133,14 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     mem_limit: 64m
-    # All the way through: Mosquitto, sent a CONNECT with no user at the address tailscale0 has now, refuses it (a CONNACK
-    # with the code 5). So a deploy that turns this on where there's no tailnet fails, with everything else up.
+    # Healthy once it listens on the address tailscale0 has now, like the ways in above. So a deploy that turns this on
+    # where there's no tailnet fails, with everything else up.
     healthcheck:
       test:
         - CMD-SHELL
         - >-
           address="$$(ip -4 -o addr show dev tailscale0 | awk '{ sub("/.*", "", $$4); print $$4; exit }')";
-          printf '\020\014\000\004MQTT\004\002\000\074\000\000'
-          | socat -t 3 - "TCP4:$$address:1883,connect-timeout=3" | od -An -tx1 | grep -q '20 02 00 05'
+          [ -n "$$address" ] && netstat -ltn | grep -qF " $$address:1883 "
       interval: 30s
       timeout: 10s
       retries: 3
@@ -552,7 +152,7 @@ services:
   # Every container on this host, not only countdown's, for Devi: their state and health, read through the socket proxy
   # each minute and published to Mosquitto as the user `telegraf`, one retained message per container (see "The hosts'
   # containers, for Devi" in the README). Each message lapses after five minutes, so a removed container drops out. Only
-  # Compose's own labels become tags: another project's labels can hold its secrets. In the profile `mqtt` too.
+  # Compose's own labels become tags: another project's labels can hold its secrets.
   telegraf:
     image: docker.io/library/telegraf:1.41-alpine
     container_name: countdown-telegraf
@@ -562,6 +162,7 @@ services:
     networks: [default, socket]
     # Any user but root: it only reads its config and talks over the network.
     user: "65534:65534"
+    # Its password, fetched from OpenBao by the deploy workflow (secrets-map.json).
     env_file:
       - mqtt-telegraf.env
     # The config goes to a tmpfs at start, as Compose can't copy one into a read-only container. The heredoc is quoted,
@@ -614,11 +215,9 @@ services:
     security_opt: [no-new-privileges:true]
     mem_limit: 64m
 
-  # ---- The login (every environment). ----
-
-  # The only way to the Docker socket, for Tinyauth (to read its apps) and Telegraf (to read the containers): read-only
-  # endpoints (GET containers, networks, events, ...) and nothing that creates, execs or deletes. A `:ro` mount of the
-  # socket would still allow all of that. Reachable only on the `socket` network, which is internal.
+  # The only way to the Docker socket, for Telegraf (to read the containers): read-only endpoints (GET containers,
+  # networks, events, ...) and nothing that creates, execs or deletes. A `:ro` mount of the socket would still allow all
+  # of that. Reachable only on the `socket` network, which is internal.
   socket-proxy:
     image: docker.io/tecnativa/docker-socket-proxy:3.4
     container_name: countdown-socket-proxy
@@ -642,120 +241,43 @@ services:
     mem_limit: 64m
     # Through HAProxy to the Docker daemon (/_ping, which the image allows by default).
     healthcheck:
+      <<: *listening
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2375/_ping"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 10s
-      start_interval: 1s
 
-  # Tinyauth: the login in front of the protected routes, with Pocket ID as its only provider (no local users). Upstream's
-  # image, pinned here and bumped by hand. Its labels define the `countdown_auth` snippet every protected route imports.
-  # the OpenBao paths for tinyauth.env (secrets-map.json) have the OIDC client's id and secret from Pocket ID.
-  countdown-tinyauth:
-    image: ghcr.io/tinyauthapp/tinyauth:v5.2.0
-    container_name: countdown-tinyauth
-    logging: *logging
-    restart: unless-stopped
-    networks: [edge, socket]
-    env_file: tinyauth.env
-    environment:
-      TINYAUTH_APPURL: https://${TAUTH_HOST:?}
-      DOCKER_HOST: tcp://socket-proxy:2375
-      # The reverse proxy's address as Tinyauth sees it: the edge network's range (Docker's default pools; the reverse
-      # proxy is the only thing on the network that sends it requests).
-      TINYAUTH_AUTH_TRUSTEDPROXIES: ${EDGE_TRUSTED_PROXIES:-172.16.0.0/12,192.168.0.0/16}
-      TINYAUTH_AUTH_SECURECOOKIE: "true"
-      # Pocket ID is the only provider: straight to it, no login form.
-      TINYAUTH_OAUTH_AUTOREDIRECT: pocketid
-      TINYAUTH_OAUTH_WHITELIST: /.*/
-      TINYAUTH_OAUTH_PROVIDERS_POCKETID_NAME: Pocket ID
-      TINYAUTH_OAUTH_PROVIDERS_POCKETID_AUTHURL: https://${ID_HOST:?}/authorize
-      TINYAUTH_OAUTH_PROVIDERS_POCKETID_TOKENURL: https://${ID_HOST}/api/oidc/token
-      TINYAUTH_OAUTH_PROVIDERS_POCKETID_USERINFOURL: https://${ID_HOST}/api/oidc/userinfo
-      TINYAUTH_OAUTH_PROVIDERS_POCKETID_REDIRECTURL: https://${TAUTH_HOST}/api/oauth/callback/pocketid
-      TINYAUTH_OAUTH_PROVIDERS_POCKETID_SCOPES: openid email profile groups
-    depends_on:
-      - socket-proxy
-    labels:
-      caddy_0: (countdown_auth)
-      caddy_0.forward_auth: countdown-tinyauth:3000
-      caddy_0.forward_auth.uri: /api/auth/caddy
-      caddy_0.forward_auth.copy_headers: Remote-User Remote-Email Remote-Name Remote-Groups Remote-Sub
-      caddy_1: ${TAUTH_HOST}
-      caddy_1.reverse_proxy: "{{upstreams 3000}}"
-
-  # Pocket ID: the passkey-only identity provider, at ID_HOST. Its hostname is permanent: passkeys are bound to it, so
-  # changing it locks everyone out. ENCRYPTION_KEY is in OpenBao (pocket-id.env in secrets-map.json). The pocket_id_data
-  # volume (SQLite database, keys, uploads) holds every user and passkey: deploy-context.sh backs it up before each
-  # deploy; copy those off the host.
+  # Only here to keep Pocket ID's volume: the cluster's Pocket ID has every user and passkey in there (it mounts
+  # Docker's volume by its folder on the host), and Docker's `volume prune` removes the ones no container has.
+  # deploy-context.sh backs the volume up before each deploy; copy those off the host.
   countdown-pocket-id:
-    image: ghcr.io/pocket-id/pocket-id:v3.4.0
+    image: docker.io/library/alpine:3.25
+    pull_policy: missing
     container_name: countdown-pocket-id
     logging: *logging
     restart: unless-stopped
-    networks: [edge]
-    env_file: pocket-id.env
-    environment:
-      APP_URL: https://${ID_HOST:?}
-      TRUST_PROXY: "true"
-      ANALYTICS_DISABLED: "true"
+    entrypoint: [sleep, infinity]
+    user: "65534:65534"
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 16m
     volumes:
-      - pocket_id_data:/app/data
+      - pocket_id_data:/app/data:ro
     healthcheck:
-      test: ["CMD", "/app/pocket-id", "healthcheck"]
-      interval: 1m30s
-      timeout: 5s
-      retries: 2
-      start_period: 30s
-      start_interval: 1s
-    labels:
-      caddy: ${ID_HOST}
-      caddy.reverse_proxy: "{{upstreams 1411}}"
-
+      disable: true
 
 networks:
-  # Created here where EDGE_OWNED is true (EDGE_NETWORK_EXTERNAL=false); dev joins the host's (true).
+  # The Docker network other projects on the host share with this one. Created here where EDGE_OWNED
+  # (config/<environment>.env) is true (EDGE_NETWORK_EXTERNAL=false); where it's false (dev), this file only joins the
+  # host's.
   edge:
     name: edge
     external: ${EDGE_NETWORK_EXTERNAL:-false}
-  # What this project shares with countdown's containers (the providers and the render pool, projects of their own that
-  # join it as an external network): Redis and the broker's internal port. Its name is fixed, so theirs can name it, and
-  # this project creates it, so it has to be deployed before one of theirs that needs it.
-  countdown_internal:
-    name: countdown_internal
-  # Tinyauth and Telegraf to the socket proxy and nothing else, with no way out.
+  # Telegraf to the socket proxy and nothing else, with no way out.
   socket:
     internal: true
 
 volumes:
-  # The SQLite database (and its pre-migration copies), which only the broker mounts. A named volume, so no deploy needs
-  # the host's directory on the runner as the project's `./data` did; it is bound to a directory on the host,
-  # /opt/countdown-server/data, so the database outlives the volume. The directory has to exist (the local driver won't
-  # make it; server-config creates it on the dev host), and deploy-context.sh hands it to the image's user. Back it up from there, not from the volume's own storage, and
-  # with SQLite's backup API (or with the broker stopped), not by copying broker.db: in WAL mode the latest commits may
-  # still be in broker.db-wal beside it (docs/database.md).
-  broker_data:
-    name: broker_data
-    driver: local
-    driver_opts:
-      type: none
-      o: bind
-      device: /opt/countdown-server/data
-  # The phone wizards' bundles, a folder per release of the-max-mix: fetched again whenever one is missing, so nothing
-  # in it needs backing up. The broker writes it and the reverse proxy reads it: a cluster serves this volume, which
-  # it has by its folder on the host.
-  countdown_wizard:
-    name: countdown_wizard
-  # The Bikes tab's maps, a file per bike-share position: cut again whenever one is missing, so nothing in it needs
-  # backing up. The bikes map provider writes it and the broker only reads it.
-  countdown_bikes_map:
-    name: countdown_bikes_map
-  # Mosquitto's retained messages, the tablets' latest states. Nothing to back up: each tablet's is back with its next
-  # report. Kept so that a restart doesn't empty Devi's list until then.
-  mosquitto_data:
-    name: mosquitto_data
-  # The socket between Mosquitto and mosquitto-tailnet, in memory, for Mosquitto's user alone.
+  # The socket between `mosquitto` and mosquitto-tailnet, in memory, for Mosquitto's user alone.
   mosquitto_socket:
     name: mosquitto_socket
     driver: local
@@ -763,10 +285,6 @@ volumes:
       type: tmpfs
       device: tmpfs
       o: uid=1883,gid=1883,mode=0700,size=1m
-  # Fixed names so the volumes don't depend on the compose project (directory) name.
+  # A fixed name, so the volume doesn't depend on the compose project (directory) name.
   pocket_id_data:
     name: pocket_id_data
-  victoria_logs_data:
-    name: victoria_logs_data
-  victoria_metrics_data:
-    name: victoria_metrics_data

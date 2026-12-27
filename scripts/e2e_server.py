@@ -123,7 +123,7 @@ wizards = Blueprint("e2e_wizards", __name__)
 
 @wizards.get("/wizard/<tag>/")
 def wizard(tag: str) -> ResponseReturnValue:
-    """Serve an unpacked wizard's page, as Caddy does on a host (docker-compose.yml)."""
+    """Serve an unpacked wizard's page, as Caddy does on a host."""
     return send_from_directory(Path(current_app.config["WIZARD_ROOT"]) / tag, "index.html")
 
 

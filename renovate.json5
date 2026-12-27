@@ -9,8 +9,8 @@
   // actions. pyproject.toml gives its dependencies no versions, so there is nothing in it to bump: uv.lock moves as a
   // whole when Renovate relocks it. It ignores vendor/: countdown-api's submodule is bumped by bump-countdown-api.yml.
   //
-  // This file adds only what is this repository's own: cloning the submodule, the pre-commit manager and Terraform's
-  // version in cloudflare.yml.
+  // This file adds only what is this repository's own: cloning the submodule, the pre-commit manager, Terraform's
+  // version in cloudflare.yml and the tests' Redis image in tests.yml.
   extends: ["github>nvorkinn/.github#v1.14.0"],
   // vendor/countdown-api is a path dependency, so `uv lock` (which refreshes uv.lock with each update) fails without it
   // checked out.
@@ -31,6 +31,13 @@
       depNameTemplate: "hashicorp/terraform",
       datasourceTemplate: "github-releases",
       extractVersionTemplate: "^v(?<version>.*)$",
+    },
+    {
+      // The Redis the tests run against (tests.yml's REDIS_IMAGE), which is in no file Renovate reads by itself.
+      customType: "regex",
+      managerFilePatterns: ["/^\\.github/workflows/tests\\.yml$/"],
+      matchStrings: ["\\n\\s+REDIS_IMAGE: (?<depName>[^:\\s]+):(?<currentValue>\\S+)\\n"],
+      datasourceTemplate: "docker",
     },
   ],
 }

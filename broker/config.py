@@ -16,8 +16,8 @@ def load(app: Flask) -> None:
     # Unset (the default) keeps the session cookie host-only. Set it to a parent domain, e.g.
     # ".countdown.run", to share the cookie (it carries only the Spotify OAuth state) with sibling subdomains.
     app.config["SESSION_COOKIE_DOMAIN"] = os.environ.get("SESSION_COOKIE_DOMAIN") or None
-    # Flask reads neither from the environment by itself. docker-compose.yml sets Secure (every environment is served
-    # over https); unset, as in local development over plain http, the cookie is sent without it. SameSite is Lax
+    # Flask reads neither from the environment by itself. The cluster's manifests set Secure (every environment is
+    # served over https); unset, as in local development over plain http, the cookie is sent without it. SameSite is Lax
     # unless set: Spotify's callback is a top-level GET, which Lax still sends the cookie on.
     app.config["SESSION_COOKIE_SECURE"] = os.environ.get("SESSION_COOKIE_SECURE", "").lower() == "true"
     app.config["SESSION_COOKIE_SAMESITE"] = os.environ.get("SESSION_COOKIE_SAMESITE") or "Lax"
@@ -63,7 +63,8 @@ def load(app: Flask) -> None:
     # The IP location data for suggesting a weather location (services/geoip.py); the image has it in /app/geodata.
     app.config["GEODATA_DIR"] = os.environ.get("GEODATA_DIR", str(Path(__file__).resolve().parent.parent / "geodata"))
     # Where the phone wizards' bundles are unpacked, a folder per release (services/wizard_bundles.py): the volume
-    # Caddy serves /wizard/ from (docker-compose.yml), which the broker writes and Caddy only reads.
+    # Caddy serves /wizard/ from (nvor-labs/cluster, countdown/wizard.yaml), which the broker writes and Caddy only
+    # reads.
     app.config["WIZARD_ROOT"] = os.environ.get("WIZARD_ROOT", "/srv/wizard")
     # Where the Bikes tab's maps are kept, a file per bike-share position (services/bikes_map.py): the volume the bikes
     # map provider cuts them into, which the broker only reads (getBikesMap).
@@ -121,8 +122,8 @@ def load(app: Flask) -> None:
     )
 
     # Mosquitto, where the tablets' latest states are published for Devi (services/device_status.py). Only where MQTT
-    # (settings.env) turns it on, as docker-compose.yml then runs one; empty elsewhere, and nothing is published. The
-    # password (mqtt.env) is that of its user countdown-server, a server secret.
+    # turns it on, as the cluster then runs one; empty elsewhere, and nothing is published. The password is that of its
+    # user countdown-server, a server secret.
     app.config["MQTT_HOST"] = os.environ.get("MQTT_HOST", "127.0.0.1") if os.environ.get("MQTT") == "true" else ""
     app.config["MQTT_PORT"] = int(os.environ.get("MQTT_PORT", "1883"))
     app.config["MQTT_PASSWORD"] = os.environ.get("MQTT_PASSWORD", "")

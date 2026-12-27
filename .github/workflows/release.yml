@@ -198,7 +198,7 @@ jobs:
           docker buildx imagetools inspect "$IMAGE:$TAG"
 
   # The GitHub Release for the tag, with the notes GitHub generates from the pull requests merged since the last one. It
-  # has no assets: the deploys use the tag's own docker-compose.yml and config/.
+  # has no assets: the Compose deploy uses the tag's own docker-compose.yml and config/.
   github-release:
     needs: tag
     runs-on: ubuntu-latest
@@ -231,7 +231,6 @@ jobs:
     with:
       environment: dev
       tag: ${{ needs.tag.outputs.value }}
-      wait_for_images: true
     secrets: inherit
 
   # And what of dev runs on the home server's k3s cluster: the broker and its provider. This moves their version in

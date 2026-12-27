@@ -2,9 +2,9 @@
 
 The providers call it on the internal port, INTERNAL_PORT: gunicorn's second listener, which answers nothing but
 /internal/* (OnlyInternalOnItsPort). The bikes map provider, the one this repository runs, and countdown's reach it by
-the broker's container name, over docker-compose.yml's default and countdown_internal networks (BROKER_INTERNAL_URL).
+the broker's name on the cluster's network (BROKER_INTERNAL_URL).
 It isn't published. Caddy answers 404 for /internal/* on every name it serves, and the broker sends no CORS headers on
-it (cors.py doesn't list it), so no browser can use it either. The token (INTERNAL_API_TOKEN, internal.env) is its only
+it (cors.py doesn't list it), so no browser can use it either. The token (INTERNAL_API_TOKEN) is its only
 login: none of this goes through the login proxy, so the Remote-* and X-Authentik-* headers prove nothing here and are
 never read.
 """
@@ -25,8 +25,8 @@ if TYPE_CHECKING:
     from .auth import View
 
 PATH_PREFIX = "/internal"
-# Gunicorn's second listener (docker-compose.yml's command, beside the main port 5000), for the providers. A string, as
-# WSGI's SERVER_PORT is.
+# Gunicorn's second listener (beside the main port 5000, in the cluster's manifest for the broker), for the providers.
+# A string, as WSGI's SERVER_PORT is.
 INTERNAL_PORT = "5001"
 
 

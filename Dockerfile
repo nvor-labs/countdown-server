@@ -112,14 +112,14 @@ COPY broker/ broker/
 COPY wsgi.py gunicorn.conf.py ./
 
 # Not root. The directories its volumes are mounted at are its own, so a new named volume is too; an older one, and the
-# database's directory on the host, are handed over by scripts/deploy-context.sh (BROKER_USER). It has a home directory
+# database's directory on the host, have to be handed to it (chown) by hand. It has a home directory
 # because sigstore keeps its trust root there, without which no phone wizard can be verified (clients/attestations.py).
 RUN groupadd --system --gid 10002 broker \
     && useradd --system --create-home --uid 10002 --gid broker broker \
     && install -d -o broker -g broker data db-viewer /srv/wizard /srv/bikes-map
 USER 10002:10002
 
-# 5000 for everything, 5001 for the internal API only (broker/internal_auth.py), as docker-compose.yml runs it.
+# 5000 for everything, 5001 for the internal API only (broker/internal_auth.py), as the cluster runs it.
 EXPOSE 5000 5001
 
 CMD ["gunicorn", "--bind", "0.0.0.0:5000", "--bind", "0.0.0.0:5001", "wsgi:app"]

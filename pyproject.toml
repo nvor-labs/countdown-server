@@ -17,8 +17,6 @@ dependencies = [
     "werkzeug",
     "click",
     "maxminddb",
-    # Not the broker's: scripts/check_image_starts.py reads docker-compose.yml with the image's PyYAML (see deptry below).
-    "pyyaml",
     "redis",
     # Publishes the tablets' latest states to Mosquitto (broker/clients/mqtt.py).
     "paho-mqtt",
@@ -53,6 +51,8 @@ dev = [
     # render queue's script (services/render_jobs.py) is a stand-in there (tests/fake_store.py).
     "fakeredis",
     "responses",
+    # The tests read docker-compose.yml and the workflows with it.
+    "pyyaml",
     # uv.lock pins these two like everything else; the pre-commit hooks run them from there.
     "ruff",
     "ty",
@@ -91,9 +91,6 @@ extend_exclude = ["vendor"]
 [tool.deptry.per_rule_ignores]
 # Pillow: only scripts/build_picker_pictures.py, a dev tool run with `uv run --with pillow`.
 DEP001 = ["PIL"]
-# pyyaml is never imported by the broker: the image keeps it for scripts/check_image_starts.py, which CI runs with the
-# image's Python to read docker-compose.yml, so it has to stay a runtime dependency.
-DEP002 = ["pyyaml"]
 # fakeredis: only scripts/dev_server.py (the local settings site), a dev tool, outside the tests.
 # responses: only scripts/e2e_server.py (the browser tests' server), the same.
 DEP004 = ["fakeredis", "responses"]

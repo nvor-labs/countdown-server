@@ -2,8 +2,8 @@
 
 The layout is this server's and Devi's, not the store contract's (countdown-api): Devi subscribes to the topics, so what
 these tests pin is what it was built against. That a health report publishes the state is
-tests/routes/test_kiosk_health.py's, what takes it away tests/routes/test_device_keys.py's, and what Mosquitto makes of
-it all tests/test_mosquitto.py's.
+tests/routes/test_kiosk_health.py's, and what takes it away tests/routes/test_device_keys.py's. What Mosquitto makes of
+it all is tested nowhere until issue #846.
 """
 
 import json
@@ -65,7 +65,7 @@ def test_the_setting_turns_the_publishing_on(app, monkeypatch, setting, is_on):
         monkeypatch.delenv("MQTT", raising=False)
     else:
         monkeypatch.setenv("MQTT", setting)
-    # As docker-compose.yml has it in every environment.
+    # As the cluster has it in every environment.
     monkeypatch.setenv("MQTT_HOST", "mosquitto")
 
     assert (create_app().extensions["mqtt"] is not None) == is_on

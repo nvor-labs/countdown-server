@@ -23,24 +23,20 @@ def test_every_environment_sets_the_same_things():
 
 
 def test_each_environment_has_secrets_to_match():
-    """The deploy fetches secrets-map.json's <target> and stages config/<target>.env, so a target needs both."""
+    """The deploy fetches secrets-map.json's <target> and reads config/<target>.env, so a target needs both."""
     secrets_map = json.loads((ROOT / "secrets-map.json").read_text())
     assert secrets_map.keys() <= {path.stem for path in CONFIG.glob("*.env")}
 
 
-def test_every_name_the_compose_labels_and_settings_use_is_a_setting_or_secret():
-    """A name in neither would be empty in production, and a site with no address won't load."""
+def test_every_name_the_compose_file_fills_in_is_one_the_deploy_sets():
+    """deploy-context.sh writes them to .env: a name it doesn't write would be empty on the host."""
     compose = (ROOT / "docker-compose.yml").read_text()
+    script = (ROOT / "scripts" / "deploy-context.sh").read_text()
     # `$${...}` is Compose's escape, left for the container to fill (Telegraf's config), not a name of its own.
     names = set(re.findall(r"(?<!\$)\$\{([A-Z_]+)[:}?-]", compose))
-    known = set(_settings(CONFIG / "dev.env")) | {
-        "COMPOSE_PROFILES",
-        "EDGE_NETWORK_EXTERNAL",
-        "EDGE_TRUSTED_PROXIES",
-        "COUNTDOWN_SERVER_VERSION",
-    }
 
-    assert names <= known
+    assert names == {"EDGE_NETWORK_EXTERNAL"}
+    assert names <= set(re.findall(r"printf '([A-Z_]+)=", script))
 
 
 def test_cloudflare_only_reads_settings_the_environments_have():
@@ -82,11 +78,6 @@ def test_each_environment_serves_only_names_in_its_own_domain():
             assert host == domain or host.endswith(f".{domain}"), (environment, key, host)
 
 
-def test_only_dev_runs_on_the_cluster():
-    assert _settings(CONFIG / "prod.env")["IN_CLUSTER"] == "false"
-    assert _settings(CONFIG / "dev.env")["IN_CLUSTER"] == "true"
-
-
 def test_only_dev_runs_the_database_viewer():
     """It shows the live database to its group; production's is never served."""
     assert _settings(CONFIG / "prod.env")["DB_VIEWER"] == "false"
@@ -105,21 +96,17 @@ def test_both_environments_publish_the_tablets_states():
     assert _settings(CONFIG / "dev.env")["MQTT"] == "true"
 
 
-def test_the_mqtt_passwords_are_fetched_where_mqtt_is_on_and_nowhere_else():
+def test_telegrafs_mqtt_password_is_fetched_where_mqtt_is_on_and_nowhere_else():
     """The deploy fails on a secret in the map that OpenBao hasn't got: as it must where MQTT is on, and only there.
 
-    Devi's has a path of its own, as Devi's own deploy reads it there.
+    The broker's and Devi's passwords aren't fetched here: the cluster and Devi's own deploy read theirs.
     """
     secrets_map = json.loads((ROOT / "secrets-map.json").read_text())
     for target, files in secrets_map.items():
-        fetched = {name: files[name] for name in ("mqtt.env", "mqtt-telegraf.env", "mqtt-devi.env") if name in files}
+        fetched = {name: variables for name, variables in files.items() if name in staged_compose.MQTT_ENV_FILES}
         is_on = _settings(CONFIG / f"{target}.env")["MQTT"] == "true"
         assert fetched == (
-            {
-                "mqtt.env": {"MQTT_PASSWORD": f"countdown/{target}/mqtt#password"},
-                "mqtt-telegraf.env": {"MQTT_TELEGRAF_PASSWORD": f"countdown/{target}/mqtt-telegraf#password"},
-                "mqtt-devi.env": {"MQTT_DEVI_PASSWORD": f"countdown/{target}/mqtt-devi#password"},
-            }
+            {"mqtt-telegraf.env": {"MQTT_TELEGRAF_PASSWORD": f"countdown/{target}/mqtt-telegraf#password"}}
             if is_on
             else {}
         ), target
@@ -129,7 +116,7 @@ def test_every_compose_profile_is_turned_on_by_a_setting():
     """deploy-context.sh fills COMPOSE_PROFILES in from the settings: a profile it doesn't know never runs."""
     compose = (ROOT / "docker-compose.yml").read_text()
     script = (ROOT / "scripts" / "deploy-context.sh").read_text()
-    settings = dict(re.findall(r"^(\w+)=\"\$\(sed -n 's/\^([A-Z_]+)=//p' settings\.env\)\"$", script, re.MULTILINE))
+    settings = dict(re.findall(r"^(\w+)=\"\$\(sed -n 's/\^([A-Z_]+)=//p' \"\$settings\"\)\"$", script, re.MULTILINE))
     turned_on = re.findall(r'if \[ "\$(\w+)" = true \]; then profiles="(?:[^"]*\})?([a-z-]+)"; fi', script)
 
     assert {settings[variable]: profile for variable, profile in turned_on} == staged_compose.PROFILES

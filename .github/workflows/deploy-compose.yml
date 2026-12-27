@@ -3,10 +3,11 @@ name: Deploy compose
 # Shown on the GitHub dashboard among the running releases.
 # dashboard: release
 
-# Deploys a release to a host through its Docker daemon (DOCKER_HOST=ssh://...): the secrets are fetched from OpenBao
-# onto the runner and stay there with the compose file and the settings, and scripts/deploy-context.sh drives the daemon
-# over SSH, so nothing is installed or run on the host. One job deploys every service (no matrix, so no locks and no
-# max-parallel). Called by release.yml (dev), and run by hand to deploy or re-deploy a tag to dev. By hand, production
+# Deploys what a release runs in Docker on a host (docker-compose.yml: Telegraf and the ways between Docker and the
+# host's cluster, which runs the broker and the rest) through the host's Docker daemon (DOCKER_HOST=ssh://...): the
+# secrets are fetched from OpenBao onto the runner and stay there with the compose file and the settings, and
+# scripts/deploy-context.sh drives the daemon over SSH, so nothing is installed or run on the host. One job deploys
+# every service (no matrix, so no locks and no max-parallel). Called by release.yml (dev), and run by hand to deploy or re-deploy a tag to dev. By hand, production
 # can only be dry-run: it pulls the images and prints what a deploy would do, changing no container. Production's real
 # deploys are promote.yml's, behind its approval.
 on:
@@ -26,10 +27,6 @@ on:
         default: false
       approved:
         description: Set by promote.yml, after its approval, to deploy production for real. A run by hand has no such input.
-        type: boolean
-        default: false
-      wait_for_images:
-        description: Set by release.yml, which starts this alongside its builds, to wait for the tag's images before pulling.
         type: boolean
         default: false
   workflow_dispatch:
@@ -70,7 +67,6 @@ jobs:
       TARGET: ${{ inputs.environment }}
       DRY_RUN: ${{ inputs.dry_run }}
       APPROVED: ${{ inputs.approved }}
-      WAIT_FOR_IMAGES: ${{ inputs.wait_for_images }}
       DEPLOY_TARGET: ${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}
     steps:
       - name: Only promote.yml deploys production
