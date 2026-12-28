@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parent.parent
 # Each environment's folder in the cluster's repository, its Traefik's, and the Application that sets its Traefik up.
 FOLDERS = {
     "dev": ("countdown", "traefik", "apps/traefik.yaml"),
-    "prod": ("prod/countdown", "prod/traefik", "prod/apps/traefik.yaml"),
+    "prod": ("prod/countdown", "prod/traefik", "apps/prod/traefik.yaml"),
 }
 SERVER = ("countdown-server", 5000)
 LOGIN_HEADERS = {"Remote-User", "Remote-Name", "Remote-Email", "Remote-Groups", "Remote-Sub"}

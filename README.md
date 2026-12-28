@@ -162,7 +162,7 @@ media, so the bot (`@clips-bot`, the registration's sender) sends `!admin media 
 (`#admins:<server name>`) with the files' URIs, which takes it being a homeserver admin; until it is, the expired
 clips' rows and files wait.
 
-To set it up on a homeserver (dev's, on the home server's `edge` network):
+To set it up on a homeserver (dev's, on the home server):
 
 1. Make two random tokens (`python -c "import secrets; print(secrets.token_urlsafe(48))"`) and save them in
    OpenBao as the keys `as_token` and `hs_token` of `secret/countdown/dev/matrix` (`MATRIX_AS_TOKEN` and
@@ -298,9 +298,10 @@ no `ADMIN_GROUP` set no one is an admin.
 
 Every browser page needs a Pocket ID login as a member of the group `countdown`. The reverse proxy forward-auths the request to
 Tinyauth, which sets the `Remote-*` headers (`Remote-User`, `Remote-Email`, `Remote-Name`, `Remote-Groups`, `Remote-Sub`)
-that the broker trusts (so it is reachable only from the `edge` network, and the reverse proxy strips those headers from every
-incoming request). Only the Spotify sign-in's pages (`/spotify/sign-in`, let in by the code in its link), `/about` and
-the device endpoints are public. There is no sign-up: an admin makes each account in Pocket ID beforehand
+that the broker trusts (so only the reverse proxy may reach it there, as cluster's `countdown/network-policies.yaml`
+says, and the reverse proxy strips those headers from every incoming request). Only the Spotify sign-in's pages
+(`/spotify/sign-in`, let in by the code in its link), `/about` and the device endpoints are public. There is no sign-up:
+an admin makes each account in Pocket ID beforehand
 ([The edge](#the-edge)).
 
 - **By token (the normal way).** After Wi-Fi setup the screen sends its owner's browser to `/pair?t=<token>` (or
