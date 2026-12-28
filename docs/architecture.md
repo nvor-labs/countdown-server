@@ -72,7 +72,7 @@ flowchart TB
     linkStyle 3,5,9,14 stroke:#2f81f7,stroke-width:3px
 ```
 
-Everything but Devi runs on the environment's cluster, where services reach each other by name and the
+Everything runs on the environment's cluster, where services reach each other by name and the
 reverse proxy reaches the ones it routes to. Countdown's providers and render pool are there too, and reach two of this
 repository's services:
 - Redis, `redis:6379`.
@@ -84,8 +84,8 @@ Neither is reachable from outside the cluster. The render pool's metrics go to t
 them to VictoriaMetrics. To look in Redis on the host, go through its pod (see
 [Redis](../README.md#redis)).
 
-Devi is in a project of its own on dev's host, and reads production's Mosquitto from there too. So where `MQTT` is on,
-Mosquitto answers on its host's Tailscale address, port 1883, and on no other; the cluster opens that port (see
+Devi runs on dev's cluster only, in another namespace, and reads production's Mosquitto from there too. So where `MQTT`
+is on, Mosquitto answers on its host's Tailscale address, port 1883, and on no other; the cluster opens that port (see
 [Mosquitto](../README.md#mosquitto)). The broker reaches Mosquitto by name on the cluster. Nothing
 waits for either: without Mosquitto the broker starts, takes the tablets' reports and unpairs them all the same, and a
 host whose Tailscale is down costs Devi its view and nothing else.
@@ -137,8 +137,7 @@ makes it safe for the broker to trust them. The broker has no user table: the Po
 | **Pocket ID's `ENCRYPTION_KEY`** | operator | OpenBao | Encrypts what Pocket ID stores. Never changed after first start. |
 | **`REDIS_PASSWORD`** | operator | OpenBao | Used by everything that talks to Redis, including countdown. |
 | **`MQTT_PASSWORD`** | operator | OpenBao, given to the broker and Mosquitto | Mosquitto's user `countdown-server`, which may only write `v1/devices/+/status`. |
-| **`MQTT_TELEGRAF_PASSWORD`** | operator | OpenBao, given to Mosquitto and Telegraf | Mosquitto's user `telegraf`, which may only write `v1/hosts/+/containers/+`. |
-| **`MQTT_DEVI_PASSWORD`** | operator | OpenBao, given to Mosquitto; Devi's deploy reads the same copy | Mosquitto's user `devi`, which may only read `v1/devices/+/status` and `v1/hosts/+/containers/+`. |
+| **`MQTT_DEVI_PASSWORD`** | operator | OpenBao, given to Mosquitto and Devi | Mosquitto's user `devi`, which may only read `v1/devices/+/status`. |
 | **`LOGS_INGEST_TOKEN`** | operator | OpenBao, given to the cluster's vmauth ([cluster](https://github.com/nvor-labs/cluster)'s `countdown/ingest.yaml`) | Bearer for the ingest paths on `logs.` and `metrics.`. The broker forwards inside the network without it. |
 
 No credential is ever written to Redis: configs carry only flags like `glowmarkt.enabled`, and the providers write only
