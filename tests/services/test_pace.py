@@ -10,7 +10,6 @@ from unittest.mock import Mock, patch
 
 import fakeredis
 import pytest
-import redis
 from countdown_api import keys as store_keys
 
 from broker.db import db
@@ -26,6 +25,7 @@ from broker.services.pace import (
     poll_interval_s,
     sleep_s,
 )
+from tests.conftest import unreachable_redis
 
 # A minute boundary: 12:00:00 UTC, which is also a multiple of 20, 30 and 60 seconds from the epoch.
 MINUTE = datetime(2026, 10, 18, 12, 0, tzinfo=UTC)
@@ -362,7 +362,7 @@ def test_no_pace_key_is_no_hint(app, store, screen):
 
 def test_redis_down_is_no_hints(app, screen):
     device_id = screen(developer=True)
-    app.extensions["redis"] = redis.Redis(host="127.0.0.1", port=1, socket_connect_timeout=0.2)
+    app.extensions["redis"] = unreachable_redis()
 
     with patch.object(pace, "logger") as logger:
         hints = _hints(app, device_id)
