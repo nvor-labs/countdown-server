@@ -51,7 +51,7 @@ dev = [
     # render queue's script (services/render_jobs.py) is a stand-in there (tests/fake_store.py).
     "fakeredis",
     "responses",
-    # The tests read docker-compose.yml and the workflows with it.
+    # The tests read the cluster's manifests, docker-compose.yml and the workflows with it.
     "pyyaml",
     # uv.lock pins these two like everything else; the pre-commit hooks run them from there.
     "ruff",
@@ -93,7 +93,8 @@ extend_exclude = ["vendor"]
 DEP001 = ["PIL"]
 # fakeredis: only scripts/dev_server.py (the local settings site), a dev tool, outside the tests.
 # responses: only scripts/e2e_server.py (the browser tests' server), the same.
-DEP004 = ["fakeredis", "responses"]
+# yaml (pyyaml): only scripts/cluster_manifests.py, which the tests and CI's image job read the cluster's manifests with.
+DEP004 = ["fakeredis", "responses", "yaml"]
 
 [tool.deptry.package_module_name_map]
 # deptry reads the installed metadata for these too; listed so the mapping holds without an installed environment.

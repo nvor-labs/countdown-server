@@ -82,7 +82,7 @@ jobs:
         if: github.event_name == 'pull_request'
         with:
           filters: |
-            # What its Dockerfile copies, and the settings its config check runs it with: dev's.
+            # What its Dockerfile copies, the settings its config check runs it with (dev's), and what starts it.
             broker:
               - '.github/workflows/tests.yml'
               - '.trivyignore'
@@ -96,6 +96,8 @@ jobs:
               - 'wsgi.py'
               - 'gunicorn.conf.py'
               - 'scripts/fetch_geodata.py'
+              - 'scripts/check_image_starts.py'
+              - 'scripts/cluster_manifests.py'
               - 'config/dev.env'
               - '.tool-versions'
 
@@ -117,6 +119,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
+
+      # What runs on the clusters, for the tests of it (tests/cluster.py). Public, and its main as it is now: what this is
+      # checked against is what is deployed. So a change there can fail a run here, which then says what no longer fits.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: nvor-labs/cluster
+          path: cluster
+          persist-credentials: false
 
       # uv and Python as .tool-versions pins them: setup-uv sets UV_PYTHON from it, and uv installs that Python itself.
       # setup-uv caches uv's downloads, keyed on uv.lock alone (cache-dependency-glob, the same in every job and workflow
@@ -142,6 +152,14 @@ jobs:
           exec docker run --rm --network host $REDIS_IMAGE redis-server "\$@"
           EOF
           sudo chmod +x /usr/local/bin/redis-server
+
+      - name: Pull Mosquitto
+        # The cluster's, which tests/test_mosquitto.py starts. Pulled here, so that a slow registry doesn't run into a
+        # test's timeout.
+        run: |
+          MOSQUITTO_IMAGE="$(grep -oP 'image: \Kdocker.io/library/eclipse-mosquitto:\S+' cluster/countdown/mosquitto.yaml)"
+          test -n "$MOSQUITTO_IMAGE"
+          docker pull --quiet "$MOSQUITTO_IMAGE"
 
       # Exactly what uv.lock pins, dev group included, into .venv.
       - name: Install dependencies
@@ -257,6 +275,14 @@ jobs:
         with:
           submodules: true
 
+      # What runs on the clusters, for the check that starts the image as they do. Public, and its main as it is now: what this is
+      # checked against is what is deployed. So a change there can fail a run here, which then says what no longer fits.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: nvor-labs/cluster
+          path: cluster
+          persist-credentials: false
+
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
       # As the release's: the broker's IP location data is fetched again when a file changes on the server (its
@@ -268,14 +294,14 @@ jobs:
         run: python3 scripts/fetch_geodata.py versions | tee -a "$GITHUB_OUTPUT"
 
       # The Python and uv versions .tool-versions pins, for the python and uv images' tags (the UV_PYTHON and
-      # UV_VERSION build args): setup-uv sets UV_PYTHON from it and gives the uv version it installed. Nothing here
-      # runs uv, so there is nothing to cache.
+      # UV_VERSION build args): setup-uv sets UV_PYTHON from it and gives the uv version it installed. The check that
+      # starts the image runs with it too, on the other jobs' cache.
       - name: Read Python and uv versions
         id: uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version-file: ".tool-versions"
-          enable-cache: false
+          cache-dependency-glob: "uv.lock"
 
       # The Debian upgrades waiting in the image's python base, hashed (APT_UPGRADES): the layer that applies them is
       # rebuilt when this changes, rather than coming from the cache with an upgrade from before a security fix.
@@ -330,8 +356,7 @@ jobs:
             || '.trivyignore' }}
           exit-code: "1"
 
-      # With the settings the image's environment would give it. Importing the code isn't starting it: nothing here
-      # starts gunicorn or the provider until the check that did is rebuilt on the cluster's manifests (issue #844).
+      # With the settings the image's environment would give it.
       - name: Check config
         env:
           IMAGE: ${{ matrix.image }}
@@ -346,3 +371,10 @@ jobs:
             *) echo "::error::No config check for the image $IMAGE"; exit 1 ;;
           esac
           docker run --rm --env-file config/dev.env "countdown-server-$IMAGE" "${check[@]}"
+
+      # The broker and its provider as the cluster runs them, with stand-in secrets and no Redis: they must start and
+      # then stop cleanly. Importing the code (above) isn't starting it: gunicorn checks gunicorn.conf.py only as it
+      # starts.
+      - name: Start its services
+        if: matrix.image == 'broker'
+        run: uv run --locked python -m scripts.check_image_starts countdown-server-broker

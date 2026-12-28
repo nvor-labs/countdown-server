@@ -3,6 +3,7 @@
 .idea/
 data/
 tests/
+cluster/
 *.env
 *.pyc
 __pycache__/

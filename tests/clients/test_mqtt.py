@@ -1,6 +1,6 @@
 """The broker's connection to Mosquitto (broker/clients/mqtt.py), with no Mosquitto there.
 
-What reaches a real one is tested nowhere until issue #846. Here: that nothing a caller does waits for it.
+What reaches a real one is tests/test_mosquitto.py's. Here: that nothing a caller does waits for it.
 """
 
 import socket

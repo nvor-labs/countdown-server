@@ -92,8 +92,8 @@ def require_device_auth(view: View) -> View:
             return jsonify(error=error.message), error.status
         return view(*args, device_id=device.device_id, **kwargs)
 
-    # For the test that matches a device route to the contract's deviceSecret (test_api_contract), and for the one that
-    # will keep it off the browser login again (issue #845).
+    # For the tests that match a device route to the contract's deviceSecret (test_api_contract) and to the addresses
+    # without the browser login (test_cluster_routes).
     wrapped.device_auth = True  # ty: ignore[missing-attribute] -- a marker attribute, not part of the view type
     return wrapped
 
