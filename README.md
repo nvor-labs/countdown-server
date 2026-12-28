@@ -485,6 +485,11 @@ object, always with all five keys:
 Each report replaces its tablet's message. **An empty message means the tablet was removed:** it was unpaired, got
 another owner or was forgotten. Each message lapses after 30 days, in case a removal never reached Mosquitto.
 
+**Topic `v1/devices/<device id>/update-channel`** has the update channel of each touchscreen, paired or not, as
+`{"update_channel": "stable"}` or `"beta"`. It's retained too, published again every minute and lapses after a day.
+Devi asks for another one with the same object on **`v1/devices/<device id>/update-channel/set`**, not retained; the
+answer is the new state. This layout is in `broker/services/update_channels.py`.
+
 Publishing never holds up a report or an unpairing (`broker/clients/mqtt.py`). One connection, which comes back by
 itself, sends in the background; while Mosquitto is down, the last message of each tablet waits in the broker's memory.
 A `flask devices` command that removes a tablet waits up to 5 seconds for Mosquitto as it ends, and says so if it

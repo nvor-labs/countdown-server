@@ -136,8 +136,8 @@ makes it safe for the broker to trust them. The broker has no user table: the Po
 | **Tinyauth's Pocket ID client** | operator | OpenBao | The OIDC client id and secret Pocket ID issued for Tinyauth. |
 | **Pocket ID's `ENCRYPTION_KEY`** | operator | OpenBao | Encrypts what Pocket ID stores. Never changed after first start. |
 | **`REDIS_PASSWORD`** | operator | OpenBao | Used by everything that talks to Redis, including countdown. |
-| **`MQTT_PASSWORD`** | operator | OpenBao, given to the broker and Mosquitto | Mosquitto's user `countdown-server`, which may only write `v1/devices/+/status`. |
-| **`MQTT_DEVI_PASSWORD`** | operator | OpenBao, given to Mosquitto and Devi | Mosquitto's user `devi`, which may only read `v1/devices/+/status`. |
+| **`MQTT_PASSWORD`** | operator | OpenBao, given to the broker and Mosquitto | Mosquitto's user `countdown-server`, which may only write `v1/devices/+/status` and `v1/devices/+/update-channel`, and read `v1/devices/+/update-channel/set`. |
+| **`MQTT_DEVI_PASSWORD`** | operator | OpenBao, given to Mosquitto and Devi | Mosquitto's user `devi`, which may only read `v1/devices/+/status` and `v1/devices/+/update-channel`, and write `v1/devices/+/update-channel/set`: with it Devi moves a touchscreen between stable and beta. |
 | **`LOGS_INGEST_TOKEN`** | operator | OpenBao, given to the cluster's vmauth ([cluster](https://github.com/nvor-labs/cluster)'s `countdown/ingest.yaml`) | Bearer for the ingest paths on `logs.` and `metrics.`. The broker forwards inside the network without it. |
 
 No credential is ever written to Redis: configs carry only flags like `glowmarkt.enabled`, and the providers write only

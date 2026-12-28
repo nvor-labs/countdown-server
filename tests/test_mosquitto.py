@@ -20,7 +20,7 @@ from paho.mqtt.client import Client, MQTTv5
 from paho.mqtt.enums import CallbackAPIVersion
 
 from broker.clients.mqtt import MAX_PAYLOAD_BYTES, Publisher
-from broker.services import device_status
+from broker.services import device_status, update_channels
 from scripts import cluster_manifests
 from tests import cluster
 
@@ -28,6 +28,7 @@ from tests import cluster
 PASSWORDS = {user: f' {user}:pa:ss "$HOME" #\\ é' for user in ("countdown-server", "devi")}
 SECRET = {"MQTT_PASSWORD": PASSWORDS["countdown-server"], "MQTT_DEVI_PASSWORD": PASSWORDS["devi"]}
 STATE = b'{"received_at": "2026-12-22T09:15:00Z"}'
+BETA = b'{"update_channel":"beta"}'
 # A tablet that always has a state: once a subscriber has this one, it has what it subscribed to before it.
 MARKER = device_status.topic("ffffffffffff")
 
@@ -176,7 +177,7 @@ class Subscriber:
     def payloads(self, topic: str) -> list[bytes]:
         return [message.payload for message in self.messages if message.topic == topic]
 
-    def publish(self, topic: str, payload: bytes) -> str:
+    def publish(self, topic: str, payload: bytes, *, retain: bool = True) -> str:
         """Publish as this client; return Mosquitto's answer."""
         answered, answers = threading.Event(), []
 
@@ -185,7 +186,7 @@ class Subscriber:
             answered.set()
 
         self.client.on_publish = on_publish
-        self.client.publish(topic, payload, qos=1, retain=True)
+        self.client.publish(topic, payload, qos=1, retain=retain)
         assert answered.wait(5)
         return answers[0]
 
@@ -284,10 +285,42 @@ def test_each_user_may_do_only_its_own_part(mosquitto, broker, topic):
         _until(lambda: devi.payloads(topic) == [STATE, b"{}"])
         # It may write the states, not read them back.
         assert server.messages == []
-        # And devi, subscribed to everything, was sent only states.
+        # And devi, subscribed to everything, was sent only states here, and is sent the channels.
         assert {re.sub(r"[0-9a-f]{12}", "<id>", message.topic) for message in devi.messages} == {
             "v1/devices/<id>/status"
         }
+
+
+def test_devi_asks_for_a_channel_and_hears_which_it_is(mosquitto, broker):
+    tablet = secrets.token_hex(6)
+    channel_topic = update_channels.topic(tablet)
+    heard = []
+    broker.listen(update_channels.SET_TOPICS, lambda topic, payload: heard.append((topic, payload)))
+    broker.publish(channel_topic, b'{"update_channel":"stable"}')
+    assert broker.flush(10)
+
+    with _as(mosquitto.outside, "devi") as devi, _as(mosquitto.inside, "countdown-server") as server:
+        _until(lambda: devi.payloads(channel_topic))
+        assert devi.publish(channel_topic, BETA) == "Not authorized"
+        # Until it listens, what is asked is lost, as it isn't kept.
+        _until(lambda: devi.publish(f"{channel_topic}/set", BETA, retain=False) == "Success" and heard)
+        assert server.publish(f"{channel_topic}/set", BETA) == "Not authorized"
+        broker.publish(channel_topic, BETA)
+        _until(lambda: BETA in devi.payloads(channel_topic))
+
+    assert set(heard) == {(f"{channel_topic}/set", BETA)}
+    assert _retained(mosquitto, f"{channel_topic}/set") == []
+
+
+def test_it_listens_again_once_mosquitto_is_back(mosquitto, broker):
+    set_topic = f"{update_channels.topic(secrets.token_hex(6))}/set"
+    heard = []
+    broker.listen(update_channels.SET_TOPICS, lambda _topic, payload: heard.append(payload))
+    mosquitto.docker("stop")
+    mosquitto.start()
+
+    with _as(mosquitto.outside, "devi") as devi:
+        _until(lambda: devi.publish(set_topic, BETA, retain=False) == "Success" and heard, timeout_s=30)
 
 
 @pytest.mark.parametrize(

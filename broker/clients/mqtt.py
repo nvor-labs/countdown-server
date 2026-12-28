@@ -1,5 +1,8 @@
 """The broker's connection to Mosquitto, which keeps the last message of each topic for whoever subscribes.
 
+It also hears what is published on topics it's asked to listen to (`listen`): what Devi asks for
+(services/update_channels.py).
+
 One connection for the life of the process, made at the first message and made again by itself whenever it is lost. The
 caller never waits for it and never hears of it: `publish` only notes the message, and a thread of the publisher's own
 sends it. The messages are states, each of which replaces the one before it on its topic, so only the last of each topic
@@ -15,12 +18,15 @@ import threading
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from paho.mqtt.client import Client, MQTTv5
+from paho.mqtt.client import Client, MQTTv5, topic_matches_sub
 from paho.mqtt.enums import CallbackAPIVersion
 from paho.mqtt.packettypes import PacketTypes
 from paho.mqtt.properties import Properties
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from paho.mqtt.client import MQTTMessage
     from paho.mqtt.reasoncodes import ReasonCode
 
 logger = logging.getLogger(__name__)
@@ -45,7 +51,7 @@ class Message:
 
 
 class Publisher:
-    """Publishes retained messages to one Mosquitto, in the background."""
+    """Publishes retained messages to one Mosquitto, in the background, and listens to others' there."""
 
     def __init__(self, host: str, port: int, *, username: str, password: str) -> None:
         """Keep where Mosquitto is and who to be there; the first message connects."""
@@ -57,6 +63,8 @@ class Publisher:
         self._acknowledged = threading.Event()
         self._started = False
         self._is_down = False
+        # What to do with a message, by the topics (with wildcards) it's asked for on.
+        self._listeners: dict[str, Callable[[str, bytes], None]] = {}
         # No client id: Mosquitto makes one up. The admin commands (cli.py) connect beside the broker as the same user,
         # and of two clients with one id each would cut the other off.
         self._client = Client(CallbackAPIVersion.VERSION2, protocol=MQTTv5)
@@ -66,6 +74,7 @@ class Publisher:
         self._client.on_connect_fail = self._on_connect_fail
         self._client.on_disconnect = self._on_disconnect
         self._client.on_publish = self._on_publish
+        self._client.on_message = self._on_message
 
     def publish(self, topic: str, payload: bytes, *, expiry_s: int | None = None) -> None:
         """Make `payload` the topic's retained message, once Mosquitto can be reached; an empty one leaves it none.
@@ -84,6 +93,20 @@ class Publisher:
             if not self._started:
                 self._start()
             self._changed.notify_all()
+
+    def listen(self, topics: str, heard: Callable[[str, bytes], None]) -> None:
+        """Call `heard` with the topic and the payload of each message on `topics`, for as long as the process lives.
+
+        Never waits, and connects by itself. `heard` runs on the client's own thread, one message at a time; what it
+        raises is logged. One published while there is no connection is lost, unless it's retained.
+        """
+        with self._changed:
+            self._listeners[topics] = heard
+            if self._started:
+                # Without a connection yet, _on_connect does it.
+                self._client.subscribe(topics, qos=1)
+            else:
+                self._start()
 
     def flush(self, timeout_s: float) -> bool:
         """Wait until Mosquitto has every message, for up to `timeout_s`; return whether it has."""
@@ -128,9 +151,22 @@ class Publisher:
     ) -> None:
         if reason.is_failure:
             self._say_down(str(reason))
-        elif self._is_down:
+            return
+        # On every connection, as Mosquitto forgets who listened on the last one.
+        for topics in list(self._listeners):
+            self._client.subscribe(topics, qos=1)
+        if self._is_down:
             self._is_down = False
             logger.info("Connected to Mosquitto again")
+
+    def _on_message(self, _client: Client, _userdata: object, message: MQTTMessage) -> None:
+        for topics, heard in list(self._listeners.items()):
+            if topic_matches_sub(topics, message.topic):
+                try:
+                    heard(message.topic, bytes(message.payload))
+                except Exception:
+                    # It would end the client's thread, and with it everything sent and heard here.
+                    logger.exception("Couldn't handle a message on %s", message.topic)
 
     def _on_connect_fail(self, _client: Client, _userdata: object) -> None:
         self._say_down("can't connect")

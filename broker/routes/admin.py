@@ -8,7 +8,7 @@ login says (auth.require_admin): without a login a route is a 401, and for anyon
 GET /api/admin/devices lists every touchscreen, paired or not (listAdminDevices), a touchscreen that registered
 itself and no one has paired included, so an admin can choose its channel before it has an owner. PUT
 /api/admin/devices/<device_id>/update-channel moves one (setTouchscreenUpdateChannel). /admin is the page that does
-both.
+both. Devi, the admin's phone app, moves them too, over MQTT (services/update_channels.py).
 """
 
 from countdown_api.models import AdminDevices, AdminTouchscreen, UpdateChannelChange
@@ -20,7 +20,7 @@ from broker.api_docs import ErrorBody, Response, parsed_json, spec
 from broker.auth import require_admin
 from broker.db import db
 from broker.models import Device
-from broker.services import config_store
+from broker.services import update_channels
 
 bp = Blueprint("admin", __name__)
 
@@ -81,12 +81,7 @@ def set_touchscreen_update_channel(device_id: str) -> FlaskResponse | tuple[Flas
         return jsonify(error="not found"), 404
     if device.type != "touchscreen":
         return jsonify(error="an e-paper screen has no updater, so no update channel"), 409
-    channel = parsed_json(UpdateChannelChange).update_channel
-    if device.update_channel != channel:
-        device.update_channel = channel
-        db.session.commit()
-        # The store's copy of its config, which carries the channel too.
-        config_store.publish_all()
+    update_channels.change(device, parsed_json(UpdateChannelChange).update_channel)
     return jsonify(admin_touchscreen(device).model_dump(mode="json"))
 
 
