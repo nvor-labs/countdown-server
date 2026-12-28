@@ -300,10 +300,10 @@ sequenceDiagram
   contract's), so two phones pairing at once, or two workers, share one download. It runs on a thread of its own, two
   at most at once; the phone's page asks how it stands. A claim lapses by itself if its process died, and a failure is
   remembered for ten minutes or until the phone tries again, which downloads again once a minute at most.
-- **The reverse proxy serves `/wizard/*`** on the settings site from the `countdown_wizard` volume, which
+- **The reverse proxy serves `/wizard/*`** on the settings site from the host's `/opt/countdown-server/wizard/data`, which
   the broker mounts read-write and the reverse proxy reads, behind the same login as everything else there. The hashed files
   under a bundle's `assets/` are cached for good; its page is checked every time. The
-  cluster serves it from the same volume.
+  cluster serves it from the same folder.
 - **The wizard calls the broker same-origin**, with the owner's login: `GET /api/devices/setup?device_id=` for where
   the setup stands, and `/device/<id>/setup/api/...` to act (`broker/routes/setup_api.py`). Its POSTs are JSON and
   only from this site's own pages, so another site can't act for someone signed in. `/device/<id>/setup` stays the one
