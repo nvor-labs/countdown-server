@@ -128,10 +128,10 @@ def _mounts(pod: dict, container: dict, folder: Path) -> list[str]:
     volumes = {volume["name"]: volume for volume in pod.get("volumes", [])}
     options = []
     for mount in container.get("volumeMounts", []):
-        if unknown := mount.keys() - {"name", "mountPath", "readOnly"}:
+        if unknown := mount.keys() - {"name", "mountPath", "readOnly", "subPath"}:
             msg = f"{container['name']}: can't mount {mount['mountPath']} with {sorted(unknown)}"
             raise ManifestError(msg)
-        source = folder / _source(volumes[mount["name"]])
+        source = folder / _source(volumes[mount["name"]]) / mount.get("subPath", "")
         source.mkdir(parents=True, exist_ok=True)
         # For whichever user the container runs as.
         source.chmod(0o777)

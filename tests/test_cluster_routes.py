@@ -8,7 +8,7 @@ priority gets it, which is the length of its rule unless the Ingress says otherw
 
 import re
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
 import yaml
@@ -277,25 +277,31 @@ def _server(site):
     return pod_of(find(site.objects, "Deployment", SERVER[0]))
 
 
-def _mounts(pod, host_path):
-    """Return the mounts of a folder of the host in a pod's containers."""
-    names = [v["name"] for v in pod.get("volumes", []) if v.get("hostPath", {}).get("path") == host_path]
-    return [m for container in pod["containers"] for m in container.get("volumeMounts", []) if m["name"] in names]
+def _host_mounts(pod):
+    """Return the mounts of the host's folders in a pod's containers, each with the folder it is of."""
+    paths = {v["name"]: v["hostPath"]["path"] for v in pod.get("volumes", []) if "hostPath" in v}
+    return [
+        (str(PurePosixPath(paths[mount["name"]], mount.get("subPath", ""))), mount)
+        for container in pod["containers"]
+        for mount in container.get("volumeMounts", [])
+        if mount["name"] in paths
+    ]
 
 
 def test_the_broker_alone_writes_the_wizards_volume(site, app, monkeypatch):
     monkeypatch.delenv("WIZARD_ROOT", raising=False)
     config.load(app)
-    [folder] = [v["hostPath"]["path"] for v in _server(site)["volumes"] if v["name"] == "wizard"]
+    root = app.config["WIZARD_ROOT"]
+    [folder] = [path for path, mount in _host_mounts(_server(site)) if mount["mountPath"] == root]
 
     mounts = {
-        thing["metadata"]["name"]: _mounts(pod_of(thing), folder)
+        thing["metadata"]["name"]: [mount for path, mount in _host_mounts(pod_of(thing)) if path == folder]
         for thing in site.objects
         if "template" in thing.get("spec", {})
     }
 
     assert [mount["mountPath"] for mount in mounts["wizard"]] == ["/srv/wizard"]
-    assert [mount["mountPath"] for mount in mounts[SERVER[0]]] == [app.config["WIZARD_ROOT"]]
+    assert [mount["mountPath"] for mount in mounts[SERVER[0]]] == [root]
     writers = [name for name, found in mounts.items() if any(not mount.get("readOnly") for mount in found)]
     assert writers == [SERVER[0]]
 
