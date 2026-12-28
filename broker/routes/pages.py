@@ -80,6 +80,7 @@ from broker.services import (
     registration,
     render_jobs,
     renderer_config,
+    replacement,
     screen_defaults,
     soloist,
     stops,
@@ -119,17 +120,23 @@ class PairingTokenRequest(BaseModel):
     """What the pairing page sends: the token in the screen's QR code, 64 lower-case hex digits.
 
     `version` is what a touchscreen's code says it runs (`<tag>+<commit>`, the link's ?v=), which picks its phone
-    wizard (services/wizard_bundles.py). One that isn't a release's is taken as none, not refused.
+    wizard (services/wizard_bundles.py). One that isn't a release's is taken as none, not refused. `replace` is the
+    owner's word that it may take the place of the same Pi's earlier registration (services/replacement.py).
     """
 
     token: Annotated[str, Field(pattern=PAIRING_TOKEN_RE.pattern)]
     version: str | None = None
+    replace: bool = False
 
 
 class PairingStatus(BaseModel):
-    """Not paired (yet): waiting for the screen to register (202), someone else's (409), or not a token (400)."""
+    """Not paired (yet): waiting for the screen to register (202), someone else's (409), or not a token (400).
 
-    status: Literal["waiting", "taken", "invalid"]
+    Or registered already (409), as `name`, by the same person: the page asks them whether to replace that.
+    """
+
+    status: Literal["waiting", "taken", "invalid", "registered"]
+    name: str | None = None
 
 
 class Paired(BaseModel):
@@ -378,23 +385,30 @@ def pair_by_token(user_id: str) -> ResponseReturnValue:
     """Pair the signed-in user with the device a pairing token is for.
 
     The pairing page polls this: 200 once the user is paired, 202 while the device hasn't registered yet,
-    409 if someone else owns it. The token is 256 random-looking bits, so there's nothing to throttle.
+    409 if someone else owns it, or if the user has registered the same Pi before and hasn't said to replace that
+    (services/replacement.py), which is forgotten only once the new one is paired. The token is 256 random-looking
+    bits, so there's nothing to throttle.
     """
     try:
         sent = parsed_json(PairingTokenRequest)
     except BodyNotJsonError:
         return jsonify(status="invalid"), 400
     token = sent.token
+    by_token = db.select(Device).where(Device.pairing_token == token)
+    if not sent.replace and (found := db.session.scalar(by_token)) is not None:
+        earlier = replacement.earlier(found, user_id)
+        if earlier:
+            return jsonify(status="registered", name=", ".join(map(screen_label, earlier))), 409
     status = pairing.pair_by_token(user_id, token, wizard_bundles.tag_of(sent.version))
     if status != "paired":
         return jsonify(status=status), {"waiting": 202, "taken": 409}[status]
-    # A paired screen's config goes in the store (all of them: this one is known here only by its token), and
-    # what it shows is subscribed to.
+    device = db.session.scalars(by_token).one()
+    replacement.take_over(device, user_id)
+    # A paired screen's config goes in the store (all of them), and what it shows is subscribed to.
     config_store.publish_all()
     _write_subscriptions_to_redis()
     # Its type and id, for where the page goes next: an e-paper screen to its settings page, a touchscreen through
     # the rest of its own setup (phone_setup).
-    device = db.session.scalars(db.select(Device).where(Device.pairing_token == token)).one()
     return jsonify(status=status, type=device.type, device_id=device.device_id), 200
 
 

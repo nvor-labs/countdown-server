@@ -56,6 +56,17 @@ export const STATES: State[] = [
             await expect(page.getByText("already belongs to another account")).toBeVisible();
         },
     },
+    {
+        name: "pair-registered-already",
+        fits: true,
+        open: async ({ page, touchscreen }) => {
+            // The same Pi, set up again: it has a new secret.
+            const again = await touchscreen.registerAgain();
+            await touchscreen.pair();
+            await page.goto(again.pairingUrl);
+            await expect(page.getByRole("button", { name: "Replace" })).toBeVisible();
+        },
+    },
 
     // --- the wait for its phone wizard (touchscreen_wizard.html) ---
     {

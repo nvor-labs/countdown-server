@@ -12,6 +12,7 @@ from broker.clients.tailscale import (
     KEY_TTL_SECONDS,
     TailscaleClient,
     TailscaleError,
+    TailscaleNotAKioskError,
     TailscaleNotConfiguredError,
     description_for,
 )
@@ -179,3 +180,33 @@ def test_a_key_that_wont_be_revoked_names_its_status():
         _client().revoke_key("k1")
 
     assert str(raised.value) == "Tailscale revoke key: HTTP 500"
+
+
+@responses.activate
+def test_a_node_is_removed_once_it_is_seen_to_be_a_touchscreens():
+    _token_answers()
+    responses.get(f"{API}/device/n1CNTRL", json={"tags": ["tag:kiosk"]})
+    removed = responses.delete(f"{API}/device/n1CNTRL", status=200)
+
+    _client().remove_node("n1CNTRL")
+
+    assert removed.call_count == 1
+
+
+@responses.activate
+def test_a_node_that_is_gone_already_is_as_good_as_removed():
+    _token_answers()
+    responses.get(f"{API}/device/n1CNTRL", status=404)
+
+    _client().remove_node("n1CNTRL")
+
+
+@responses.activate
+@pytest.mark.parametrize("tags", [["tag:server"], [], None])
+def test_a_node_that_is_no_touchscreens_is_left(tags):
+    _token_answers()
+    responses.get(f"{API}/device/n1CNTRL", json={"tags": tags} if tags is not None else {})
+
+    # A DELETE would fail the test: none is mocked.
+    with pytest.raises(TailscaleNotAKioskError):
+        _client().remove_node("n1CNTRL")

@@ -86,7 +86,7 @@ from broker.api_docs import ErrorBody, parsed_json, spec
 from broker.api_docs import Response as Answers
 from broker.auth import hash_secret, require_device_auth, require_device_or_owner, with_retry_after
 from broker.clients import nrk, spotify, telegram
-from broker.clients.tailscale import KEY_TTL_SECONDS, TailscaleClient, TailscaleError, TailscaleNotConfiguredError
+from broker.clients.tailscale import KEY_TTL_SECONDS, TailscaleError, TailscaleNotConfiguredError
 from broker.clients.telegram import TelegramError
 from broker.db import db
 from broker.models import DEVICE_TYPES, FRAME_FORMATS, Device, DeviceConfig, SpotifyToken
@@ -104,6 +104,7 @@ from broker.services import (
     podcasts,
     registration,
     renderer_config,
+    replacement,
     soloist,
     spotify_sign_in,
     touchscreen_setup,
@@ -116,6 +117,7 @@ if TYPE_CHECKING:
     from flask.typing import ResponseReturnValue
     from redis import Redis
 
+    from broker.clients.tailscale import TailscaleClient
     from broker.services.tailscale_keys import LiveKeys
 
 bp = Blueprint("devices", __name__, url_prefix="/api/devices")
@@ -207,10 +209,11 @@ def register() -> ResponseReturnValue:
     contract's DeviceRegistration): the secret the device generated and keeps, what it is (one of DEVICE_TYPES; an
     e-paper screen if it doesn't say), its size in pixels and, for an e-paper screen only, the format it takes its frame
     in (one of FRAME_FORMATS). A touchscreen draws itself, so says no format, and may say whether it can set its
-    screen's brightness (false if it doesn't). Any device may say the name it was given where it was made ("name",
-    such as a friend's touchscreen's own), which a new device starts with as its device_name. It becomes a device at
-    once (201 {device_id}); only the secret's hash is stored, and identifies the device. A repeat, e.g. on every
-    boot, is a 200, and changes nothing. A new device's weather location is guessed from its IP.
+    screen's brightness (false if it doesn't) and which Pi it is ("serial", services/replacement.py). Any device may say
+    the name it was given where it was made ("name", such as a friend's touchscreen's own), which a new device starts
+    with as its device_name. It becomes a device at once (201 {device_id}); only the secret's hash is stored, and
+    identifies the device. A repeat, e.g. on every boot, is a 200, and changes nothing. A new device's weather location
+    is guessed from its IP.
 
     Throttled per IP, every call counting (one that's refused too), as anyone can call it.
     """
@@ -256,9 +259,11 @@ def _screen_of_type(sent: Registration) -> registration.Screen | str:
     if sent.type == "touchscreen":
         if "format" in sent.model_fields_set:
             return "a touchscreen draws itself, so takes no format"
-        return registration.Screen("touchscreen", sent.width, sent.height, brightness_control=sent.brightness_control)
-    if "brightness_control" in sent.model_fields_set:
-        return "only a touchscreen says whether it can set its brightness"
+        return registration.Screen(
+            "touchscreen", sent.width, sent.height, brightness_control=sent.brightness_control, serial=sent.serial
+        )
+    if said := sent.model_fields_set & {"brightness_control", "serial"}:
+        return f"only a touchscreen says {' or '.join(sorted(said))}"
     if sent.format is None:
         return f"format must be one of {', '.join(FRAME_FORMATS)}"
     return registration.Screen("epaper", sent.width, sent.height, sent.format)
@@ -575,27 +580,23 @@ def issue_tailscale_key(device_id: str) -> ResponseReturnValue:
     Only a touchscreen someone owns gets one: anyone can register a device, but pairing takes a login. The key works
     once, for ten minutes, and unless TAILSCALE_PREAUTHORIZED is set leaves the touchscreen waiting for the admin's
     approval in the tailnet (clients/tailscale.py). A new key takes the place of the touchscreen's last one, which is
-    revoked first, so it has one key that works at most, however often it asks (services/tailscale_keys.py). Never
-    cached (no-store), never logged, and never answered to a web page (broker/cors.py). 409 for a device no one has
-    paired yet or an e-paper screen, 503 when the server has no Tailscale OAuth client, and 502 when Tailscale won't
-    make the key.
+    revoked first, so it has one key that works at most, however often it asks (services/tailscale_keys.py), and the
+    nodes of its earlier registrations are taken off the tailnet (services/replacement.py). Never cached (no-store),
+    never logged, and never answered to a web page (broker/cors.py). 409 for a device no one has paired yet or an
+    e-paper screen, 503 when the server has no Tailscale OAuth client, and 502 when Tailscale won't make the key.
     """
     device = db.session.get_one(Device, device_id)
     if not soloist.is_paired_touchscreen(device):
         return jsonify(error="only a paired touchscreen gets a Tailscale auth key"), 409
-    config = current_app.config
     try:
-        client = TailscaleClient(
-            config["TAILSCALE_OAUTH_CLIENT_ID"],
-            config["TAILSCALE_OAUTH_CLIENT_SECRET"],
-            config["TAILSCALE_KIOSK_TAG"],
-            preauthorized=config["TAILSCALE_PREAUTHORIZED"],
-            session=current_app.extensions.get("tailscale_session"),
-        )
+        client = replacement.tailscale_client()
     except TailscaleNotConfiguredError:
         return jsonify(error="this server makes no Tailscale auth keys"), 503
     live: LiveKeys = current_app.extensions["tailscale_keys"]
     _revoke_tailscale_key(client, live.take(device_id))
+    # It asks only while logged out, so it is on no node of an earlier one. Before it joins, so that its name is
+    # free there again.
+    replacement.remove_stale_nodes(device_id, client)
     try:
         issued = client.create_key(device_id)
     except TailscaleError as error:
@@ -605,7 +606,7 @@ def issue_tailscale_key(device_id: str) -> ResponseReturnValue:
     # One made meanwhile, by a request at the same time: this key is the one that stays.
     _revoke_tailscale_key(client, live.remember(device_id, issued.id))
     current_app.logger.info("Made a Tailscale auth key for a touchscreen")
-    notice = _tailscale_join_notice(device, preauthorized=config["TAILSCALE_PREAUTHORIZED"])
+    notice = _tailscale_join_notice(device, preauthorized=current_app.config["TAILSCALE_PREAUTHORIZED"])
 
     @after_this_request
     def tell_the_admin(response: Response) -> Response:

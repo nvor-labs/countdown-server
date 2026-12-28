@@ -1,6 +1,6 @@
 {# What the pairing page does with a token or a code from its link (static/pair.js): pair.html, and
-   touchscreen_pair.html for a touchscreen's token. The script needs #waiting, #waiting-note, #code-card, #code-form
-   and #code-version, and is told here what the link's query had (the token, which it takes from the fragment first,
+   touchscreen_pair.html for a touchscreen's token. The script needs #waiting, #waiting-note, #code-card, #code-form,
+   #code-version, #replace, #replace-note and #replace-button, and is told here what the link's query had (the token, which it takes from the fragment first,
    and the code; one the link hadn't is an empty attribute), where to send the token and where the settings are, to go
    on to. #}
 <script src="{{ url_for('static', filename='pair.js') }}" data-token="{{ token or '' }}" data-code="{{ code or '' }}"

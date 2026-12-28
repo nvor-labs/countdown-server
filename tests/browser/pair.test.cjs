@@ -39,12 +39,18 @@ async function page({ hash = "", search = "", token = "", code = "", server = si
     const note = { textContent: "This takes a few seconds while it comes online." };
     const form = { submitted: 0, submit: () => (form.submitted += 1) };
     const version = { value: "" };
+    const replace = { hidden: true };
+    const replaceNote = { textContent: "" };
+    const replaceButton = { addEventListener: (_event, pressed) => (replaceButton.press = pressed) };
     const elements = {
         waiting,
         "waiting-note": note,
         "code-card": codeCard,
         "code-form": form,
         "code-version": version,
+        replace,
+        "replace-note": replaceNote,
+        "replace-button": replaceButton,
     };
     const location = { hash, search, replaced: null, replace: url => (location.replaced = url) };
     const asked = [];
@@ -63,7 +69,7 @@ async function page({ hash = "", search = "", token = "", code = "", server = si
         Date,
     });
     await settled();
-    return { waiting, codeCard, note, form, version, location, asked };
+    return { waiting, codeCard, note, form, version, location, asked, replace, replaceNote, replaceButton };
 }
 
 test("the token in the link's fragment is used before the one in its query", async () => {
@@ -270,4 +276,46 @@ test("a link with neither leaves the page as it is, for a code to be typed", asy
         assert.equal(codeCard.hidden, false);
         assert.equal(note.textContent, "This takes a few seconds while it comes online.");
     }
+});
+
+const REGISTERED = { status: "registered", name: "Kitchen" };
+
+test("a device that is registered already stops the page at a warning that names it", async () => {
+    const { asked, waiting, codeCard, replace, replaceNote, location } = await page({
+        hash: `#${TOKEN}`,
+        server: () => answer(409, REGISTERED),
+    });
+
+    assert.equal(replace.hidden, false);
+    assert.match(replaceNote.textContent, /Kitchen/);
+    assert.equal(waiting.hidden, true);
+    assert.equal(codeCard.hidden, true);
+    // Nothing goes on by itself: closing the page leaves the registration as it was.
+    await pass(100_000);
+    assert.equal(asked.length, 1);
+    assert.equal(location.replaced, null);
+});
+
+test("Replace pairs the device in its earlier registration's place, however long the warning was up", async () => {
+    const paired = { status: "paired", type: "touchscreen", device_id: "touchscreen-1" };
+    const { asked, waiting, replace, replaceButton, location } = await page({
+        hash: `#${TOKEN}`,
+        search: "?v=v2.54.0",
+        server: question => {
+            if (question === 1) return answer(409, REGISTERED);
+            return question === 2 ? unreachable() : answer(200, paired);
+        },
+    });
+    await pass(100_000);
+
+    replaceButton.press();
+    await settled();
+    assert.equal(replace.hidden, true);
+    assert.equal(waiting.hidden, false);
+    assert.equal(asked[1].body, JSON.stringify({ token: TOKEN, version: "v2.54.0", replace: true }));
+
+    // A server that is out of reach for a moment is asked again, to replace it still.
+    await pass(2_000);
+    assert.equal(asked[2].body, asked[1].body);
+    assert.equal(location.replaced, "/device/touchscreen-1/setup");
 });

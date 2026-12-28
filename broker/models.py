@@ -54,6 +54,12 @@ class Device(Model):
     # which is the phone wizard its owner's phone is sent to (/wizard/<tag>/). None for an e-paper screen, and for a
     # touchscreen that sent no version (an older one, whose setup is the broker's own pages) or changed hands since.
     wizard_tag: Mapped[str | None] = mapped_column(String)
+    # Which Pi a touchscreen is, by its serial number, as it said when it registered or reported its health. Not unique:
+    # a Pi set up again is a new device until it replaces the earlier one (services/replacement.py), and anyone can
+    # register with any serial number, so it proves nothing.
+    serial: Mapped[str | None] = mapped_column(String, index=True)
+    # Its Pi's node on the admin's tailnet, by Tailscale's id, as its last health report to say so had it.
+    tailscale_node_id: Mapped[str | None] = mapped_column(String, index=True)
 
     config: Mapped[DeviceConfig | None] = relationship(back_populates="device", cascade="all, delete-orphan")
     pairing_codes: Mapped[list[PairingCode]] = relationship(back_populates="device", cascade="all, delete-orphan")
@@ -130,6 +136,16 @@ class DeviceUser(Model):
     role: Mapped[DeviceRole] = mapped_column(String)
 
     device: Mapped[Device] = relationship(back_populates="users")
+
+
+class StaleTailscaleNode(Model):
+    """The tailnet node of a touchscreen's replaced registration, until it is removed (services/replacement.py)."""
+
+    __tablename__ = "stale_tailscale_nodes"
+
+    node_id: Mapped[str] = mapped_column(String, primary_key=True)
+    # The registration that took its place, whose Pi says when the node is no longer in use.
+    device_id: Mapped[str] = mapped_column(ForeignKey("devices.device_id", ondelete="CASCADE"), index=True)
 
 
 class PairingCode(Model):

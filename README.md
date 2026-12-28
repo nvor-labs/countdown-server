@@ -124,8 +124,8 @@ A paired touchscreen joins the admin's tailnet by itself, so the admin can reach
 
 - **`POST /api/devices/tailscale/key`** answers a new Tailscale auth key (`TailscaleKey`), which the touchscreen's root
   service passes to `tailscale up`. The broker makes it with Tailscale's API and an OAuth client of the tailnet
-  (`TAILSCALE_OAUTH_CLIENT_ID` and `TAILSCALE_OAUTH_CLIENT_SECRET`, with the scope `auth_keys` and the tag
-  `TAILSCALE_KIOSK_TAG`, `tag:kiosk` by default): one use, ten minutes, tagged. A new key takes the place of the
+  (`TAILSCALE_OAUTH_CLIENT_ID` and `TAILSCALE_OAUTH_CLIENT_SECRET`, with the scopes `auth_keys` and
+  `devices:core` and the tag `TAILSCALE_KIOSK_TAG`, `tag:kiosk` by default): one use, ten minutes, tagged. A new key takes the place of the
   touchscreen's last one, which is revoked first, so a touchscreen has one key that works at most. Unless `TAILSCALE_PREAUTHORIZED` is set
   the key doesn't approve its device, so with device approval on in the tailnet the touchscreen waits there until the
   admin approves it. `Cache-Control: no-store`, and never answered to a web page (no CORS headers). `409` for a device
@@ -134,6 +134,15 @@ A paired touchscreen joins the admin's tailnet by itself, so the admin can reach
   approval, so once the key is handed over the broker tells the admin on Telegram which touchscreen is joining and
   where to approve it (`TELEGRAM_BOT_TOKEN` and `TELEGRAM_ADMIN_CHAT_ID`; unset, no one is told). A message that
   can't be sent is logged and changes nothing for the touchscreen.
+
+**A touchscreen set up again** registers with a new secret, so as a new device, but its Pi's serial number says it is the
+same one (`broker/services/replacement.py`). When its owner scans its code, after signing in, the pairing page says it
+is registered already, by its name, and pairs it only once they press Replace. Then the earlier registration is
+forgotten with all of its settings. Closing the page leaves it as it was. Anyone can register a device with any serial
+number, so only the same owner's registrations are named or replaced. The earlier registration's node goes from the
+tailnet once the Pi is known not to be on it: when it asks for a key to join with, or its health report names another
+node. Only a node with the tag `TAILSCALE_KIOSK_TAG` is ever removed, and one Tailscale won't remove fails nothing: it
+is logged and tried again at the next health report.
 
 **Tablet clips.** A touchscreen records a voice or video clip (WebM, at most 60 s and 20 MB) and sends it to any other
 paired touchscreen on the server, which finds it in its inbox for 7 days (`broker/services/clips.py`). An inbox holds 50
