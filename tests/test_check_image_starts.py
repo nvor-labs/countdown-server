@@ -89,12 +89,21 @@ def test_docker_is_given_a_containers_command_settings_and_limits(tmp_path):
     assert command == ["-c", "run", "more"]
 
 
+def test_a_mount_of_a_folder_in_a_volume_gets_that_folder(tmp_path):
+    container = {"name": "app", "volumeMounts": [{"name": "data", "mountPath": "/srv", "subPath": "app"}]}
+
+    options, _ = cluster_manifests.docker_run(POD, container, {}, tmp_path)
+
+    assert options == [f"--volume={tmp_path}/host/data/app:/srv"]
+    assert (tmp_path / "host/data/app").is_dir()
+
+
 @pytest.mark.parametrize(
     "unknown",
     [
         {"securityContext": {"privileged": True}},
         {"volumeMounts": [{"name": "config", "mountPath": "/etc/app"}]},
-        {"volumeMounts": [{"name": "data", "mountPath": "/srv", "subPath": "app"}]},
+        {"volumeMounts": [{"name": "data", "mountPath": "/srv", "subPathExpr": "$(APP)"}]},
         {"envFrom": [{"secretRef": {"name": "other"}}]},
         {"env": [{"name": "HOST", "valueFrom": {"fieldRef": {"fieldPath": "spec.nodeName"}}}]},
     ],
