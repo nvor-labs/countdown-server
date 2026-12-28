@@ -14,6 +14,7 @@ from broker.models import Device, DeviceConfig
 from broker.routes import frames
 from broker.services import frame_record, pace, telemetry
 from broker.services.frame_record import FRAME_BYTES
+from tests.conftest import unreachable_redis
 
 SECRET = "a-very-long-device-secret-value"  # register_device's default
 _FRAMES: fakeredis.FakeRedis
@@ -961,7 +962,7 @@ def test_redis_down_is_logged_and_the_screen_keeps_its_usual_pace(client, regist
     device_id, _ = register_device()
     _developer_panel(app, device_id)
     _put(client, device_id, _frame())
-    app.extensions["redis"] = redis.Redis(host="127.0.0.1", port=1, socket_connect_timeout=0.2)  # nothing listens
+    app.extensions["redis"] = unreachable_redis()
 
     with patch.object(pace, "logger") as logger:
         assert _retry_after(client) == "23"

@@ -9,6 +9,8 @@ import pytest
 import redis
 from cryptography.fernet import Fernet
 from flask.testing import FlaskClient
+from redis.backoff import NoBackoff
+from redis.retry import Retry
 
 from broker import create_app
 from broker.clients import binable, pocket_id
@@ -328,6 +330,14 @@ def cli(app):
         return runner.invoke(args=["devices", *args])
 
     return _invoke
+
+
+def unreachable_redis() -> redis.Redis:
+    """Return a client of a Redis that is down: nothing listens on its port.
+
+    It doesn't retry, as redis-py's default does with a backoff, for seconds a command.
+    """
+    return redis.Redis(host="127.0.0.1", port=1, socket_connect_timeout=0.2, retry=Retry(NoBackoff(), retries=0))
 
 
 def account_of(device_id: str) -> str:

@@ -8,7 +8,6 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
-import redis
 from countdown_api import fixtures
 from countdown_api.models import ConfigResponse
 from pydantic import TypeAdapter
@@ -16,7 +15,7 @@ from pydantic import TypeAdapter
 from broker.db import db
 from broker.models import Device, DeviceConfig, GitHubToken, GlowmarktCredentials, ParcelKey, SpotifyToken
 from broker.services import clips, config_store, db_viewer, pairing, render_jobs
-from tests.conftest import account_of
+from tests.conftest import account_of, unreachable_redis
 from tests.fake_store import FakeStore
 
 ROOT = Path(__file__).parent.parent.parent
@@ -407,7 +406,7 @@ def test_the_broker_writes_the_store_as_it_starts(app, store, paired_client):
 
 
 def test_the_broker_starts_even_when_redis_is_down(app, paired_client):
-    app.extensions["redis"] = redis.Redis(host="127.0.0.1", port=1, socket_connect_timeout=0.1)
+    app.extensions["redis"] = unreachable_redis()
     hooks = runpy.run_path(str(ROOT / "gunicorn.conf.py"))
 
     with (
