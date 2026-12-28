@@ -1,4 +1,6 @@
-"""Talks to Tailscale's API, to make the auth key a touchscreen joins the admin's tailnet with (routes/devices.py).
+"""Talks to Tailscale's API: the auth key a touchscreen joins the admin's tailnet with, and removing its node.
+
+The key is made for routes/devices.py; a node goes once its touchscreen is set up again (services/replacement.py).
 
 Endpoints, checked against Tailscale's OAuth clients page (kb/1215) and its OpenAPI schema:
 - POST https://api.tailscale.com/api/v2/oauth/token, a form with client_id and client_secret
@@ -11,11 +13,13 @@ Endpoints, checked against Tailscale's OAuth clients page (kb/1215) and its Open
 - DELETE https://api.tailscale.com/api/v2/tailnet/-/keys/<id>, as Bearer -> 200. Revoking a key leaves a device that
   joined with it on the tailnet (kb/1085), and Tailscale itself revokes a single-use key once it is used, so a key
   that is already gone is no error here.
+- GET and DELETE https://api.tailscale.com/api/v2/device/<node id>, as Bearer -> 200: a node, with its "tags", and its
+  removal. One that is already gone is no error here either.
 
-The OAuth client needs the scope `auth_keys` and owns the tag: a key made by an OAuth client must carry tags, and only
-ones the client has. A tagged device's own key doesn't expire, so the touchscreen stays on the tailnet. A key that is
-not `preauthorized` leaves its device waiting for the admin's approval where the tailnet asks for one (device
-approval), which is the gate: until then it sends and receives nothing there.
+The OAuth client needs the scopes `auth_keys` and `devices:core` and owns the tag: a key made by an OAuth client must
+carry tags, and only ones the client has. A tagged device's own key doesn't expire, so the touchscreen stays on the
+tailnet. A key that is not `preauthorized` leaves its device waiting for the admin's approval where the tailnet asks for
+one (device approval), which is the gate: until then it sends and receives nothing there.
 
 The client secret, the access token and the key are secrets: the first two are only ever sent to Tailscale, the key
 only to the touchscreen it was made for, and none is logged or put in an error message.
@@ -49,6 +53,10 @@ class TailscaleNotConfiguredError(TailscaleError):
     """TAILSCALE_OAUTH_CLIENT_ID, TAILSCALE_OAUTH_CLIENT_SECRET or TAILSCALE_KIOSK_TAG isn't set."""
 
 
+class TailscaleNotAKioskError(TailscaleError):
+    """The node isn't tagged as a touchscreen, so it isn't one to remove."""
+
+
 @dataclass(frozen=True)
 class IssuedKey:
     """A key Tailscale made: its id, which is no secret and revokes it, and the key itself, which is one."""
@@ -67,7 +75,7 @@ def description_for(device_id: str) -> str:
 
 
 class TailscaleClient:
-    """The calls a key takes."""
+    """The calls a key takes, and a node's removal."""
 
     def __init__(
         self,
@@ -114,6 +122,23 @@ class TailscaleClient:
         response = self._request("DELETE", path, token=self._access_token())
         if response.status_code not in (HTTPStatus.OK, HTTPStatus.NOT_FOUND):
             msg = f"Tailscale revoke key: HTTP {response.status_code}"
+            raise TailscaleError(msg)
+
+    def remove_node(self, node_id: str) -> None:
+        """Take a node off the tailnet, if it has the touchscreens' tag; TailscaleNotAKioskError if it hasn't.
+
+        The id is the touchscreen's own word, so the tag is what keeps the admin's other machines out of its reach.
+        """
+        path = f"/device/{quote(node_id, safe='')}"
+        found = self._request("GET", path, token=self._access_token())
+        if found.status_code == HTTPStatus.NOT_FOUND:
+            return
+        if self._tag not in (self._json("get node", found).get("tags") or []):
+            msg = f"Tailscale remove node: it isn't tagged {self._tag}"
+            raise TailscaleNotAKioskError(msg)
+        removed = self._request("DELETE", path, token=self._access_token())
+        if removed.status_code not in (HTTPStatus.OK, HTTPStatus.NO_CONTENT, HTTPStatus.NOT_FOUND):
+            msg = f"Tailscale remove node: HTTP {removed.status_code}"
             raise TailscaleError(msg)
 
     def _access_token(self) -> str:

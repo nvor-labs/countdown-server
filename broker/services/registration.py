@@ -50,7 +50,8 @@ class Screen:
 
     The format is None for a touchscreen, which draws itself. Only a touchscreen says whether it can set its screen's
     brightness. `name` is the name it was given where it was made (a friend's touchscreen's own, such as The
-    Norbeats), which a new device starts with as its device_name; None for none.
+    Norbeats), which a new device starts with as its device_name; None for none. `serial` is which Pi a touchscreen
+    says it is; None when it doesn't.
     """
 
     type: DeviceType
@@ -59,6 +60,7 @@ class Screen:
     format: FrameFormat | None = None
     brightness_control: bool = False
     name: str | None = None
+    serial: str | None = None
 
 
 def _device_with(secret_hash: str) -> Device | None:
@@ -184,6 +186,7 @@ def _new_device(display_secret_hash: str, screen: Screen, weather: dict[str, Any
         pairing_token=pairing.token_for(display_secret_hash),
         display_secret_hash=display_secret_hash,
         device_name=screen.name,
+        serial=screen.serial,
     )
     db.session.add(device)
     return device_id

@@ -13,6 +13,8 @@ forwards the rest (services/telemetry.py):
   saying so, then each of the update's journal lines at its own level and time, all with the failed `version` and the
   `update_result`.
 
+It also keeps which Pi the kiosk is and its node on the tailnet, for when it is set up again (services/replacement.py).
+
 An e-paper screen reports with its poll instead (routes/frames.py): here it's a 409.
 """
 
@@ -27,7 +29,7 @@ from broker.api_docs import ErrorBody, Response, parsed_json, spec
 from broker.auth import require_device_auth
 from broker.db import db
 from broker.models import Device
-from broker.services import device_status, telemetry
+from broker.services import device_status, replacement, telemetry
 
 bp = Blueprint("kiosk_health", __name__, url_prefix="/api/devices")
 
@@ -71,6 +73,7 @@ def report_health(device_id: str) -> tuple[FlaskResponse | str, int]:
         records += failure_records(report.update_failure, device_id)
     # One request, or none.
     telemetry.forward_logs(records)
+    replacement.saw_pi(device, report.serial, report.tailscale_node_id)
     return "", 204
 
 

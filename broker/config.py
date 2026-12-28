@@ -78,9 +78,9 @@ def load(app: Flask) -> None:
     app.config["INTERNAL_API_TOKEN"] = os.environ.get("INTERNAL_API_TOKEN", "")
 
     # Tailscale (clients/tailscale.py): a paired touchscreen is handed an auth key to join the admin's tailnet with, so
-    # the admin can reach it wherever it lives. The keys are made with an OAuth client of that tailnet, with the scope
-    # `auth_keys` and the tag below (a server secret, never sent to a device or logged). Unset (the default), no keys
-    # are made and the route answers 503.
+    # the admin can reach it wherever it lives. The keys are made with an OAuth client of that tailnet, which also
+    # removes the node of one that is set up again, with the scopes `auth_keys` and `devices:core` and the tag below (a
+    # server secret, never sent to a device or logged). Unset (the default), no keys are made and the route answers 503.
     app.config["TAILSCALE_OAUTH_CLIENT_ID"] = os.environ.get("TAILSCALE_OAUTH_CLIENT_ID", "")
     app.config["TAILSCALE_OAUTH_CLIENT_SECRET"] = os.environ.get("TAILSCALE_OAUTH_CLIENT_SECRET", "")
     # The tag a touchscreen joins with, which the OAuth client owns and the tailnet's access rules name.
