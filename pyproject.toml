@@ -81,6 +81,8 @@ countdown-api = { path = "vendor/countdown-api", editable = true }
 exclude = ["vendor"]
 
 [tool.pytest.ini_options]
+# Not vendor/, the countdown-api submodule: tested by its own repository.
+testpaths = ["tests"]
 # A test taking this long is hung (the slowest here are those starting a real redis-server).
 timeout = 120
 
