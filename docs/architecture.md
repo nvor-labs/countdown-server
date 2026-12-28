@@ -15,10 +15,10 @@ it; [the database](database.md) has the tables.
 | **The reverse proxy** | [cluster](https://github.com/nvor-labs/cluster): each environment's Traefik | TLS and routing, and the sign-in gate for browser pages. The routes are there, in `countdown/ingress.yaml`. |
 | **Tinyauth** | cluster | Answers the reverse proxy's forward auth: checks the visitor's Pocket ID login and group against each app's rule, and passes the user on in `Remote-*` headers. |
 | **Pocket ID** | cluster | The passkey-only identity provider, at `id.<domain>`. Users sign in here, with accounts an admin makes beforehand; the broker reads their groups through its API. |
-| **Redis** | this repository | The store between the broker, the providers and the render pool. A cache: nothing on disk. |
-| **Mosquitto** | this repository | The MQTT broker that keeps each touchscreen's latest state, which countdown-server publishes, for Devi. |
+| **Redis** | cluster (upstream's image) | The store between the broker, the providers and the render pool. A cache: nothing on disk. |
+| **Mosquitto** | cluster (upstream's image) | The MQTT broker that keeps each touchscreen's latest state, which countdown-server publishes, for Devi. |
 | **Devi** | [devi](https://github.com/nvor-labs/devi), on dev's host | Shows the touchscreens live, from Mosquitto, which it reaches at the host's Tailscale address as a user of its own. |
-| **VictoriaLogs, VictoriaMetrics** | this repository (upstream's images) | Logs and metrics from the containers, the render pool and the screens. |
+| **VictoriaLogs, VictoriaMetrics** | cluster (upstream's images) | Logs and metrics from the containers, the render pool and the screens. |
 | **Fluent Bit** | [cluster](https://github.com/nvor-labs/cluster) | Collects the containers' logs and the host's metrics, and relays the render pool's metrics, to the two above. |
 | **countdown-api** | [countdown-api](https://github.com/nvor-labs/countdown-api), the `vendor/countdown-api` submodule | The store contract: every Redis key shared with countdown, the models of their values, and the fixtures both sides test against. |
 
@@ -105,8 +105,8 @@ first (group `countdown`), then passes its `Remote-*` headers (`Remote-Sub`, `Re
 the Spotify sign-in (`/spotify/sign-in`), the `/about` page and `/static/*`, which are public. `auth.<domain>` (`LEGACY_HOST`) is the
 name both shared before: it still answers the screens' API, for boards flashed then, and redirects everything else to
 `app.<domain>`. The reverse proxy strips those headers from
-every incoming request, and the cluster's network policies let nothing else reach the broker's port 5000, which is what makes it safe for the
-broker to trust them. The broker has no user table: the Pocket ID user id is stored as a device's `owner`.
+every incoming request, and the cluster's network policies let nothing else reach the broker's port 5000, which is what
+makes it safe for the broker to trust them. The broker has no user table: the Pocket ID user id is stored as a device's `owner`.
 
 ## Secrets
 

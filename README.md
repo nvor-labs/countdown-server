@@ -484,10 +484,11 @@ couldn't be reached.
 
 ## The hosts' containers, for Devi
 
-On dev's cluster, Telegraf reads every container Docker runs on the host, home-stack's and Devi's among them, through a
-socket proxy that lets it read and nothing else. Each minute it publishes each container's state and health to
-Mosquitto, as the user `telegraf`. Both are in [cluster](https://github.com/nvor-labs/cluster), and so is Telegraf's
-config, which makes the layout below. Production's host runs no containers in Docker, so it has neither.
+On dev's cluster, Telegraf reads every container Docker still runs on the host, Devi's among them but not the cluster's
+own pods, through a socket proxy that lets it read and nothing else. Each minute it publishes each container's state and
+health to Mosquitto, as the user `telegraf`. Both are in [cluster](https://github.com/nvor-labs/cluster)
+(`countdown/telegraf.yaml`), and so is Telegraf's config, which makes the layout below. Production's host runs no
+containers in Docker, so it has neither.
 
 **Topic `v1/hosts/<host>/containers/<container name>`**, where `<host>` is the Docker host's own name. MQTT 5, QoS 1
 and retained, so Devi gets every container at once when it subscribes. Each message lapses after five minutes, so a
@@ -761,12 +762,10 @@ copy restored over `data/broker.db` (an older image can't read a newer schema): 
 a single file, not in WAL mode. To an image from before the database went to WAL, convert it back first
 ([docs/database.md](docs/database.md#going-back-to-the-rollback-journal)).
 
-Pocket ID's data is backed up every night by a job on the cluster ([cluster](https://github.com/nvor-labs/cluster) has
-the job, and says where the copies are and how many it keeps). A copy on the host's own disk goes with the disk, so keep
-some elsewhere too. To restore one, stop `pocket-id` (turn its Deployment's `replicas` to 0 in
-cluster, as Argo CD undoes a change made by hand), put the copy's files in place of those in its data folder on the host
-(cluster's `countdown/login.yaml` names it), give them to the user 65532, whom Pocket ID runs as (`chown -R
-65532:65532`), and start it again: it won't start on data it can't write.
+Pocket ID's data is backed up every night on each cluster, to a folder on the host. That is the same disk, so copy the
+backups off the host too. [cluster](https://github.com/nvor-labs/cluster)'s README says where they are, how long they
+are kept, and how to take one now or restore one. Pocket ID runs as the user 65532 and won't start on data it can't
+write, so restored files have to be that user's.
 
 ### Logs
 
@@ -825,9 +824,9 @@ backup: each tablet's is back with its next report.
 It answers at port 1883 of this host's Tailscale address and on no other:
 `mqtt://devi:<password>@<the host's name on the tailnet>:1883`, without TLS, as Tailscale encrypts it. Devi runs on
 dev's host too, in a project of its own, so it reaches dev's there without leaving the host, and production's over the
-tailnet. The cluster opens the port, to a listener Mosquitto has for what comes from outside the cluster; how, and
-which address, is in cluster's `countdown/` and, for production, `prod/countdown/`. If a host's Tailscale address ever
-changes, look there.
+tailnet. The cluster opens the port, to a listener Mosquitto has for Devi alone; the address is in cluster's
+`countdown/mosquitto.yaml` and, for production, `prod/countdown/kustomization.yaml`. If a host's Tailscale address ever
+changes, change it there.
 
 The rest of the tailnet can reach the port too, unless its access rules say otherwise. They should let nothing in but
 Devi's host and the admin's own devices, and above all not the touchscreens (`tag:kiosk`). On dev's host Devi doesn't
