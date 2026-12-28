@@ -198,7 +198,7 @@ jobs:
           docker buildx imagetools inspect "$IMAGE:$TAG"
 
   # The GitHub Release for the tag, with the notes GitHub generates from the pull requests merged since the last one. It
-  # has no assets: the Compose deploy uses the tag's own docker-compose.yml and config/.
+  # has no assets: what runs is the image, by the cluster's manifests.
   github-release:
     needs: tag
     runs-on: ubuntu-latest
@@ -212,29 +212,12 @@ jobs:
       - name: Create the GitHub Release
         run: gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes
 
-  # A release deploys to dev only, with no approval (starting the release is
-  # the decision). Production is promote.yml's, for a tag that has been through
-  # here. A target's environment holds its host's secrets (DEPLOY_HOST and the rest). DNS is not part of a release: it
-  # is applied on its own (cloudflare.yml).
-  # Dev, through the host's Docker daemon (deploy-compose.yml): one job fetches the secrets from OpenBao and deploys
-  # what dev still runs in Docker. None of that is this repository's image, so nothing here would wait for it. It runs
-  # after the image is built all the same: this job records a deployment to dev, which promote.yml takes as proof that
-  # the release was deployed, and a release whose image failed to build must not have one.
-  deploy-dev:
-    name: deploy (dev)
-    needs: [tag, image]
-    uses: ./.github/workflows/deploy-compose.yml
-    # The deploy job (below) asks for id-token: write, to log in to OpenBao and join the tailnet with GitHub's OIDC token, so its caller grants it too.
-    permissions:
-      contents: read
-      id-token: write
-    with:
-      environment: dev
-      tag: ${{ needs.tag.outputs.value }}
-    secrets: inherit
-
-  # And what of dev runs on the home server's k3s cluster: the broker and its provider. This moves their version in
-  # nvor-labs/cluster with a pull request, and Argo CD rolls it out once someone merges that.
+  # A release deploys to dev only, with no approval (starting the release is the decision). Production is promote.yml's,
+  # for a tag that has been through here. DNS is not part of a release: it is applied on its own (cloudflare.yml).
+  # The broker and its provider run on dev's k3s cluster. This moves their version in nvor-labs/cluster with a pull
+  # request, and Argo CD rolls it out once someone merges that. Its job names the environment `dev`, so it records a
+  # deployment there, which promote.yml takes as proof that the release was deployed: hence only once the image is
+  # built.
   deploy-dev-cluster:
     name: deploy (dev, cluster)
     needs: [tag, image]

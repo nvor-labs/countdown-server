@@ -150,7 +150,7 @@ def test_a_failed_copy_is_logged_and_tried_again(app, tmp_path, monkeypatch):
     ("db_viewer_on", "snapshot"), [("true", "/app/db-viewer/broker.db"), ("false", ""), (None, "")]
 )
 def test_the_copy_is_made_only_where_db_viewer_is_on(app, monkeypatch, db_viewer_on, snapshot):
-    """DB_VIEWER is settings.env's: on in dev/QA, where the viewer runs, and off in production."""
+    """The cluster sets DB_VIEWER: on in dev/QA, where the viewer runs, and off in production."""
     if db_viewer_on is None:
         monkeypatch.delenv("DB_VIEWER", raising=False)
     else:

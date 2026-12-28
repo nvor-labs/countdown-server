@@ -51,7 +51,7 @@ dev = [
     # render queue's script (services/render_jobs.py) is a stand-in there (tests/fake_store.py).
     "fakeredis",
     "responses",
-    # The tests read the cluster's manifests, docker-compose.yml and the workflows with it.
+    # The tests read the cluster's manifests and the workflows with it.
     "pyyaml",
     # uv.lock pins these two like everything else; the pre-commit hooks run them from there.
     "ruff",

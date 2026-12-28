@@ -114,7 +114,7 @@ def load(app: Flask) -> None:
     app.config["ENVIRONMENT_LABEL"] = "" if environment in ("", "prod") else environment.upper()
 
     # Where the broker keeps a copy of its database for the dev db-viewer (services/db_viewer.py): the viewer can't read
-    # the database itself, which is in WAL mode. Only where DB_VIEWER (settings.env) turns the viewer on; empty
+    # the database itself, which is in WAL mode. Only where DB_VIEWER turns the viewer on; empty
     # elsewhere, as in production, where no copy is made. The cluster mounts the copy's volume at /app/db-viewer.
     db_viewer = os.environ.get("DB_VIEWER") == "true"
     app.config["DB_VIEWER_SNAPSHOT"] = (

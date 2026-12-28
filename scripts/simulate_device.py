@@ -51,5 +51,6 @@ if args.token:
     print("\nThe /pair page should now pair and move on.")
 else:
     device_id = register.json()["device_id"]
-    print(f"\nFor a pairing code: `docker exec countdown-server flask --app wsgi devices code {device_id}`")
+    on_the_host = "kubectl -n countdown exec deploy/countdown-server --"
+    print(f"\nFor a pairing code: `{on_the_host} flask --app wsgi devices code {device_id}`")
     print(f"(locally: `flask --app wsgi devices code {device_id}`), then enter it at {base_url}/pair")

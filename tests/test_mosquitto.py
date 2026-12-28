@@ -111,6 +111,21 @@ def mosquitto(tmp_path_factory):
         _docker("rm", "--force", "--volumes", name)
 
 
+@pytest.mark.parametrize("folder", ["countdown", "prod/countdown"])
+def test_both_environments_publish_the_tablets_states_to_it(folder):
+    """Devi shows both's: the tablets on the stable channel report to production."""
+    objects = cluster.built(folder)
+    server = cluster_manifests.pod_of(cluster_manifests.find(objects, "Deployment", "countdown-server"))
+    [container] = [container for container in server["containers"] if container["name"] == "countdown-server"]
+    env = {variable["name"]: variable["value"] for variable in container["env"]}
+
+    assert env["MQTT"] == "true"
+    # At the port the broker goes to unless MQTT_PORT says another.
+    service = cluster_manifests.find(objects, "Service", env["MQTT_HOST"])
+    assert "MQTT_PORT" not in env
+    assert 1883 in [port["port"] for port in service["spec"]["ports"]]
+
+
 @pytest.fixture
 def broker(mosquitto):
     """Return the broker's publisher."""

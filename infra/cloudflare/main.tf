@@ -1,6 +1,6 @@
-# The records for the names one environment's Caddy serves: A records to the host's address in production, CNAMEs to the
-# home server in dev/QA (see var.cname_targets). The names come from config/<environment>.env, the file
-# the deploy bundle's settings.env is made from, so DNS and Caddy can't disagree about them. They are DNS-only: the
+# The records for the names one environment's reverse proxy serves: A records to the host's address in production, CNAMEs
+# to the home server in dev/QA (see var.cname_targets). The names come from config/<environment>.env, which a test holds
+# the cluster's addresses to, so DNS and the reverse proxy can't disagree about them. They are DNS-only: the
 # firmware pins Let's Encrypt's roots, so nothing may sit in front of the servers and swap in another CA (see the
 # firmware's README). Dev and production are applied separately (the Cloudflare workflow, by hand), each with its
 # own state.

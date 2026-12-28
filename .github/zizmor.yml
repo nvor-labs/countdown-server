@@ -8,17 +8,6 @@ rules:
       # claude.yml answers an @claude mention in an issue or PR comment, which is the point of the workflow. The
       # action itself refuses a commenter without write access, and the job runs with read-only permissions.
       - claude.yml
-  secrets-inherit:
-    ignore:
-      # release.yml and promote.yml pass the repository's and the target environment's secrets to the workflows they
-      # call (the same repo) on purpose.
-      - release.yml
-      - promote.yml
-  self-repository:
-    ignore:
-      # Style only: the './' form of the local reusable workflow call works, and changing it is out of scope here.
-      - release.yml
-      - promote.yml
   artipacked:
     ignore:
       # Low-confidence findings: these checkouts leave persist-credentials at its default. Setting it to false means
