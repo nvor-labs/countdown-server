@@ -3,7 +3,7 @@
 The layout is this server's and Devi's, not the store contract's (countdown-api): Devi subscribes to the topics, so what
 these tests pin is what it was built against. That a health report publishes the state is
 tests/routes/test_kiosk_health.py's, and what takes it away tests/routes/test_device_keys.py's. What Mosquitto makes of
-it all is tested nowhere until issue #846.
+it all is tests/test_mosquitto.py's.
 """
 
 import json

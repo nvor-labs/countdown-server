@@ -586,6 +586,10 @@ Python (`tests/fake_store.py`). The script itself is tested against a real `redi
 has one; `brew install redis` locally), and the stand-in by the same tests.
 `node --test tests/browser/*.test.cjs` tests the pages' JavaScript.
 
+The tests of [cluster](https://github.com/nvor-labs/cluster)'s manifests read them from a checkout in `cluster/` (not
+committed: `git clone https://github.com/nvor-labs/cluster`), or the one `CLUSTER_DIR` names. The ones of the routes
+need `kubectl` too, and the ones of Mosquitto Docker. Without these they are skipped; on CI they fail.
+
 **Browser tests.** `npm run test:e2e` opens the broker's own pages in a touchscreen's setup on its owner's phone (the
 pairing page, the wait for the phone wizard, Spotify's answer, a Soloist key it already has) in a real
 browser, at two phone sizes (`e2e/`, with Playwright; CI runs them as the Tests workflow's `e2e` job). Playwright
@@ -656,11 +660,13 @@ On dev, the broker, the bikes map provider, Redis, its viewer, VictoriaLogs, Vic
 and Pocket ID run on the home server's k3s cluster, from [cluster](https://github.com/nvor-labs/cluster)'s `countdown/`,
 on the data directories they had in Docker (Mosquitto and Tinyauth keep their own). A change to how one of them runs
 (its settings, secrets, volumes or ports, or Tinyauth's access rules) is made there, and so is a change to a route, in
-its `countdown/ingress.yaml`. Three checks that used to hold this repository's side of that are waiting to be rebuilt
-on the cluster's manifests: that the image starts
-([#844](https://github.com/nvor-labs/countdown-server/issues/844)), that the routes and access rules match the broker's
-([#845](https://github.com/nvor-labs/countdown-server/issues/845)), and the broker's publisher on a real Mosquitto
-([#846](https://github.com/nvor-labs/countdown-server/issues/846)).
+its `countdown/ingress.yaml`.
+
+CI holds this repository to those manifests, dev's and production's, as cluster's `main` has them at the time: it
+starts the image it built as the cluster does (`scripts/check_image_starts.py`), compares the broker's routes with the
+Ingresses, the login and its groups (`tests/test_cluster_routes.py`), and runs the broker's publisher against the
+cluster's Mosquitto (`tests/test_mosquitto.py`). So a new route that a device calls fails here until cluster serves it.
+Merge that first: an address with nothing behind it yet only answers 404.
 
 What stays in Docker is in `docker-compose.yml` (see [Services](#services)): Telegraf, which reports on the host's
 containers, Mosquitto's way in from the tailnet, and a small forwarder under the name of VictoriaLogs, VictoriaMetrics
@@ -925,8 +931,8 @@ The port needs no opening in Oracle Cloud's own network rules, and shouldn't hav
 Each environment has one reverse proxy, one Tinyauth and one Pocket ID, all three on its cluster, where the reverse
 proxy is Traefik. The routes are in [cluster](https://github.com/nvor-labs/cluster)'s `countdown/ingress.yaml` and
 Tinyauth's rules in `countdown/login.yaml`, for both environments: `prod/countdown/` is dev's with production's
-differences. Nothing in this repository defines a route any more, so one the broker gains has to be added there (see
-[#845](https://github.com/nvor-labs/countdown-server/issues/845)).
+differences. Nothing in this repository defines a route any more, so one that devices call has to be added there first
+(`tests/test_cluster_routes.py` fails until it is).
 
 Tinyauth's only provider is Pocket ID (auto-redirect, no local users), and every protected app names the Pocket ID
 group allowed in: `countdown` for the settings site, `admins` for the Victoria UIs and the viewers. VictoriaLogs and

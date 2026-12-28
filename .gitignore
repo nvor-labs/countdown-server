@@ -16,6 +16,8 @@ coverage.xml
 htmlcov/
 # IP location data, fetched into the image at build time (scripts/fetch_geodata.py).
 /geodata/
+# A checkout of nvor-labs/cluster, whose manifests some tests read (scripts/cluster_manifests.py).
+/cluster/
 # Terraform: provider downloads, local state and saved plans. .terraform.lock.hcl is committed.
 .terraform/
 *.tfstate
