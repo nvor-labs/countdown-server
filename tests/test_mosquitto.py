@@ -54,7 +54,7 @@ class Mosquitto:
     name: str
     # This host's port for each of the container's, the same ones for as long as the container is there.
     ports: dict[int, int]
-    # Where countdown-server connects, and what comes from outside the cluster.
+    # Its two listeners: 1883 for the cluster (countdown-server, Telegraf), and the other for Devi, from outside it.
     inside: int
     outside: int
     is_ready: list[str]
@@ -91,7 +91,7 @@ def mosquitto(tmp_path_factory):
         pod, container, {"mosquitto": SECRET}, tmp_path_factory.mktemp("mosquitto")
     )
     ports = {port["containerPort"]: _free_port() for port in container["ports"]}
-    [outside] = [port["containerPort"] for port in container["ports"] if "hostPort" in port]
+    [outside] = ports.keys() - {1883}
     probe = container["readinessProbe"]["exec"]["command"]
     name = f"countdown-test-{secrets.token_hex(4)}"
     mosquitto = Mosquitto(name, ports, ports[1883], ports[outside], probe)
@@ -276,7 +276,7 @@ def test_each_user_may_do_only_its_own_part(mosquitto, broker, topic):
 def test_telegraf_may_only_write_the_containers_and_devi_reads_them(mosquitto):
     topic = f"v1/hosts/test-{secrets.token_hex(3)}/containers/web"
 
-    with _as(mosquitto.outside, "telegraf") as telegraf, Subscriber(mosquitto.outside) as devi:
+    with _as(mosquitto.inside, "telegraf") as telegraf, Subscriber(mosquitto.outside) as devi:
         assert telegraf.publish(topic, b"{}") == "Success"
         _until(lambda: devi.payloads(topic) == [b"{}"])
         assert telegraf.publish(device_status.topic("a1b2c3d4e5f6"), b"{}") == "Not authorized"
