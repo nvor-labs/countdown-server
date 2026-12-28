@@ -24,13 +24,12 @@ The backend for **countdown**, the e-paper screens (an ESP32 driving a Waveshare
 Both environments run on a k3s cluster, from [cluster](https://github.com/nvor-labs/cluster): `countdown/` is dev's,
 and `prod/countdown/` is production's differences from it. How each service runs (its image, settings, secrets, volumes
 and ports) is there, and so are the routes and the access rules; see [Deploying](#deploying) and
-[The edge](#the-edge). Their data is on the host, in `/opt/countdown-server/` and in Docker's volumes.
-No container of Docker's uses those volumes, so **never prune volumes on a host**: Docker would take them for unused.
+[The edge](#the-edge). Their data is on the host, in `/opt/countdown-server/`.
 
 | Service | What it does |
 |---|---|
 | `countdown-server` | The Flask app (gunicorn on port 5000, and on 5001, the internal API only, for the providers). State is one SQLite file, `data/broker.db`, in WAL mode, which only the broker opens (see [docs/database.md](docs/database.md)). |
-| `bikes-map-provider` | Cuts the Bikes tab's map round each touchscreen's bike-share position (`broker/providers/bikes_map.py`) into the `countdown_bikes_map` volume, which the broker serves `GET /api/devices/bikes/map` from: when a position is new, and again monthly. |
+| `bikes-map-provider` | Cuts the Bikes tab's map round each touchscreen's bike-share position (`broker/providers/bikes_map.py`) into the folder `bikes-map`, which the broker serves `GET /api/devices/bikes/map` from: when a position is new, and again monthly. |
 | Tinyauth, Pocket ID | The login in front of protected routes, and the passkey-only identity provider behind it. |
 | `redis` | The store shared with countdown. A cache only: nothing on disk. Not published. |
 | `victoria-logs`, `victoria-metrics` | Logs and metrics from every container, the render pool and the screens. What sends the containers', the host's and the render pool's is the cluster's Fluent Bit. |
@@ -239,7 +238,7 @@ reading only the ranges it needs: a few MB in seconds. It asks the broker for th
 empties) every hour and when a config is saved (`v1:sub:changed`), cuts each one
 with no map yet and each map older than 30 days, and deletes the maps of positions no touchscreen is around any more.
 A cut is written beside its place and renamed into it, so the broker never serves half of one; one that fails keeps
-the last map and is tried again after half an hour. The maps are in the `countdown_bikes_map` volume (the provider
+the last map and is tried again after half an hour. The maps are in the host's `/opt/countdown-server/bikes-map/data` (the provider
 writes it, the broker mounts it read-only at `BIKES_MAP_ROOT`, `/srv/bikes-map`), each named by the SHA-256 of its
 rounded position, so no position is in a file's name or the logs.
 
@@ -747,10 +746,10 @@ if the environments' files don't set the same things.
 
 ### Backups
 
-The `broker_data` volume (the SQLite database, bound to `/opt/countdown-server/data/` on the host) and the `pocket_id_data` volume
-(every user and passkey) are the only state worth backing up. The database is in WAL mode, so `broker.db` by itself
+The SQLite database (`/opt/countdown-server/data/` on the host) and Pocket ID's data (`/opt/countdown-server/pocket-id/data/`:
+every user and passkey) are the only state worth backing up. The database is in WAL mode, so `broker.db` by itself
 can be missing the latest commits (they may still be in `broker.db-wal`): copy it with SQLite's backup API, or with the
-broker stopped ([docs/database.md](docs/database.md#one-owner-in-wal-mode) has the command). The `countdown_wizard` and `countdown_bikes_map` volumes
+broker stopped ([docs/database.md](docs/database.md#one-owner-in-wal-mode) has the command). The phone wizards (`wizard/data/`) and the bikes maps (`bikes-map/data/`)
 are fetched and cut again whenever something in them is missing.
 
 The broker copies its database to `data/broker.db.bak-<revision>` (SQLite's backup API) whenever it starts with a migration
