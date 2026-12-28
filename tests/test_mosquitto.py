@@ -25,12 +25,8 @@ from scripts import cluster_manifests
 from tests import cluster
 
 # Each user's, with what would end a line, a field or a word in a password file, a config or a shell.
-PASSWORDS = {user: f' {user}:pa:ss "$HOME" #\\ é' for user in ("countdown-server", "telegraf", "devi")}
-SECRET = {
-    "MQTT_PASSWORD": PASSWORDS["countdown-server"],
-    "MQTT_TELEGRAF_PASSWORD": PASSWORDS["telegraf"],
-    "MQTT_DEVI_PASSWORD": PASSWORDS["devi"],
-}
+PASSWORDS = {user: f' {user}:pa:ss "$HOME" #\\ é' for user in ("countdown-server", "devi")}
+SECRET = {"MQTT_PASSWORD": PASSWORDS["countdown-server"], "MQTT_DEVI_PASSWORD": PASSWORDS["devi"]}
 STATE = b'{"received_at": "2026-12-22T09:15:00Z"}'
 # A tablet that always has a state: once a subscriber has this one, it has what it subscribed to before it.
 MARKER = device_status.topic("ffffffffffff")
@@ -45,6 +41,12 @@ def _manifest():
     return pod, pod["containers"][0]
 
 
+def _secret():
+    """Return the Secret the cluster gives it. One it has for a user that no test here is gets any password."""
+    keys = cluster_manifests.secret_keys(cluster_manifests.read("countdown/secrets.yaml"))["mosquitto"]
+    return dict.fromkeys(keys, "another's") | SECRET
+
+
 def _docker(*arguments):
     return subprocess.run(["docker", *arguments], capture_output=True, text=True, check=False)  # noqa: S603, S607
 
@@ -54,7 +56,7 @@ class Mosquitto:
     name: str
     # This host's port for each of the container's, the same ones for as long as the container is there.
     ports: dict[int, int]
-    # Its two listeners: 1883 for the cluster (countdown-server, Telegraf), and the other for Devi, from outside it.
+    # Its two listeners: 1883 for the cluster (countdown-server), and the other for Devi, from outside it.
     inside: int
     outside: int
     is_ready: list[str]
@@ -88,7 +90,7 @@ def mosquitto(tmp_path_factory):
     pod, container = _manifest()
     cluster.needs_docker()
     options, command = cluster_manifests.docker_run(
-        pod, container, {"mosquitto": SECRET}, tmp_path_factory.mktemp("mosquitto")
+        pod, container, {"mosquitto": _secret()}, tmp_path_factory.mktemp("mosquitto")
     )
     ports = {port["containerPort"]: _free_port() for port in container["ports"]}
     [outside] = ports.keys() - {1883}
@@ -288,22 +290,6 @@ def test_each_user_may_do_only_its_own_part(mosquitto, broker, topic):
         }
 
 
-def test_telegraf_may_only_write_the_containers_and_devi_reads_them(mosquitto):
-    topic = f"v1/hosts/test-{secrets.token_hex(3)}/containers/web"
-
-    with _as(mosquitto.inside, "telegraf") as telegraf, Subscriber(mosquitto.outside) as devi:
-        assert telegraf.publish(topic, b"{}") == "Success"
-        _until(lambda: devi.payloads(topic) == [b"{}"])
-        assert telegraf.publish(device_status.topic("a1b2c3d4e5f6"), b"{}") == "Not authorized"
-        assert telegraf.publish("v1/hosts/test/other", b"{}") == "Not authorized"
-        assert devi.publish(topic, b"mine") == "Not authorized"
-        # It may write the containers, not read them back.
-        assert telegraf.messages == []
-        # Nothing retained for the tests after this one.
-        assert telegraf.publish(topic, b"") == "Success"
-    assert _retained(mosquitto, topic) == []
-
-
 @pytest.mark.parametrize(
     ("username", "password"),
     [
@@ -311,8 +297,7 @@ def test_telegraf_may_only_write_the_containers_and_devi_reads_them(mosquitto):
         ("devi", "wrong"),
         ("devi", None),
         ("countdown-server", PASSWORDS["countdown-server"].strip()),
-        ("telegraf", "wrong"),
-        ("devi", PASSWORDS["telegraf"]),
+        ("devi", PASSWORDS["countdown-server"]),
         ("admin", PASSWORDS["devi"]),
     ],
 )
