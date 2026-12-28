@@ -1,6 +1,6 @@
 # Cloudflare DNS
 
-The records for the names each environment's Caddy serves (`APEX_HOST`, `www.`, `APP_HOST`, `API_HOST`,
+The records for the names each environment's reverse proxy serves (`APEX_HOST`, `www.`, `APP_HOST`, `API_HOST`,
 `LEGACY_HOST`, `TAUTH_HOST`, `ID_HOST`, `LOGS_HOST`, `METRICS_HOST`, `DB_VIEWER_HOST` where `DB_VIEWER=true` and `REDIS_VIEWER_HOST` where `REDIS_VIEWER=true`, in
 `config/<environment>.env`), each in its own zone
 (`zone_ids` in `variables.tf`): dev in `countdown.build`, production in `countdown.run`. Production's are A records to its
@@ -27,8 +27,9 @@ plan changes something; it applies exactly that plan. Without *apply* it only pl
 failed apply is retried the same way.
 
 To cut a name over to another host: merge the change, apply dev's DNS and production's as each is needed, and deploy
-the release that serves the new name. If a cutover changes a name or an address, Caddy may ask for its certificate
-before the record exists and wait a while to retry, so restart it (`docker restart caddy`) once the apply is done.
+the release that serves the new name. If a cutover changes a name or an address, Traefik may ask for its certificate
+before the record exists and wait a while to retry, so restart it (`kubectl -n traefik rollout restart deploy/traefik`)
+once the apply is done.
 
 ## Setup
 

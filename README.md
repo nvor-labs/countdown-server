@@ -25,6 +25,7 @@ Both environments run on a k3s cluster, from [cluster](https://github.com/nvor-l
 and `prod/countdown/` is production's differences from it. How each service runs (its image, settings, secrets, volumes
 and ports) is there, and so are the routes and the access rules; see [Deploying](#deploying) and
 [The edge](#the-edge). Their data is on the host, in `/opt/countdown-server/` and in Docker's volumes.
+No container of Docker's uses those volumes, so **never prune volumes on a host**: Docker would take them for unused.
 
 | Service | What it does |
 |---|---|
@@ -36,18 +37,8 @@ and ports) is there, and so are the routes and the access rules; see [Deploying]
 | `redis-viewer` | [Redis Insight](https://redis.io/insight/) on the store (dev/QA only; see [Redis](#redis)). |
 | `mosquitto` | The tablets' latest states and the host's containers' over MQTT, for Devi (see [Mosquitto](#mosquitto)). |
 
-`docker-compose.yml` has only what runs in Docker on the host beside the cluster, as the Compose project
-`countdown-server`. Every image in it is upstream's.
-
-| Service | What it does |
-|---|---|
-| `telegraf`, `socket-proxy` | The state and health of every container on this host, published to Mosquitto for Devi, and the read-only Docker socket proxy Telegraf reads them through. Telegraf is in the compose profile `mqtt` (see [The hosts' containers, for Devi](#the-hosts-containers-for-devi)). |
-| `mosquitto-tailnet`, `mosquitto` | The way in to the cluster's Mosquitto from the tailnet, port 1883 of this host's Tailscale address, and the forwarder behind it, which Telegraf publishes through too. In the compose profile `mqtt` (see [Mosquitto](#mosquitto)). |
-| `victoria-logs`, `victoria-metrics` | Forwarders to the cluster's VictoriaLogs and VictoriaMetrics under their names, for what sends to them from Docker or from the host's loopback (ports 9428 and 8428). |
-| `countdown-pocket-id` | Idle. It keeps the `pocket_id_data` volume in use, which the cluster's Pocket ID has its data in, so that Docker's `volume prune` leaves it. |
-
-Each forwarder reaches the cluster at 172.17.0.1, the host's address on Docker's network, where the cluster takes the
-logs, the metrics and MQTT on ports 15003 to 15005.
+Telegraf runs there too: it reports on the containers Docker still runs on dev's host, for Devi (see
+[The hosts' containers, for Devi](#the-hosts-containers-for-devi)). Nothing of this repository runs in Docker.
 
 The bikes map provider runs the broker's own image with another command, but none of the broker's secrets and no
 database: it asks the broker over its internal API (`/internal/providers/*`, `broker/routes/internal`) for the
@@ -493,9 +484,11 @@ couldn't be reached.
 
 ## The hosts' containers, for Devi
 
-Where `MQTT=true`, Telegraf (the service `telegraf`) reads every container on the host through the socket proxy, not
-only countdown's: on dev's host that includes home-stack's and Devi's. Each minute it publishes each
-container's state and health to Mosquitto, as the user `telegraf`.
+On dev's cluster, Telegraf reads every container Docker still runs on the host, Devi's among them but not the cluster's
+own pods, through a socket proxy that lets it read and nothing else. Each minute it publishes each container's state and
+health to Mosquitto, as the user `telegraf`. Both are in [cluster](https://github.com/nvor-labs/cluster)
+(`countdown/telegraf.yaml`), and so is Telegraf's config, which makes the layout below. Production's host runs no
+containers in Docker, so it has neither.
 
 **Topic `v1/hosts/<host>/containers/<container name>`**, where `<host>` is the Docker host's own name. MQTT 5, QoS 1
 and retained, so Devi gets every container at once when it subscribes. Each message lapses after five minutes, so a
@@ -507,8 +500,7 @@ removed container drops out on its own. The payload is Telegraf's JSON batch, `{
   `unhealthy`, `starting`) and `failing_streak`.
 
 Of a container's labels, only `com.docker.compose.project` and `com.docker.compose.service` become tags, and none of
-its environment: another project's labels can hold its secrets. The config is in the service's entrypoint in
-`docker-compose.yml`, which writes it to a tmpfs at start, as the container is read-only.
+its environment: another project's labels can hold its secrets.
 
 ## Other endpoints
 
@@ -639,20 +631,17 @@ It builds one image, `ghcr.io/nvor-labs/countdown-server` (the broker and the bi
 architecture (arm64 for the production host, amd64 for dev's home server), and joins the two under one tag, the release
 and `latest`. Everything else that runs is upstream's image, pinned in
 [cluster](https://github.com/nvor-labs/cluster), which also has the config of Fluent Bit and VictoriaMetrics (the vmui
-dashboards among it), or, for what runs in Docker beside the cluster, in `docker-compose.yml`.
+dashboards among it).
 
 It also creates the GitHub Release for the tag, with generated notes. A release deploys to **dev** with no approval: starting the release is the
 decision. Production is never touched by a release; it gets a tag that has been through dev, by promotion (below), on
-a k3s cluster of its own. Dev's deploy has two jobs:
+a k3s cluster of its own.
 
-- `deploy (dev, cluster)` moves the version of this repository's image in cluster's `countdown/kustomization.yaml` with
-  a pull request, which is yours to merge and for which `COUNTDOWN_API_BUMP_TOKEN` has to reach that repository too.
-  Argo CD on dev's cluster then rolls it out. The broker backs up its own database, when a start has a migration to run
-  (see [Backups](#backups)).
-- `deploy (dev)` is `deploy-compose.yml`, which deploys what `docker-compose.yml` has through the host's Docker daemon
-  (below): every service, one job. None of it is this repository's image, so most releases change nothing there. It
-  backs up Pocket ID's data (see [Backups](#backups)) first, and waits until the containers run and are healthy. It
-  also records the deployment to dev that a promotion asks for.
+Dev's deploy is the job `deploy (dev, cluster)`. It moves the version of this repository's image in cluster's
+`countdown/kustomization.yaml` with a pull request, which is yours to merge and for which `COUNTDOWN_API_BUMP_TOKEN` has
+to reach that repository too. Argo CD on dev's cluster then rolls it out. The job also records the deployment to dev
+that a promotion asks for. The broker backs up its own database, when a start has a migration to run (see
+[Backups](#backups)). There is no other way to deploy: nothing here reaches a host.
 
 ### Dev on the cluster
 
@@ -668,14 +657,11 @@ Ingresses, the login and its groups (`tests/test_cluster_routes.py`), and runs t
 cluster's Mosquitto (`tests/test_mosquitto.py`). So a new route that a device calls fails here until cluster serves it.
 Merge that first: an address with nothing behind it yet only answers 404.
 
-What stays in Docker is in `docker-compose.yml` (see [Services](#services)): Telegraf, which reports on the host's
-containers, Mosquitto's way in from the tailnet, and a small forwarder under the name of VictoriaLogs, VictoriaMetrics
-and Mosquitto each. The host's logs and metrics are collected by the cluster's log collector (cluster's `logs/`), which
-reads Docker's log files too.
+The host's logs and metrics are collected by the cluster's log collector (cluster's `logs/`), which reads the log files
+of what else runs in Docker there too.
 
-**Never run a broker in Docker on a host whose cluster runs one:** two with the database open can corrupt it. A Compose
-deploy of a release that still has the broker in its compose file is refused. Pocket ID guards its own data: a second
-one stops at once.
+**Never run a broker in Docker on a host whose cluster runs one:** two with the database open can corrupt it. Pocket ID
+guards its own data: a second one stops at once.
 
 ### Promoting to production
 
@@ -700,56 +686,28 @@ opens the pull request, "Move countdown-server to v1.2.3 on prod", for which `CO
 that repository, as for dev. It is on a branch of its own (`bump/countdown-server-prod`), so it never takes over the one
 a release opened for dev, and a later promotion takes over one that is still waiting. The pull request is yours to
 merge, and merging it is the deploy: Argo CD on production's cluster rolls it out. Until then nothing on production
-changes. Unlike a Compose deploy, a promotion takes no copy of Pocket ID's data first (see [Backups](#backups)). One
-promotion runs at a time.
+changes. One promotion runs at a time.
 
 To **roll back production,** promote an older tag that was deployed to dev or promoted before, and merge its pull
 request; the same checks and approval apply. Reverting the pull request that moved the versions, in cluster, does the
 same without a promotion. If a release since that tag changed the database's schema, restore the copy from before it first (see
 [Backups](#backups)): the older broker refuses to start on the newer database. To roll back dev, release a revert, or
-revert the pull request that moved its version in cluster. Make compose changes in the repo: each Compose deploy
-replaces what runs in Docker on the host.
-
-**Deploy compose** deploys nothing to production: run by hand with `prod`, it only plans.
-
-**Deploying through the host's Docker daemon.** `deploy-compose.yml` (a release's `deploy (dev)` job, or Actions >
-Deploy compose > Run workflow with a release tag) deploys that release's `docker-compose.yml` to dev without running
-anything on the host. Run by
-hand with `prod` it only plans: it pulls the images and prints what a deploy would do (which containers it would
-replace and which it would leave alone), changing no container and taking no backup. It fetches the secrets from OpenBao
-onto the runner, stages the compose file and `.env` in `/opt/countdown-server` there (a fixed path, so
-Compose's config hashes, and with them the containers, don't change between
-deploys; nothing on the host is read through it), and `scripts/deploy-context.sh` runs `docker compose` against the host
-with `DOCKER_HOST=ssh://...`, over one shared SSH connection. One job deploys all the services, so there are no locks. It
-leaves alone what hasn't changed since the last deploy.
-Nothing is installed on the host but Docker.
+revert the pull request that moved its version in cluster.
 
 **One-time setup** in the repository's settings:
 
 - **Environments:**
-  - `dev` and `prod`, with no reviewers: each only holds its host's secrets. Restrict `prod` to
-    `main` and `v*` tags (deployment branches and tags), so no other branch's workflow can reach production's host.
+  - `dev` and `prod`, with no reviewers and no secrets: a deploy job names its environment only for GitHub to record
+    the deployment. Restrict `prod` to `main` and `v*` tags (deployment branches and tags).
   - `approve-prod` with yourself as a required reviewer: it is the one gate of a promotion. (A job can name only
     one environment, and a matrix of jobs that named a protected one would ask for approval each, which is why the
     approval is not `prod` itself.)
   - `terraform` and `terraform-prod`, each with yourself as a required reviewer (that's what stops the DNS
     records in `infra/cloudflare` applying on their own: a release or a promotion doesn't touch them) and a branch rule: see
     [infra/cloudflare/README.md](infra/cloudflare/README.md).
-- **Secrets,** in each of `dev` and `prod` (an environment's secret takes precedence over a repository's of
-  the same name, so a repository-level copy is only a fallback, and best deleted once every target has its own):
-  `DEPLOY_HOST`, `DEPLOY_USER` (in the `docker` group, owning `/opt/countdown-server/`), `ORACLE_SSH_TOKEN` (a
-  private key for that user) and `DEPLOY_SSH_KNOWN_HOSTS` (`ssh-keyscan <host>`), plus the DNS ones in
-  [infra/cloudflare/README.md](infra/cloudflare/README.md#setup). Codecov needs no token: the tests upload coverage
-  with the job's GitHub OIDC token.
-  - **`dev` is the home server,** `nikolai-server` (`DEPLOY_HOST=nikolai-server.tail7c722e.ts.net`, `DEPLOY_USER=ansible`),
-    reachable only over Tailscale. Its deploy jobs first join the tailnet as `tag:ci` (the `tailscale/github-action` step,
-    skipped where the variable `TAILSCALE_CLIENT_ID` is empty, as in `prod`), so `dev` also needs the variables
-    `TAILSCALE_CLIENT_ID` and `TAILSCALE_AUDIENCE`: a Tailscale federated identity (Settings > Trust credentials >
-    OpenID Connect, issuer GitHub, subject `repo:nvor-labs/countdown-server:environment:dev`, scope `auth_keys` write with
-    `tag:ci`). Neither is secret, and no Tailscale secret is stored anywhere. The tailnet's ACL must let `tag:ci` SSH to the server. The host's `/opt/countdown-server/` comes from [server-config](https://github.com/nvor-labs/server-config).
-    Dev's reverse proxy is the cluster's Traefik, which has a certificate for `*.countdown.build`. Its names (all in
-    `countdown.build`) are CNAMEs to `home.vorkinn.org`.
-- **The host** needs Docker Compose v2 (`sudo apt install docker-compose-v2`), and `curl`.
+- **Secrets:** `COUNTDOWN_API_BUMP_TOKEN` (the organisation's), which opens the pull requests in cluster, and the DNS
+  ones in [infra/cloudflare/README.md](infra/cloudflare/README.md#setup). Codecov needs no token: the tests upload
+  coverage with the job's GitHub OIDC token.
 - **Before the first promotion,** OpenBao's `secret/countdown/prod/...` paths have to hold the production secrets (see
   Secrets below).
 
@@ -766,18 +724,8 @@ cluster's `countdown/secrets.yaml` (and `prod/countdown/secrets.yaml`) says whic
 `POCKET_ID_API_KEY`, beside `POCKET_ID_URL` (a setting). `BINABLE_API_KEY` comes from the `binable` Secret countdown's
 bins provider reads there (`countdown/binable` in OpenBao).
 
-`secrets-map.json` has only what `docker-compose.yml` needs: Telegraf's MQTT password, as `mqtt-telegraf.env`. On every
-Compose deploy, `deploy-compose.yml` runs the shared action `nvorkinn/.github/actions/openbao-secrets`, which logs in
-to OpenBao with the job's GitHub OIDC token as the role `countdown-server-dev` or `countdown-server-prod`. Each role is
-bound to this repository and its GitHub environment, and reads only its own paths, so a dev job can't read production's
-secrets. The action writes one `<name>.env` per file of `secrets-map.json`'s target, on the runner, where
-`deploy-context.sh` stages them next to the compose file for Compose to read as the services' `env_file`s. No secrets
-file is left on the host (the containers get the values as their environment). A deploy fails, before it changes
-anything, if OpenBao can't be reached or a path or key is missing. So OpenBao has to be up to deploy (running services
-don't need it). No GitHub secret is involved: the job only needs `id-token: write`.
-
-To change a secret, write the new value to its path in OpenBao; External Secrets brings it to the cluster, and a
-Compose deploy brings Telegraf's. To add one for the broker, add it to cloud-stack's `openbao/mapping.tsv`, run its
+To change a secret, write the new value to its path in OpenBao; External Secrets brings it to the cluster, and a pod
+reads it when it restarts. To add one for the broker, add it to cloud-stack's `openbao/mapping.tsv`, run its
 `configure.sh`, write the value, and add it to cluster's `countdown/secrets.yaml`.
 
 ### Settings
@@ -786,16 +734,13 @@ What differs between environments and isn't secret is in `config/<environment>.e
 routes (`APP_HOST` for the settings site, `API_HOST` for the screens' API, `TAUTH_HOST` for Tinyauth, `ID_HOST` for
 Pocket ID, `LOGS_HOST`, `METRICS_HOST`, the bare `APEX_HOST`, which redirects to `APP_HOST`, and `LEGACY_HOST`, the
 `auth.` name the settings site and the API shared before: it still answers the API for boards flashed then and
-redirects everything else to `APP_HOST`), `POCKET_ID_URL`, whether the Docker network `edge` is this project's to
-create (`EDGE_OWNED`), whether it runs the database viewer (`DB_VIEWER`, at `DB_VIEWER_HOST`) and the Redis viewer
-(`REDIS_VIEWER`, at `REDIS_VIEWER_HOST`), whether it publishes the tablets' states for Devi (`MQTT`), and the Spotify
-redirect URI.
+redirects everything else to `APP_HOST`), `POCKET_ID_URL`, whether it runs the database viewer (`DB_VIEWER`, at
+`DB_VIEWER_HOST`) and the Redis viewer (`REDIS_VIEWER`, at `REDIS_VIEWER_HOST`), and the Spotify redirect URI.
 
 The clusters set what the broker and the login read of these themselves (cluster's `countdown/server.yaml` and
 `login.yaml`, and `prod/countdown/` for production), so a change is made in both places. Here the files are read by
-`infra/cloudflare`, which makes each name's DNS record, by `deploy-context.sh` (`EDGE_OWNED`, and `MQTT` for the
-compose profile) and by CI's check of the image. Each name needs a record to its environment's edge before the reverse
-proxy can get a certificate for it, and the Spotify redirect URI has to be registered in the Spotify app. A test fails
+`infra/cloudflare`, which makes each name's DNS record, and by the tests, which hold the cluster's addresses to them.
+Each name needs a record to its environment's edge before the reverse proxy can get a certificate for it, and the Spotify redirect URI has to be registered in the Spotify app. A test fails
 if the environments' files don't set the same things.
 
 ## Operations
@@ -817,11 +762,10 @@ copy restored over `data/broker.db` (an older image can't read a newer schema): 
 a single file, not in WAL mode. To an image from before the database went to WAL, convert it back first
 ([docs/database.md](docs/database.md#going-back-to-the-rollback-journal)).
 
-`deploy-context.sh` tars Pocket ID's volume into `/opt/countdown-server/backups/` before each
-Compose deploy (the newest 5 are kept; a promotion to production's cluster takes none); copy that folder off the host, since one disk failure takes both. To restore, stop
-`pocket-id` (on dev, by turning its Deployment's `replicas` to 0 in cluster), extract a tarball into the volume (`docker run --rm -v pocket_id_data:/data -v "$PWD/backups:/backup"
-alpine sh -c 'tar -xzf /backup/<file> -C /data && chown -R 65532:65532 /data'`) and start it again: Pocket ID runs as
-65532 and won't start on data it can't write, and older backups were taken with the files owned by 1000.
+Pocket ID's data is backed up every night on each cluster, to a folder on the host. That is the same disk, so copy the
+backups off the host too. [cluster](https://github.com/nvor-labs/cluster)'s README says where they are, how long they
+are kept, and how to take one now or restore one. Pocket ID runs as the user 65532 and won't start on data it can't
+write, so restored files have to be that user's.
 
 ### Logs
 
@@ -879,32 +823,24 @@ backup: each tablet's is back with its next report.
 
 It answers at port 1883 of this host's Tailscale address and on no other:
 `mqtt://devi:<password>@<the host's name on the tailnet>:1883`, without TLS, as Tailscale encrypts it. Devi runs on
-dev's host too, in a compose project of its own, so it reaches dev's there without leaving the host, and
-production's over the tailnet. `mosquitto-tailnet`, a small socat container in `docker-compose.yml`, carries it there,
-through the forwarder `mosquitto` to the cluster's: it finds the address on the
-interface `tailscale0` and waits for it, so there is no address to set. If the host's Tailscale address ever changes, it
-turns unhealthy; `docker restart mosquitto-tailnet` finds the new one.
+dev's host too, in a project of its own, so it reaches dev's there without leaving the host, and production's over the
+tailnet. The cluster opens the port, to a listener Mosquitto has for Devi alone; the address is in cluster's
+`countdown/mosquitto.yaml` and, for production, `prod/countdown/kustomization.yaml`. If a host's Tailscale address ever
+changes, change it there.
 
 The rest of the tailnet can reach the port too, unless its access rules say otherwise. They should let nothing in but
 Devi's host and the admin's own devices, and above all not the touchscreens (`tag:kiosk`). On dev's host Devi doesn't
 need a rule, as its traffic never enters the tailnet; for production they have to let dev's host in.
 
-An environment that turns this on needs, before the deploy that does:
+An environment that turns this on (`MQTT` in the broker's environment, in cluster) needs first:
 
-1. Its host on the tailnet, so that `ip addr show tailscale0` there has an address. The host's own DNS doesn't matter
-   here, so it can join with `--accept-dns=false`: `mosquitto-tailnet` looks up no names, and Docker answers for
-   `mosquitto`, the forwarder.
+1. Its host on the tailnet, so that `ip addr show tailscale0` there has an address.
 2. The access rules above.
 3. The port free there: `sudo ss -ltnp 'sport = :1883'` should list nothing on `0.0.0.0`, `*` or the Tailscale address.
-   (Neither Mosquitto nor its forwarder is in the list, as their port isn't published.)
-4. All three passwords in OpenBao, at paths that cloud-stack's `openbao/mapping.tsv` lets the environment's role read (see
-   [Secrets](#secrets)), in cluster's `countdown/secrets.yaml`, and Telegraf's in `secrets-map.json` too.
+4. All three passwords in OpenBao, at paths that cloud-stack's `openbao/mapping.tsv` lets the cluster's role read (see
+   [Secrets](#secrets)), and in cluster's `countdown/secrets.yaml`. Mosquitto doesn't start with one missing.
 
-Without Telegraf's password the Compose deploy fails before it changes anything. Without the tailnet or the port it
-fails on `mosquitto-tailnet`'s healthcheck, with everything else up.
-
-That healthcheck only shows that it listens there, not that Mosquitto answers behind it or that another host gets
-through. After the deploy, ask from dev's
+That Mosquitto runs doesn't show that another host gets through. Ask from dev's
 host, in a container, as Devi is. Each of these should say `Connection Refused: not authorised`:
 
 ```bash
@@ -938,9 +874,6 @@ Tinyauth's only provider is Pocket ID (auto-redirect, no local users), and every
 group allowed in: `countdown` for the settings site, `admins` for the Victoria UIs and the viewers. VictoriaLogs and
 VictoriaMetrics ingest (`/insert/*`, the metrics write paths) stays on its bearer-token route with no login. **Every
 protected app must have a group rule**, or any Pocket ID user can open it.
-
-The Docker network `edge` is what other projects on a host share with `docker-compose.yml`'s forwarders:
-`EDGE_OWNED=true` (production) says a Compose deploy would create it, and `false` (dev) that it joins the host's.
 
 **Hostnames are permanent.** Passkeys are bound to Pocket ID's hostname (`id.<domain>`, `ID_HOST`), so changing it
 locks everyone out. Tinyauth is at `tauth.<domain>` (`TAUTH_HOST`).

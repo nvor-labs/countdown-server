@@ -1,8 +1,5 @@
-import json
 import re
 from pathlib import Path
-
-from tests import staged_compose
 
 ROOT = Path(__file__).parent.parent
 CONFIG = ROOT / "config"
@@ -14,29 +11,12 @@ def _settings(path: Path) -> dict[str, str]:
 
 
 def test_every_environment_sets_the_same_things():
-    """Else a release to the environment that lacks one starts with a setting empty."""
+    """Else infra/cloudflare, or a test, finds one missing in the environment that lacks it."""
     environments = {path.stem: _settings(path) for path in CONFIG.glob("*.env")}
 
     assert {"dev", "prod"} <= environments.keys()
     assert len({frozenset(settings) for settings in environments.values()}) == 1
     assert all(value for settings in environments.values() for value in settings.values())
-
-
-def test_each_environment_has_secrets_to_match():
-    """The deploy fetches secrets-map.json's <target> and reads config/<target>.env, so a target needs both."""
-    secrets_map = json.loads((ROOT / "secrets-map.json").read_text())
-    assert secrets_map.keys() <= {path.stem for path in CONFIG.glob("*.env")}
-
-
-def test_every_name_the_compose_file_fills_in_is_one_the_deploy_sets():
-    """deploy-context.sh writes them to .env: a name it doesn't write would be empty on the host."""
-    compose = (ROOT / "docker-compose.yml").read_text()
-    script = (ROOT / "scripts" / "deploy-context.sh").read_text()
-    # `$${...}` is Compose's escape, left for the container to fill (Telegraf's config), not a name of its own.
-    names = set(re.findall(r"(?<!\$)\$\{([A-Z_]+)[:}?-]", compose))
-
-    assert names == {"EDGE_NETWORK_EXTERNAL"}
-    assert names <= set(re.findall(r"printf '([A-Z_]+)=", script))
 
 
 def test_cloudflare_only_reads_settings_the_environments_have():
@@ -50,11 +30,6 @@ def test_cloudflare_only_reads_settings_the_environments_have():
     assert used
     assert used <= set(_settings(CONFIG / "prod.env"))
     assert used <= set(_settings(CONFIG / "dev.env"))
-
-
-def test_only_prod_owns_the_edge():
-    assert _settings(CONFIG / "prod.env")["EDGE_OWNED"] == "true"
-    assert _settings(CONFIG / "dev.env")["EDGE_OWNED"] == "false"
 
 
 def test_each_environment_serves_only_names_in_its_own_domain():
@@ -88,37 +63,3 @@ def test_only_dev_runs_the_redis_viewer():
     """It can change the store; production's is never served."""
     assert _settings(CONFIG / "prod.env")["REDIS_VIEWER"] == "false"
     assert _settings(CONFIG / "dev.env")["REDIS_VIEWER"] == "true"
-
-
-def test_both_environments_publish_the_tablets_states():
-    """Devi shows both's: the tablets on the stable channel report to production."""
-    assert _settings(CONFIG / "prod.env")["MQTT"] == "true"
-    assert _settings(CONFIG / "dev.env")["MQTT"] == "true"
-
-
-def test_telegrafs_mqtt_password_is_fetched_where_mqtt_is_on_and_nowhere_else():
-    """The deploy fails on a secret in the map that OpenBao hasn't got: as it must where MQTT is on, and only there.
-
-    The broker's and Devi's passwords aren't fetched here: the cluster and Devi's own deploy read theirs.
-    """
-    secrets_map = json.loads((ROOT / "secrets-map.json").read_text())
-    for target, files in secrets_map.items():
-        fetched = {name: variables for name, variables in files.items() if name in staged_compose.MQTT_ENV_FILES}
-        is_on = _settings(CONFIG / f"{target}.env")["MQTT"] == "true"
-        assert fetched == (
-            {"mqtt-telegraf.env": {"MQTT_TELEGRAF_PASSWORD": f"countdown/{target}/mqtt-telegraf#password"}}
-            if is_on
-            else {}
-        ), target
-
-
-def test_every_compose_profile_is_turned_on_by_a_setting():
-    """deploy-context.sh fills COMPOSE_PROFILES in from the settings: a profile it doesn't know never runs."""
-    compose = (ROOT / "docker-compose.yml").read_text()
-    script = (ROOT / "scripts" / "deploy-context.sh").read_text()
-    settings = dict(re.findall(r"^(\w+)=\"\$\(sed -n 's/\^([A-Z_]+)=//p' \"\$settings\"\)\"$", script, re.MULTILINE))
-    turned_on = re.findall(r'if \[ "\$(\w+)" = true \]; then profiles="(?:[^"]*\})?([a-z-]+)"; fi', script)
-
-    assert {settings[variable]: profile for variable, profile in turned_on} == staged_compose.PROFILES
-    assert set(staged_compose.PROFILES.values()) == set(re.findall(r"^    profiles: \[(.+)\]$", compose, re.MULTILINE))
-    assert set(staged_compose.PROFILES) <= set(_settings(CONFIG / "dev.env"))

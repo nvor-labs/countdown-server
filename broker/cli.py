@@ -1,17 +1,17 @@
 """Admin commands for the broker's devices, the configs in the store, the weather backgrounds and Redis itself.
 
-Run them inside the container:
+Run them on the host, in the broker's pod: `kubectl -n countdown exec deploy/countdown-server --` and one of
 
-docker exec countdown-server flask --app wsgi devices list
-docker exec countdown-server flask --app wsgi devices code <device_id>
-docker exec countdown-server flask --app wsgi devices owner <device_id> <user id>
-docker exec countdown-server flask --app wsgi devices unpair <device_id> [--config]
-docker exec countdown-server flask --app wsgi devices forget <device_id>
-docker exec countdown-server flask --app wsgi devices seed-touchscreen <user id> [--width W] [--height H]
-docker exec countdown-server flask --app wsgi config publish
-docker exec countdown-server flask --app wsgi backgrounds refresh [weather_key]
-docker exec countdown-server flask --app wsgi redis subs [source]
-docker exec countdown-server flask --app wsgi redis keys [pattern] [--limit N]
+flask --app wsgi devices list
+flask --app wsgi devices code <device_id>
+flask --app wsgi devices owner <device_id> <user id>
+flask --app wsgi devices unpair <device_id> [--config]
+flask --app wsgi devices forget <device_id>
+flask --app wsgi devices seed-touchscreen <user id> [--width W] [--height H]
+flask --app wsgi config publish
+flask --app wsgi backgrounds refresh [weather_key]
+flask --app wsgi redis subs [source]
+flask --app wsgi redis keys [pattern] [--limit N]
 
 Like any `flask` command it loads the app, so it needs the app's env vars (the container has them).
 """

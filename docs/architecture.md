@@ -15,10 +15,10 @@ it; [the database](database.md) has the tables.
 | **The reverse proxy** | [cluster](https://github.com/nvor-labs/cluster): each environment's Traefik | TLS and routing, and the sign-in gate for browser pages. The routes are there, in `countdown/ingress.yaml`. |
 | **Tinyauth** | cluster | Answers the reverse proxy's forward auth: checks the visitor's Pocket ID login and group against each app's rule, and passes the user on in `Remote-*` headers. |
 | **Pocket ID** | cluster | The passkey-only identity provider, at `id.<domain>`. Users sign in here, with accounts an admin makes beforehand; the broker reads their groups through its API. |
-| **Redis** | this repository | The store between the broker, the providers and the render pool. A cache: nothing on disk. |
-| **Mosquitto** | this repository | The MQTT broker that keeps each touchscreen's latest state, which countdown-server publishes, for Devi. |
+| **Redis** | cluster (upstream's image) | The store between the broker, the providers and the render pool. A cache: nothing on disk. |
+| **Mosquitto** | cluster (upstream's image) | The MQTT broker that keeps each touchscreen's latest state, which countdown-server publishes, for Devi. |
 | **Devi** | [devi](https://github.com/nvor-labs/devi), on dev's host | Shows the touchscreens live, from Mosquitto, which it reaches at the host's Tailscale address as a user of its own. |
-| **VictoriaLogs, VictoriaMetrics** | this repository (upstream's images) | Logs and metrics from the containers, the render pool and the screens. |
+| **VictoriaLogs, VictoriaMetrics** | cluster (upstream's images) | Logs and metrics from the containers, the render pool and the screens. |
 | **Fluent Bit** | [cluster](https://github.com/nvor-labs/cluster) | Collects the containers' logs and the host's metrics, and relays the render pool's metrics, to the two above. |
 | **countdown-api** | [countdown-api](https://github.com/nvor-labs/countdown-api), the `vendor/countdown-api` submodule | The store contract: every Redis key shared with countdown, the models of their values, and the fixtures both sides test against. |
 
@@ -72,8 +72,7 @@ flowchart TB
     linkStyle 3,5,9,14 stroke:#2f81f7,stroke-width:3px
 ```
 
-Everything but Devi and what `docker-compose.yml` has (Telegraf and the ways in to the cluster, see the
-[README](../README.md#services)) runs on the environment's cluster, where services reach each other by name and the
+Everything but Devi runs on the environment's cluster, where services reach each other by name and the
 reverse proxy reaches the ones it routes to. Countdown's providers and render pool are there too, and reach two of this
 repository's services:
 - Redis, `redis:6379`.
@@ -86,10 +85,8 @@ them to VictoriaMetrics. To look in Redis on the host, go through its pod (see
 [Redis](../README.md#redis)).
 
 Devi is in a project of its own on dev's host, and reads production's Mosquitto from there too. So where `MQTT` is on,
-Mosquitto answers on this host's Tailscale address, port 1883, and on no other. `mosquitto-tailnet`, a small container on
-the host's network, waits for the interface `tailscale0` to have an address, listens on it, and hands each connection to
-a forwarder to the cluster's Mosquitto, on a Unix socket in a volume the two share. The broker reaches Mosquitto by name
-on the cluster. Nothing
+Mosquitto answers on its host's Tailscale address, port 1883, and on no other; the cluster opens that port (see
+[Mosquitto](../README.md#mosquitto)). The broker reaches Mosquitto by name on the cluster. Nothing
 waits for either: without Mosquitto the broker starts, takes the tablets' reports and unpairs them all the same, and a
 host whose Tailscale is down costs Devi its view and nothing else.
 
@@ -99,8 +96,7 @@ tells the ports apart by the socket's port (gunicorn's `SERVER_PORT`), never the
 published, and the cluster's network policies (its `countdown/network-policies.yaml`) let only the reverse proxy reach
 it; the other pods of the namespace reach the internal port alone.
 
-VictoriaLogs and VictoriaMetrics are published on loopback (9428, 8428), for what is on the host's
-network. Nothing here is published on a public address: that is the reverse proxy's 80 and 443, on the cluster.
+Nothing here is published on a public address: that is the reverse proxy's 80 and 443, on the cluster.
 
 The reverse proxy routes by name first. `api.<domain>` (`API_HOST`) is the screens' API: the screen's paths (`/api/frame`,
 `/api/devices/*`) and the status endpoint (`/api/status/*`) go straight to the broker, which checks the bearer secret
@@ -109,8 +105,8 @@ first (group `countdown`), then passes its `Remote-*` headers (`Remote-Sub`, `Re
 the Spotify sign-in (`/spotify/sign-in`), the `/about` page and `/static/*`, which are public. `auth.<domain>` (`LEGACY_HOST`) is the
 name both shared before: it still answers the screens' API, for boards flashed then, and redirects everything else to
 `app.<domain>`. The reverse proxy strips those headers from
-every incoming request, and the broker is reachable only over the `edge` network, which is what makes it safe for the
-broker to trust them. The broker has no user table: the Pocket ID user id is stored as a device's `owner`.
+every incoming request, and the cluster's network policies let nothing else reach the broker's port 5000, which is what
+makes it safe for the broker to trust them. The broker has no user table: the Pocket ID user id is stored as a device's `owner`.
 
 ## Secrets
 
@@ -141,9 +137,9 @@ broker to trust them. The broker has no user table: the Pocket ID user id is sto
 | **Pocket ID's `ENCRYPTION_KEY`** | operator | OpenBao | Encrypts what Pocket ID stores. Never changed after first start. |
 | **`REDIS_PASSWORD`** | operator | OpenBao | Used by everything that talks to Redis, including countdown. |
 | **`MQTT_PASSWORD`** | operator | OpenBao, given to the broker and Mosquitto | Mosquitto's user `countdown-server`, which may only write `v1/devices/+/status`. |
-| **`MQTT_TELEGRAF_PASSWORD`** | operator | OpenBao, given to Mosquitto and, by a Compose deploy (`mqtt-telegraf.env` in `secrets-map.json`), to Telegraf | Mosquitto's user `telegraf`, which may only write `v1/hosts/+/containers/+`. |
+| **`MQTT_TELEGRAF_PASSWORD`** | operator | OpenBao, given to Mosquitto and Telegraf | Mosquitto's user `telegraf`, which may only write `v1/hosts/+/containers/+`. |
 | **`MQTT_DEVI_PASSWORD`** | operator | OpenBao, given to Mosquitto; Devi's deploy reads the same copy | Mosquitto's user `devi`, which may only read `v1/devices/+/status` and `v1/hosts/+/containers/+`. |
-| **`LOGS_INGEST_TOKEN`** | operator | OpenBao, given to the cluster's vmauth ([cluster](https://github.com/nvor-labs/cluster)'s `countdown/ingest.yaml`) | Bearer for the ingest paths on `logs.` and `metrics.`. The broker forwards inside the network without it. The routes' labels here name it as Caddy's `{env.LOGS_INGEST_TOKEN}` placeholder, so the value is never in a label or in `.env`; no Compose service reads it any more. |
+| **`LOGS_INGEST_TOKEN`** | operator | OpenBao, given to the cluster's vmauth ([cluster](https://github.com/nvor-labs/cluster)'s `countdown/ingest.yaml`) | Bearer for the ingest paths on `logs.` and `metrics.`. The broker forwards inside the network without it. |
 
 No credential is ever written to Redis: configs carry only flags like `glowmarkt.enabled`, and the providers write only
 the data they fetched. The pairing code is the exception, in `v1:pairing:<device id>` for its ten minutes.

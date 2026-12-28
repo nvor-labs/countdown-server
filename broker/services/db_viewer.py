@@ -1,8 +1,8 @@
 """The dev db-viewer's copy of the database: sqlite-web (on the cluster) reads it, not the database.
 
 The database is the broker's alone and in WAL mode (db.py), and every reader of a WAL database writes the -shm file
-beside it, which sqlite-web (a user of its own, on a read-only mount) can't. So where DB_VIEWER is on (settings.env:
-dev/QA), the broker copies it to DB_VIEWER_SNAPSHOT every SNAPSHOT_S, in a volume of its own that the viewer mounts
+beside it, which sqlite-web (a user of its own, on a read-only mount) can't. So where DB_VIEWER is on (dev/QA),
+the broker copies it to DB_VIEWER_SNAPSHOT every SNAPSHOT_S, in a volume of its own that the viewer mounts
 read-only: the viewer can't write the database, nor even see it. It shows the database as it was up to a minute ago.
 """
 

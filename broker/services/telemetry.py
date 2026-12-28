@@ -25,7 +25,7 @@ if TYPE_CHECKING:
     from datetime import datetime
 
 # Where the reports go: VictoriaLogs' JSON lines endpoint and VictoriaMetrics' InfluxDB line protocol endpoint, both on
-# the host's loopback by default (for running the broker on the host); the compose file points the broker at the two
+# the host's loopback by default (for running the broker on the host); the cluster points the broker at the two
 # services by name with VICTORIA_LOGS_URL and VICTORIA_METRICS_URL.
 FORWARD_TIMEOUT = 2
 LOGS_URL_DEFAULT = "http://127.0.0.1:9428/insert/jsonline?_stream_fields=service,host&_msg_field=_msg&_time_field=_time"

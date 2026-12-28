@@ -109,8 +109,7 @@ jobs:
   # repository's image there (prod/countdown/kustomization.yaml) with a pull request, on a branch of its own
   # (bump/countdown-server-prod), so it never takes over the one a release opened for dev. Nothing changes on production
   # until a person merges it: Argo CD on production's cluster then rolls it out. The job runs in the `prod` environment,
-  # which records the deployment once the pull request is open. deploy-compose.yml, which this job called before, can't
-  # put production back on Docker Compose: the reverse proxy it ran there, Caddy, is no longer built.
+  # which records the deployment once the pull request is open.
   deploy:
     name: deploy (prod)
     needs: [check, approve]
