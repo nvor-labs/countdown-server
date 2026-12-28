@@ -1,11 +1,15 @@
 // What the pairing page does with a token or a code from its link: pair.html, and touchscreen_pair.html for a
 // touchscreen's token. Its tag (templates/_pair_script.html) says what the link's query had and where to ask and to go
-// on to. It needs #waiting, #waiting-note, #code-card, #code-form and #code-version.
+// on to. It needs #waiting, #waiting-note, #code-card, #code-form, #code-version, #replace, #replace-note and
+// #replace-button.
 //
 // A device that has just finished WiFi setup sends its owner here with a pairing token, normally in the fragment,
 // which browsers never send to a server. The device may not have registered yet, so keep asking until it has; if it
 // doesn't, the code's form still works. A link may carry the code the device shows instead (?code=, filled into the
 // form by the page), which is sent as if typed.
+//
+// The same device may be registered to this person already, from before it was reset: then the page says so (#replace)
+// and goes on only when they press its button. Closing the page leaves the earlier registration as it was.
 (() => {
     "use strict";
 
@@ -27,7 +31,9 @@
     const waiting = document.getElementById("waiting");
     const codeCard = document.getElementById("code-card");
     const note = document.getElementById("waiting-note");
-    const started = Date.now();
+    const replaceCard = document.getElementById("replace");
+    let started = Date.now();
+    let replace = false;
     waiting.hidden = false;
     codeCard.hidden = true;
 
@@ -36,11 +42,18 @@
         note.textContent = message;
         codeCard.hidden = false;
     };
+    const warn = name => {
+        document.getElementById("replace-note").textContent =
+            `It's registered as “${name}”. Replacing it removes that registration and its settings. ` +
+            "To keep it, close this page.";
+        waiting.hidden = true;
+        replaceCard.hidden = false;
+    };
     const attempt = () => {
         fetch(pairUrl, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(version ? { token, version } : { token }),
+            body: JSON.stringify({ token, ...(version && { version }), ...(replace && { replace }) }),
         })
             .then(response => {
                 if (response.status === 200) {
@@ -54,7 +67,10 @@
                         );
                     });
                 } else if (response.status === 409) {
-                    fail("This device already belongs to another account.");
+                    return response.json().then(body => {
+                        if (body.status === "registered") warn(body.name);
+                        else fail("This device already belongs to another account.");
+                    });
                 } else if (response.status === 202 && Date.now() - started < GIVE_UP_AFTER_MS) {
                     setTimeout(attempt, RETRY_MS);
                 } else {
@@ -69,5 +85,12 @@
                 }
             });
     };
+    document.getElementById("replace-button").addEventListener("click", () => {
+        replace = true;
+        started = Date.now();
+        replaceCard.hidden = true;
+        waiting.hidden = false;
+        attempt();
+    });
     attempt();
 })();

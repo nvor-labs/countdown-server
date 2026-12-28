@@ -60,6 +60,11 @@ export class Touchscreen {
         return touchscreen;
     }
 
+    /** Set it up again: the same Pi with a new secret, so another registration, not yet anyone's. */
+    registerAgain(): Promise<Touchscreen> {
+        return Touchscreen.register(this.request);
+    }
+
     /** The token its QR code sends its owner's phone to the pairing page with (services/pairing.py: token_for). */
     get pairingToken(): string {
         return sha256(`pairing:${sha256(this.secret)}`);

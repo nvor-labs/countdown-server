@@ -23,3 +23,20 @@ test("a touchscreen that says no version is paired, and is to be updated", async
     await expect(page.getByRole("alert")).toHaveText("Your touchscreen needs an update.");
     expect((await touchscreen.status()).step).toBe("spotify");
 });
+
+test("a touchscreen set up again takes the place of its earlier registration once its owner presses Replace", async ({
+    page,
+    touchscreen,
+}) => {
+    await touchscreen.pair();
+    const again = await touchscreen.registerAgain();
+
+    await page.goto(again.pairingUrlAt(WIZARD.there));
+    await expect(page.getByRole("alert")).toContainText("This device is already registered");
+    expect((await touchscreen.status()).step).toBe("spotify");
+    await page.getByRole("button", { name: "Replace" }).click();
+
+    await expect(page).toHaveURL(again.wizardUrl(WIZARD.there));
+    // The earlier one is gone: its settings page is no one's.
+    expect((await page.request.get(`/device/${touchscreen.deviceId}`)).status()).toBe(404);
+});
