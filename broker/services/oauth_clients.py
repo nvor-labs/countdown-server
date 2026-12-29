@@ -188,6 +188,10 @@ class _Asking:
         Raises StillMakingError if another request still holds it after MAKING_WAIT_S.
         """
         with self._lock:
+            asked = self._asked.get(device_id)
+            if asked is not None and not self._live(device_id, asked, time.monotonic()):
+                # It had stopped asking, and was told it is paired meanwhile: this request doesn't list it again.
+                del self._asked[device_id]
             entry = self._locks.setdefault(device_id, _Lock())
             entry.users += 1
         try:

@@ -578,6 +578,24 @@ def test_a_touchscreen_that_stops_asking_pairs_as_one_that_never_asked(app, clie
     assert client.get(ACCOUNT_URL, headers=_auth()).status_code == 200
 
 
+def test_a_touchscreen_that_asks_again_after_it_stopped_isnt_waited_for_again(app, client, issuer, clients, clock):
+    """It was told it is paired meanwhile, as its owner's phone was: a failure then leaves both as they are."""
+    _register(client)
+    assert _ask(client).status_code == 409
+    assert _pair(client).status_code == 202
+    clock[0] += oauth_clients.ASKING_WINDOW_S
+    assert _pair(client).status_code == 200
+    clients.fail = PocketIdError("Pocket ID create client: HTTP 503")
+    during = []
+    clients.making = lambda: during.append(_elsewhere(lambda: _pair(_browser(app)).status_code))
+
+    assert _ask(client).status_code == 503
+
+    assert during == [200]
+    assert _pair(client).status_code == 200
+    assert client.get(ACCOUNT_URL, headers=_auth()).status_code == 200
+
+
 def test_a_touchscreen_that_goes_on_asking_is_waited_for_however_long_pocket_id_is_down(
     app, client, issuer, clients, clock
 ):
