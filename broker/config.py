@@ -192,6 +192,9 @@ def load(app: Flask) -> None:
         "true",
         "yes",
     }
+    # Claude (clients/claude.py), which guides a touchscreen's first setup: the touchscreens ask it through the broker.
+    # The API key is a server secret, never sent to a device or logged. Unset (the default), the route answers 503.
+    app.config["ANTHROPIC_API_KEY"] = os.environ.get("ANTHROPIC_API_KEY", "").strip()
     # Telegram (clients/telegram.py): a bot that tells the admin when a touchscreen is handed a Tailscale auth key, so
     # they know to approve it in the tailnet, which sends no notice of its own. The bot's token is a server secret,
     # never sent to a device or logged; the chat is the admin's with the bot. Unset (the default), no one is told.

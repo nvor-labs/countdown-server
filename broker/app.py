@@ -36,6 +36,7 @@ from .routes import (
     status,
     stop_search,
 )
+from .services.claude_allowance import ClaudeAllowance
 from .services.pair_throttle import (
     MAX_REGISTRATION_LOCKOUT_SECONDS,
     REGISTRATIONS_PER_MINUTE,
@@ -86,6 +87,8 @@ def create_app() -> Flask:
     )
     # The Tailscale auth key each touchscreen was last handed, which its next one takes the place of.
     app.extensions["tailscale_keys"] = LiveKeys(ttl=KEY_TTL_SECONDS)
+    # How often each touchscreen has asked Claude in the last day.
+    app.extensions["claude_allowance"] = ClaudeAllowance()
 
     app.extensions["redis"] = redis.Redis.from_url(
         os.environ.get("REDIS_URL", "redis://127.0.0.1:6379/0"),
