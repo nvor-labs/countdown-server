@@ -516,21 +516,6 @@ couldn't be reached.
 
   The reverse proxy never sends `/internal/*` to the broker, the broker sends no CORS headers on it and nothing in it is cached
   (`no-store`). Without `INTERNAL_API_TOKEN` it answers 503.
-- **`GET /api/status/devices`** lists every device's `device_name`, `created_at`, `paired_at` and `last_seen_at`, for a
-  Home Assistant REST sensor. It needs `Authorization: Bearer <STATUS_TOKEN>`, and is a 404 while `STATUS_TOKEN` is
-  unset.
-
-```yaml
-rest:
-  - resource: https://api.countdown.run/api/status/devices
-    headers:
-      Authorization: !secret countdown_server_status_token   # "Bearer <STATUS_TOKEN>"
-    scan_interval: 300
-    sensor:
-      - name: Countdown last seen
-        value_template: "{{ value_json['<device id>'].last_seen_at }}"
-        device_class: timestamp
-```
 
 ## Development
 

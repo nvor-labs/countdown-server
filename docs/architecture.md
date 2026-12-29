@@ -99,8 +99,9 @@ it; the other pods of the namespace reach the internal port alone.
 Nothing here is published on a public address: that is the reverse proxy's 80 and 443, on the cluster.
 
 The reverse proxy routes by name first. `api.<domain>` (`API_HOST`) is the screens' API: the screen's paths (`/api/frame`,
-`/api/devices/*`) and the status endpoint (`/api/status/*`) go straight to the broker, which checks the bearer secret
-itself, and anything else there is a 404. `app.<domain>` (`APP_HOST`) is the settings site: every path asks Tinyauth
+`/api/devices/*`) and the health check (`/api/status/health`) go straight to the broker, which checks the bearer secret
+itself (the health check has none, and says nothing about the data), and anything else there is a 404.
+`app.<domain>` (`APP_HOST`) is the settings site: every path asks Tinyauth
 first (group `countdown`), then passes its `Remote-*` headers (`Remote-Sub`, `Remote-Name`, ...) to the broker, except
 the Spotify sign-in (`/spotify/sign-in`), the `/about` page and `/static/*`, which are public. `auth.<domain>` (`LEGACY_HOST`) is the
 name both shared before: it still answers the screens' API, for boards flashed then, and redirects everything else to
@@ -130,7 +131,6 @@ makes it safe for the broker to trust them. The broker has no user table: the Po
 | **App keys** | operator | OpenBao | Spotify client id and secret, `TFL_APP_KEY` (only for the settings page's stop search). |
 | **`BINABLE_API_KEY`** | operator, from Binable | OpenBao (`countdown/binable`), given to the broker on the clusters, as to countdown's bins provider | Asks Binable whether it has bin collection days for a household address outside Norway, as it's saved (`broker/clients/binable.py`). Only ever sent to Binable; never logged, nor is the address. Unset, Binable is asked without one, at its anonymous limit of a handful of requests. |
 | **`FLASK_SECRET_KEY`** | operator | OpenBao | Signs the session cookie, which holds only the Spotify OAuth state. |
-| **`STATUS_TOKEN`** | operator | OpenBao | Bearer for `GET /api/status/devices`. |
 | **`DEVI_TOKEN`** | operator | OpenBao, given to the broker and Devi: the same as `MQTT_DEVI_PASSWORD` | Bearer Devi moves a touchscreen between stable and beta with, `PUT /api/admin/devices/<device_id>/update-channel`, and nothing else. |
 | **`INTERNAL_API_TOKEN`** | operator | OpenBao, given to the broker, the bikes map provider and countdown's providers | Bearer the providers call `/internal/providers/*` with (`broker/internal_auth.py`). Unset, that API answers 503. Never logged; Caddy never sends `/internal/*` to the broker. |
 | **`POCKET_ID_API_KEY`** | operator | OpenBao | A Pocket ID admin API key, with only the scope `users:read`: which groups a touchscreen's owner is in. |

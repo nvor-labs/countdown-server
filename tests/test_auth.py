@@ -2,7 +2,7 @@ import pytest
 from flask import Response, g, jsonify
 
 from broker import create_app
-from broker.auth import require_device_auth, require_user, require_user_id
+from broker.auth import _require_bearer_token, require_device_auth, require_user, require_user_id
 
 
 def test_require_device_auth_rejects_missing_header(client, register_device):
@@ -132,10 +132,16 @@ def test_require_user_turns_away_a_request_without_the_login_header(app, headers
         assert view() == ("Sign in required.", 401)
 
 
-@pytest.mark.parametrize("token", ["é", "wrong-é", "test-status-tokén"])
-def test_a_bearer_token_that_isnt_ascii_is_refused_not_an_error(app, client, token):
-    app.config["STATUS_TOKEN"] = "test-status-token"
+@pytest.mark.parametrize("token", ["é", "wrong-é", "test-tokén"])
+def test_a_bearer_token_that_isnt_ascii_is_refused_not_an_error(app, token):
+    app.config["TEST_TOKEN"] = "test-token"
 
-    response = client.get("/api/status/devices", headers={"Authorization": f"Bearer {token}"})
+    @_require_bearer_token("TEST_TOKEN")
+    def view():
+        raise AssertionError
 
-    assert response.status_code == 401
+    with app.test_request_context(headers={"Authorization": f"Bearer {token}"}):
+        response, status = view()
+
+    assert status == 401
+    assert response.get_json() == {"error": "unauthorized"}
