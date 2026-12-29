@@ -6,6 +6,8 @@ Traefik would send a request, as its Ingress provider decides that: each path of
 priority gets it, which is the length of its rule unless the Ingress says otherwise.
 """
 
+import importlib.resources
+import json
 import re
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -39,6 +41,15 @@ DEVIS = {"/api/admin/devices/<device_id>/update-channel"}
 # The settings site's, without a login. /spotify/sign-in is where one of a touchscreen's people's phone signs them in to
 # Spotify: the household has no accounts, and the code in the link is what lets them in.
 PUBLIC = {"/about", "/spotify/sign-in", "/spotify/sign-in/callback", "/static/<path:filename>"}
+# The routes as countdown-api's contract has them (vendor/countdown-api), which names some before the broker serves
+# them: a screen's, each behind its secret, a token from Pocket ID for its own OAuth client, or either; and the
+# providers', on the internal API.
+CONTRACT = json.loads(importlib.resources.files("countdown_api").joinpath("store.json").read_text())
+DEVICE_SCHEMES = {"deviceSecret", "deviceOAuth"}
+# Where a screen gets its OAuth client, with its secret: without it no screen has a token to send.
+OAUTH_CLIENT = "/api/devices/oauth-client"
+# Other ways in than an Ingress, which is all these tests read: Traefik's own routes, and the Gateway API's.
+OTHER_ROUTES = {"IngressRoute", "IngressRouteTCP", "IngressRouteUDP", "Gateway", "HTTPRoute", "GRPCRoute", "TCPRoute"}
 
 
 @dataclass(frozen=True)
@@ -151,6 +162,22 @@ def _device_routes(app):
     }
 
 
+def _a_path_of(route):
+    """Return a path of one of the contract's routes, whose parameters are in braces."""
+    return re.sub(r"\{[^}]+\}", "x", route)
+
+
+def _the_contracts_device_paths():
+    """Return a path of each route the contract puts behind one of a device's schemes, or both."""
+    return {
+        _a_path_of(route)
+        for route, item in CONTRACT["paths"].items()
+        for operation in item.values()
+        if isinstance(operation, dict)
+        and DEVICE_SCHEMES & {name for requirement in operation.get("security", []) for name in requirement}
+    }
+
+
 def test_every_device_route_is_on_the_screens_api_and_nothing_else_is(site, app, routes):
     """A device can't sign in: behind the login it gets a page instead of JSON. And no page belongs on its address."""
     device_routes = _device_routes(app)
@@ -164,6 +191,25 @@ def test_every_device_route_is_on_the_screens_api_and_nothing_else_is(site, app,
             DEVIS if host == site.settings["API_HOST"] else set()
         )
         assert not [rule for rule in served if "login" in site.resolve(host, routes[rule]).middlewares]
+
+
+def test_every_device_route_of_the_contract_reaches_the_broker_on_the_screens_api_without_the_login(site):
+    """Whether the broker serves the route yet or not: the cluster has to route it before a screen can call it.
+
+    A screen has a secret or a token and no login, so behind the login it would get a page to sign in on. The route
+    that makes a screen its OAuth client is among them, and the first a screen needs for a token.
+    """
+    paths = _the_contracts_device_paths()
+    assert OAUTH_CLIENT in paths
+    assert len(paths) > 1
+
+    for host in (site.settings["API_HOST"], site.settings["LEGACY_HOST"]):
+        unreached = sorted(path for path in paths if not site.reaches_the_server(host, path))
+        assert unreached == [], f"add these to the cluster's countdown/ingress.yaml, at {host}"
+        for path in paths:
+            router = site.resolve(host, path)
+            assert router.backend == SERVER, path
+            assert "login" not in router.middlewares, path
 
 
 def test_the_api_name_answers_404_and_the_old_name_redirects_to_the_settings_site(site, app, routes):
@@ -190,8 +236,12 @@ def test_only_about_the_touchscreens_people_pages_and_static_files_skip_the_logi
 
 def test_the_internal_api_is_reached_from_no_public_name(site, routes):
     """The settings site answers 404 before the login, so nobody signed in reaches it either."""
-    internal = ["/internal", "/internal/", *(path for rule, path in routes.items() if rule.startswith("/internal/"))]
-    assert len(internal) > 2
+    served = [path for rule, path in routes.items() if rule.startswith("/internal/")]
+    # And the contract's, which may name one the broker doesn't serve yet.
+    named = [_a_path_of(route) for route in CONTRACT["internal"]["paths"]]
+    assert served
+    assert named
+    internal = ["/internal", "/internal/", *served, *named]
 
     for host in {router.host for router in site.routers}:
         assert not [path for path in internal if site.reaches_the_server(host, path)], host
@@ -208,6 +258,25 @@ def test_no_address_leads_to_the_servers_internal_port(site):
 
     assert ports == {SERVER[1]}
     assert int(INTERNAL_PORT) not in ports
+    # Nor does any other Service's: every port of every address is one of the routers above.
+    assert int(INTERNAL_PORT) not in {router.backend[1] for router in site.routers}
+
+
+def test_an_ingress_is_the_only_way_in_to_the_server(site):
+    """These tests read the Ingresses and nothing else, so no other kind of route may lead anywhere, nor the host."""
+    others = {thing["kind"] for thing in site.objects} & OTHER_ROUTES
+    assert not others, "these tests follow an Ingress and nothing else: teach them this kind before the cluster has it"
+
+    # The Service is the cluster's own, with no port on the host...
+    service = find(site.objects, "Service", SERVER[0])["spec"]
+    assert service.get("type", "ClusterIP") == "ClusterIP"
+    assert not service.get("externalIPs")
+    assert {port["port"] for port in service["ports"]} == {SERVER[1], int(INTERNAL_PORT)}
+    assert not [port for port in service["ports"] if "nodePort" in port]
+    # ... and neither has the pod.
+    pod = _server(site)
+    assert not pod.get("hostNetwork")
+    assert not [port for container in pod["containers"] for port in container.get("ports", []) if "hostPort" in port]
 
 
 def test_the_login_sets_the_headers_the_broker_reads(site, app, monkeypatch):
