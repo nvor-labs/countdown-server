@@ -1,20 +1,13 @@
-"""Which releases each touchscreen installs (devices.update_channel), and Devi's say in it over MQTT.
+"""Which releases each touchscreen installs (devices.update_channel), published over MQTT for Devi.
 
-An admin moves a touchscreen between `stable` and `beta` on /admin (routes/admin.py), or in Devi (nvor-labs/devi), which
-does it over the connection its tablets' states come on (services/device_status.py). As there, the layout below is
-between this server and Devi, so change it in both together:
+An admin moves a touchscreen between `stable` and `beta` on /admin, or in Devi (nvor-labs/devi), which calls the same
+route (routes/admin.py). Devi shows which one each is on from here, beside the tablets' states
+(services/device_status.py). As there, the layout below is between this server and Devi, so change it in both together:
 
 Topic `v1/devices/<device id>/update-channel`, for each touchscreen, paired or not. MQTT 5, QoS 1, retained. The payload
 is the JSON object {"update_channel": "stable" | "beta"}. All of them are published as the broker starts and every
 minute, and at once when one changes. Each lapses after a day (EXPIRY_S), which is what removes that of a touchscreen
 that is gone.
-
-Topic `v1/devices/<device id>/update-channel/set`, on which Devi asks for a channel with the same payload, not retained.
-The answer is the new state on the topic above. One that can't be done, for a device that is gone or an e-paper screen,
-is logged and has no answer.
-
-Only Devi may write to the second (nvor-labs/cluster, countdown/mosquitto.yaml): Mosquitto's word for that is all there
-is, as it is for who reads the states.
 """
 
 import logging
@@ -23,7 +16,6 @@ from typing import TYPE_CHECKING
 
 from countdown_api.models import UpdateChannelChange
 from flask import current_app
-from pydantic import ValidationError
 from sqlalchemy import select
 
 from broker.db import db
@@ -40,7 +32,6 @@ logger = logging.getLogger(__name__)
 
 EXPIRY_S = 24 * 60 * 60
 REPUBLISH_S = 60
-SET_TOPICS = "v1/devices/+/update-channel/set"
 
 
 def topic(device_id: str) -> str:
@@ -64,33 +55,10 @@ def publish_all() -> None:
         _publish(device)
 
 
-def handle(set_topic: str, payload: bytes) -> None:
-    """Do what a message on `set_topic` asks. Needs an app context. What it can't do is logged, and changes nothing."""
-    device_id = set_topic.split("/")[2]
-    try:
-        channel = UpdateChannelChange.model_validate_json(payload).update_channel
-    except ValidationError:
-        logger.warning("Devi asked for no update channel there is, for %s", device_id)
-        return
-    device = db.session.get(Device, device_id)
-    if device is None or device.type != "touchscreen":
-        logger.warning("Devi asked for the update channel of %s, which is no touchscreen", device_id)
-        return
-    logger.info("Devi has %s follow the %s channel", device_id, channel)
-    change(device, channel)
-
-
 def start(app: Flask) -> threading.Thread | None:
-    """Listen to Devi, and publish every channel now and every minute, in a daemon thread. None where MQTT is off."""
-    mqtt: Publisher | None = app.extensions["mqtt"]
-    if mqtt is None:
+    """Publish every channel now and every minute, in a daemon thread. None where MQTT is off."""
+    if app.extensions["mqtt"] is None:
         return None
-
-    def on_message(set_topic: str, payload: bytes) -> None:
-        with app.app_context():
-            handle(set_topic, payload)
-
-    mqtt.listen(SET_TOPICS, on_message)
     thread = threading.Thread(
         target=republish_forever, args=(app, threading.Event()), name="update-channels", daemon=True
     )

@@ -104,8 +104,7 @@ def create_app() -> Flask:
     )
 
     # The tablets' latest states, to Mosquitto for Devi (services/device_status.py): None where MQTT is off. It connects
-    # with the first message, or as it starts to listen to Devi (services/update_channels.py). And what each tablet said
-    # was wrong in its last report.
+    # with the first message. And what each tablet said was wrong in its last report.
     app.extensions["mqtt"] = (
         mqtt.Publisher(
             app.config["MQTT_HOST"],

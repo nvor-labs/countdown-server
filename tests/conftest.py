@@ -274,17 +274,12 @@ def fake_redis(app):
 class FakeMqtt:
     """Stands in for the broker's connection to Mosquitto (clients/mqtt.py): keeps what is published.
 
-    `sent` is each (topic, payload, expiry in seconds), oldest first; `arrives` is what flush says of it; `listeners`
-    is what is called with a message on which topics.
+    `sent` is each (topic, payload, expiry in seconds), oldest first; `arrives` is what flush says of it.
     """
 
     def __init__(self):
         self.sent: list[tuple[str, bytes, int | None]] = []
         self.arrives = True
-        self.listeners = {}
-
-    def listen(self, topics, heard):
-        self.listeners[topics] = heard
 
     def publish(self, topic, payload, *, expiry_s=None):
         self.sent.append((topic, payload, expiry_s))

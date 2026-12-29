@@ -11,8 +11,6 @@ import threading
 import pytest
 from countdown_api import fixtures
 
-from broker.db import db
-from broker.models import Device
 from broker.services import update_channels
 
 REGISTRATION = fixtures.load("touchscreen.json")["registration"]
@@ -26,21 +24,6 @@ def tablet(client):
 
 def _topic(device_id):
     return f"v1/devices/{device_id}/update-channel"
-
-
-def _channel_of(app, device_id):
-    with app.app_context():
-        return db.session.get_one(Device, device_id).update_channel
-
-
-@pytest.fixture
-def ask(app, mqtt, monkeypatch):
-    """Return how Devi asks for a touchscreen's channel, without the thread that publishes them all every minute."""
-    monkeypatch.setattr(update_channels, "republish_forever", lambda _app, _stop: None)
-    update_channels.start(app)
-    [(topics, heard)] = mqtt.listeners.items()
-    assert topics == "v1/devices/+/update-channel/set"
-    return lambda device_id, payload: heard(f"{_topic(device_id)}/set", payload)
 
 
 def _published(mqtt, device_id):
@@ -60,39 +43,7 @@ def test_publishes_every_touchscreens_channel_and_no_other_screens(app, mqtt, ta
 
 
 @pytest.mark.usefixtures("fake_redis")
-def test_devi_moves_a_touchscreen_and_hears_that_it_has(app, mqtt, tablet, ask):
-    ask(tablet, b'{"update_channel": "beta"}')
-
-    assert _channel_of(app, tablet) == "beta"
-    assert _published(mqtt, tablet) == [{"update_channel": "beta"}]
-
-
-def test_asking_for_the_channel_it_is_on_is_answered_too(mqtt, tablet, ask):
-    ask(tablet, b'{"update_channel": "stable"}')
-
-    assert _published(mqtt, tablet) == [{"update_channel": "stable"}]
-
-
-@pytest.mark.parametrize("payload", [b"", b"beta", b'{"update_channel": "nightly"}', b"{}", b"\xff"])
-def test_anything_else_changes_nothing(app, tablet, ask, payload, caplog):
-    ask(tablet, payload)
-
-    assert _channel_of(app, tablet) == "stable"
-    assert "asked for no update channel" in caplog.text
-
-
-def test_only_a_touchscreen_is_moved(app, register_device, ask, caplog):
-    epaper, _ = register_device()
-
-    ask(epaper, b'{"update_channel": "beta"}')
-    ask("ffffffffffff", b'{"update_channel": "beta"}')
-
-    assert _channel_of(app, epaper) == "stable"
-    assert caplog.text.count("is no touchscreen") == 2
-
-
-@pytest.mark.usefixtures("fake_redis")
-def test_an_admins_change_on_the_site_is_told_at_once(app, mqtt, tablet, client):
+def test_a_change_is_told_at_once(app, mqtt, tablet, client):
     app.config["ADMIN_GROUP"] = "admins"
     client.environ_base["HTTP_REMOTE_GROUPS"] = "admins"
 

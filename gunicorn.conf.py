@@ -46,9 +46,9 @@ def post_worker_init(worker: Worker) -> None:
     Redis keeps nothing on disk, so this puts back what the render pool and providers read, as `flask config publish`
     does; Redis being down is logged and the broker serves regardless. The resync thread (config_store.start_resync)
     brings back a Redis that restarts while the broker runs. The clips' purge thread (clips.start_purge) cleans up
-    after the tablets' clips that are gone, every quarter of an hour. Another tells Devi each tablet's update channel,
-    and the broker listens to what Devi asks of them (update_channels.start). Where the dev db-viewer runs, the broker
-    copies the database for it now and every minute (db_viewer.start_snapshots), before the worker serves.
+    after the tablets' clips that are gone, every quarter of an hour. Another publishes each touchscreen's update
+    channel for Devi (update_channels.start). Where the dev db-viewer runs, the broker copies the database for it now
+    and every minute (db_viewer.start_snapshots), before the worker serves.
     """
     # Here, not at the top: gunicorn reads this file before it loads the app, and the app's own modules with it.
     from broker.cli import publish_store  # noqa: PLC0415

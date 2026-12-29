@@ -3,12 +3,14 @@
 A touchscreen's updater reads which releases to install from its config's `update_channel` (GET /api/devices/config,
 with its secret): `stable`, which every touchscreen starts on, or `beta`. Only an admin moves one, never its owner or
 a save of its config (routes/devices.py). Admins are the members of the Pocket ID group ADMIN_GROUP names, as the
-login says (auth.require_admin): without a login a route is a 401, and for anyone else signed in a 403.
+login says (auth.require_admin): without a login a route is a 401, and for anyone else signed in a 403. Devi
+(nvor-labs/devi), the admin's phone app, moves one too, with a token of its own (auth.require_admin_or_devi) and by the
+screens' API's address, which has no login.
 
 GET /api/admin/devices lists every touchscreen, paired or not (listAdminDevices), a touchscreen that registered
 itself and no one has paired included, so an admin can choose its channel before it has an owner. PUT
 /api/admin/devices/<device_id>/update-channel moves one (setTouchscreenUpdateChannel). /admin is the page that does
-both. Devi, the admin's phone app, moves them too, over MQTT (services/update_channels.py).
+both.
 """
 
 from countdown_api.models import AdminDevices, AdminTouchscreen, UpdateChannelChange
@@ -17,7 +19,7 @@ from flask import Response as FlaskResponse
 from sqlalchemy import select
 
 from broker.api_docs import ErrorBody, Response, parsed_json, spec
-from broker.auth import require_admin
+from broker.auth import require_admin, require_admin_or_devi
 from broker.db import db
 from broker.models import Device
 from broker.services import update_channels
@@ -57,7 +59,7 @@ def list_admin_devices() -> FlaskResponse:
 
 
 @bp.put("/api/admin/devices/<device_id>/update-channel")
-@require_admin
+@require_admin_or_devi
 @spec.validate(
     json=UpdateChannelChange,
     resp=Response(
@@ -74,7 +76,7 @@ def set_touchscreen_update_channel(device_id: str) -> FlaskResponse | tuple[Flas
 
     Paired or not; its config answers the new channel from then on, which is where its updater reads it. The channel
     it is on already is a 200 and changes nothing. 404 for no such device, 409 for an e-paper screen, which has no
-    updater; 401 without a login, 403 for someone signed in who isn't an admin.
+    updater; 401 without a login or with a wrong token, 403 for someone signed in who isn't an admin.
     """
     device = db.session.get(Device, device_id)
     if device is None:

@@ -24,6 +24,7 @@ OTHER_SECRET = "another-touchscreens-secret-0123456789"
 CONFIG_URL = "/api/devices/config"
 DEVICES_URL = "/api/admin/devices"
 ADMIN, ADMIN_GROUP = "admin-user", "admins"
+DEVI_TOKEN = "devis-own-token"
 
 
 def _channel_url(device_id):
@@ -352,3 +353,52 @@ def test_an_admin_with_a_screen_finds_the_page_in_the_sidebar(app, client):
     assert 'href="/admin"' not in client.get("/account").get_data(as_text=True)
     client.environ_base["HTTP_REMOTE_GROUPS"] = ADMIN_GROUP
     assert 'href="/admin"' in client.get("/account").get_data(as_text=True)
+
+
+# --- Devi ----------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def devi(app):
+    """Return a client without a login, as Devi is, for the server that has its token."""
+    app.config["DEVI_TOKEN"] = DEVI_TOKEN
+    client = app.test_client()
+    client.environ_base.pop("HTTP_REMOTE_SUB", None)
+    return client
+
+
+@pytest.mark.usefixtures("fake_redis")
+def test_devi_moves_a_touchscreen_with_its_token(app, client, devi):
+    device_id = _register(client)
+
+    response = devi.put(_channel_url(device_id), json={"update_channel": "beta"}, headers=_auth(DEVI_TOKEN))
+
+    assert response.status_code == 200
+    assert AdminTouchscreen.model_validate(response.get_json()).update_channel == "beta"
+    assert _channel_of(app, device_id) == "beta"
+
+
+@pytest.mark.parametrize("token", ["wrong", "", SECRET])
+def test_another_token_moves_none(app, client, devi, token):
+    """A touchscreen's own secret neither."""
+    device_id = _register(client)
+
+    response = devi.put(_channel_url(device_id), json={"update_channel": "beta"}, headers=_auth(token))
+
+    assert response.status_code == 401
+    assert _channel_of(app, device_id) == "stable"
+
+
+def test_without_a_token_set_none_works(app, client, devi):
+    app.config["DEVI_TOKEN"] = ""
+    device_id = _register(client)
+
+    response = devi.put(_channel_url(device_id), json={"update_channel": "beta"}, headers=_auth(""))
+
+    assert response.status_code == 404
+    assert _channel_of(app, device_id) == "stable"
+
+
+def test_devis_token_is_for_nothing_else(devi):
+    assert devi.get(DEVICES_URL, headers=_auth(DEVI_TOKEN)).status_code == 401
+    assert devi.get(CONFIG_URL, headers=_auth(DEVI_TOKEN)).status_code == 401

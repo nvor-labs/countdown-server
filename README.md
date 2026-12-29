@@ -487,8 +487,9 @@ another owner or was forgotten. Each message lapses after 30 days, in case a rem
 
 **Topic `v1/devices/<device id>/update-channel`** has the update channel of each touchscreen, paired or not, as
 `{"update_channel": "stable"}` or `"beta"`. It's retained too, published again every minute and lapses after a day.
-Devi asks for another one with the same object on **`v1/devices/<device id>/update-channel/set`**, not retained; the
-answer is the new state. This layout is in `broker/services/update_channels.py`.
+This layout is in `broker/services/update_channels.py`. Devi changes one over HTTP, with
+`PUT /api/admin/devices/<device_id>/update-channel` on the screens' API's address and
+`Authorization: Bearer <DEVI_TOKEN>`.
 
 Publishing never holds up a report or an unpairing (`broker/clients/mqtt.py`). One connection, which comes back by
 itself, sends in the background; while Mosquitto is down, the last message of each tablet waits in the broker's memory.
@@ -807,9 +808,10 @@ cache can take. It keeps nothing between restarts and can't add other connection
 
 Where `MQTT=true` (dev and production), [Mosquitto](https://mosquitto.org/) keeps [the tablets' latest
 states](#the-tablets-latest-states-for-devi) for Devi. It has two users: `countdown-server`, the broker, may only write
-the tablets' states, and `devi` may only read them. No one gets in without a password. Their passwords are in OpenBao, as
+the tablets' states and update channels, and `devi` may only read them. No one gets in without a password. Their passwords are in OpenBao, as
 the key `password` of `countdown/<environment>/mqtt` and `countdown/<environment>/mqtt-devi`; Devi's has a path of its
-own as Devi, in another namespace of dev's cluster, reads it too. It runs on the cluster
+own as Devi, in another namespace of dev's cluster, reads it too. The broker has Devi's as well, as `DEVI_TOKEN`: Devi
+moves a touchscreen to another update channel with it, over HTTP. It runs on the cluster
 (cluster's `countdown/mosquitto.yaml`), with the messages in a volume of its own, saved at each change. They need no
 backup: each tablet's is back with its next report.
 
