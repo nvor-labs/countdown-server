@@ -14,6 +14,7 @@ from alembic.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from flask_migrate import downgrade, upgrade
 from sqlalchemy import inspect, select, text
+from sqlalchemy.exc import IntegrityError
 
 from broker import create_app
 from broker import db as db_module
@@ -1259,3 +1260,26 @@ def test_0060_drops_the_held_sign_ups_and_its_downgrade_brings_the_table_back_em
         with db.engine.begin() as conn:
             assert _pending_pairings_schema(conn) == before
             assert _pending_pairings(conn)[0] == []
+
+
+# --- 0062: a device's OAuth client ------------------------------------------------------------------------------------
+
+
+def test_0062_starts_every_device_without_an_oauth_client_and_no_two_can_share_one(app, register_device):
+    first, _ = register_device("the-first-screens-very-long-secret")
+    second, _ = register_device("the-second-screens-very-long-secret")
+    with app.app_context():
+        downgrade(revision="0061")
+        assert "oauth_client_id" not in {column["name"] for column in inspect(db.engine).get_columns("devices")}
+        upgrade()
+        assert db.session.scalars(select(Device.oauth_client_id)).all() == [None, None]
+
+        db.session.get_one(Device, first).oauth_client_id = f"screen-{first}"
+        db.session.commit()
+        db.session.get_one(Device, second).oauth_client_id = f"screen-{first}"
+        with pytest.raises(IntegrityError, match=r"devices\.oauth_client_id"):
+            db.session.commit()
+        db.session.rollback()
+
+        found = db.session.scalars(select(Device).where(Device.oauth_client_id == f"screen-{first}")).all()
+        assert [device.device_id for device in found] == [first]
