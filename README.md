@@ -472,7 +472,7 @@ it isn't in the store contract: it's defined in `broker/services/device_status.p
 
 **Topic `v1/devices/<device id>/status`**, for each paired touchscreen that has reported its health, by its device id
 (12 hex digits). MQTT 5, QoS 1 and retained, so a new subscriber gets each tablet's last at once. The payload is a JSON
-object, always with all five keys:
+object, always with all seven keys:
 
 | Key | Value |
 |---|---|
@@ -481,6 +481,8 @@ object, always with all five keys:
 | `version` | The version it runs. |
 | `status` | The report's `KioskStatus` object, or `null` if it sent none. |
 | `vitals` | The report's `KioskVitals` object, or `null` if it sent none. |
+| `tailscale_name` | Its full name on the tailnet, where Devi reaches it, or `null` if it sent none. |
+| `registry_device_id` | Its id on the production server, which keeps its update channel, or `null` if it sent none. |
 
 Each report replaces its tablet's message. **An empty message means the tablet was removed:** it was unpaired, got
 another owner or was forgotten. Each message lapses after 30 days, in case a removal never reached Mosquitto.

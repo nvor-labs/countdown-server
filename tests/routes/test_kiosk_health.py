@@ -321,6 +321,8 @@ def test_a_report_is_published_as_the_kiosks_latest_state(app, client, kiosk, mq
         "version": "2026.12.3",
         "status": STATUS_REPORT["status"],
         "vitals": STATUS_REPORT["vitals"],
+        "tailscale_name": "the-max-mix-2.example.ts.net",
+        "registry_device_id": "a1b2c3d4e5f6",
     }
 
 
@@ -336,7 +338,14 @@ def test_an_older_kiosk_with_no_name_still_has_every_key(app, client, kiosk, mqt
     [(_, payload, _)] = mqtt.sent
     state = json.loads(payload)
     assert state.pop("received_at")
-    assert state == {"name": None, "version": "2026.12.1", "status": None, "vitals": None}
+    assert state == {
+        "name": None,
+        "version": "2026.12.1",
+        "status": None,
+        "vitals": None,
+        "tailscale_name": None,
+        "registry_device_id": None,
+    }
 
 
 def test_with_mqtt_off_the_rest_is_forwarded_all_the_same(app, client, kiosk, shipped):

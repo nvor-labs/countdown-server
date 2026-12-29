@@ -7,13 +7,15 @@ countdown; countdown has no part in it. Change it here and in Devi together.
 
 Topic `v1/devices/<device id>/status`, for each paired touchscreen that has reported its health
 (routes/kiosk_health.py), by its device id, 12 hex digits. MQTT 5, QoS 1, retained, so that a new subscriber gets each
-tablet's last at once. The payload is a JSON object, always with all five keys (DeviceStatus):
+tablet's last at once. The payload is a JSON object, always with all seven keys (DeviceStatus):
 
     received_at  when the broker took the report, by its own clock: ISO 8601, UTC
     name         what its owner calls it (devices.device_name); null if they haven't said, or it's blank
     version      the version it runs
     status       what it is doing: the report's KioskStatus object as it is, or null if it sent none
     vitals       its Raspberry Pi: the report's KioskVitals object as it is, or null if it sent none
+    tailscale_name      its full name on the tailnet, where Devi reaches it, or null if it sent none
+    registry_device_id  its id on the production server, which keeps its update channel, or null if it sent none
 
 Each report replaces its tablet's message. An empty message means the tablet was removed: it was unpaired, got another
 owner or was forgotten (forget, which device_keys.forget calls). Each message lapses after 30 days (EXPIRY_S), which is
@@ -53,6 +55,8 @@ class DeviceStatus(BaseModel):
     version: str
     status: KioskStatus | None
     vitals: KioskVitals | None
+    tailscale_name: str | None
+    registry_device_id: str | None
 
 
 @dataclass(frozen=True)
@@ -76,6 +80,8 @@ def of(report: KioskHealthReport, *, name: str | None, received_at: datetime) ->
         version=report.version,
         status=report.status,
         vitals=report.vitals,
+        tailscale_name=report.tailscale_name,
+        registry_device_id=report.registry_device_id,
     )
 
 
