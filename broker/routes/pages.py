@@ -72,6 +72,7 @@ from broker.services import (
     geoip,
     household_address,
     nrk_session,
+    oauth_clients,
     pace,
     pairing,
     panels,
@@ -132,10 +133,12 @@ class PairingTokenRequest(BaseModel):
 class PairingStatus(BaseModel):
     """Not paired (yet): waiting for the screen to register (202), someone else's (409), or not a token (400).
 
-    Or registered already (409), as `name`, by the same person: the page asks them whether to replace that.
+    Or registered already (409), as `name`, by the same person: the page asks them whether to replace that. Or the
+    person's already, and waiting for its OAuth client (202, services/oauth_clients.py): `finishing` until the
+    touchscreen has picked it up, and `failing` while Pocket ID can't make it and the touchscreen tries again.
     """
 
-    status: Literal["waiting", "taken", "invalid", "registered"]
+    status: Literal["waiting", "taken", "invalid", "registered", "finishing", "failing"]
     name: str | None = None
 
 
@@ -388,6 +391,10 @@ def pair_by_token(user_id: str) -> ResponseReturnValue:
     409 if someone else owns it, or if the user has registered the same Pi before and hasn't said to replace that
     (services/replacement.py), which is forgotten only once the new one is paired. The token is 256 random-looking
     bits, so there's nothing to throttle.
+
+    A touchscreen that is waiting for its OAuth client (oauth_clients.pairing_waits) is the user's from the first
+    call, with all that pairing does, but the page is told 202 until the client is made: `finishing`, or `failing`
+    while Pocket ID can't make it. So the phone's setup starts when the touchscreen's does, and not while it can't.
     """
     try:
         sent = parsed_json(PairingTokenRequest)
@@ -395,10 +402,14 @@ def pair_by_token(user_id: str) -> ResponseReturnValue:
         return jsonify(status="invalid"), 400
     token = sent.token
     by_token = db.select(Device).where(Device.pairing_token == token)
-    if not sent.replace and (found := db.session.scalar(by_token)) is not None:
+    found = db.session.scalar(by_token)
+    if not sent.replace and found is not None:
         earlier = replacement.earlier(found, user_id)
         if earlier:
             return jsonify(status="registered", name=", ".join(map(screen_label, earlier))), 409
+    # The user's already, by an earlier call: nothing is paired again while the page waits for its client.
+    if found is not None and found.owner == user_id and (waits := oauth_clients.pairing_waits(found)) is not None:
+        return jsonify(status=waits), 202
     status = pairing.pair_by_token(user_id, token, wizard_bundles.tag_of(sent.version))
     if status != "paired":
         return jsonify(status=status), {"waiting": 202, "taken": 409}[status]
@@ -407,6 +418,8 @@ def pair_by_token(user_id: str) -> ResponseReturnValue:
     # A paired screen's config goes in the store (all of them), and what it shows is subscribed to.
     config_store.publish_all()
     _write_subscriptions_to_redis()
+    if (waits := oauth_clients.pairing_waits(device)) is not None:
+        return jsonify(status=waits), 202
     # Its type and id, for where the page goes next: an e-paper screen to its settings page, a touchscreen through
     # the rest of its own setup (phone_setup).
     return jsonify(status=status, type=device.type, device_id=device.device_id), 200
@@ -437,8 +450,15 @@ def phone_setup() -> ResponseReturnValue:
     wizard_status), and says so if it failed, with a button to try again. A touchscreen that sent no version a
     release has is asked to be updated and scanned again: no other version's wizard stands in. One already set up,
     and an e-paper screen, is told it's ready.
+
+    A touchscreen whose pairing still waits for its OAuth client (oauth_clients.pairing_waits), as one just paired by
+    a code may, goes back to the pairing page with its token: that page waits for the client, says so if Pocket ID
+    can't make it, and comes back here once it is made. So no setup starts on the phone before the touchscreen's.
     """
     device = db.session.get_one(Device, g.device_id)
+    if device.pairing_token is not None and oauth_clients.pairing_waits(device) is not None:
+        # With the release it was paired at, which pairing by the token takes from the link again.
+        return redirect(url_for("pages.add_screen", t=device.pairing_token, v=device.wizard_tag))
     tag = device.wizard_tag if device.type == "touchscreen" else None
     if tag is None:
         if not touchscreen_setup.in_setup(device.device_id):
@@ -1182,10 +1202,14 @@ def forget_screen() -> ResponseReturnValue:
 @bp.post("/device/<device_id>/display/unlink")
 @require_paired_user
 def display_unlink() -> ResponseReturnValue:
-    """Forget the screen's secret, so it gets a 401 from then on.
+    """Forget the screen's secret and its OAuth client, so it gets a 401 from then on, whichever it sends.
 
-    For a screen that's lost, stolen or retired. Registering again makes it a new device.
+    For a screen that's lost, stolen or retired. Registering again makes it a new device. The client is deleted from
+    Pocket ID too, so the screen gets no more tokens; where that fails it is logged, and the client opens nothing.
     """
-    db.session.get_one(Device, g.device_id).display_secret_hash = None
+    device = db.session.get_one(Device, g.device_id)
+    device.display_secret_hash = None
+    client_id = oauth_clients.forget(device)
     db.session.commit()
+    oauth_clients.delete([client_id])
     return redirect(url_for("pages.device_config", device_id=g.device_id))

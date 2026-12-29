@@ -319,3 +319,116 @@ test("Replace pairs the device in its earlier registration's place, however long
     assert.equal(asked[2].body, asked[1].body);
     assert.equal(location.replaced, "/device/touchscreen-1/setup");
 });
+
+// A touchscreen that is this person's already, and still picking up its OAuth client: the server says so with a 202.
+const WAITING_NOTE = "This takes a few seconds while it comes online.";
+const CANT_FINISH = "We can't finish connecting your device right now. We'll keep trying: leave this page open.";
+const FINISHING = { status: "finishing" };
+const FAILING = { status: "failing" };
+
+test("a touchscreen that is finishing its side is asked about again, with nothing said to be wrong", async () => {
+    const { asked, waiting, note, codeCard, location } = await page({
+        hash: `#${TOKEN}`,
+        server: () => answer(202, FINISHING),
+    });
+
+    await pass(4_000);
+
+    assert.equal(asked.length, 3);
+    assert.equal(note.textContent, WAITING_NOTE);
+    assert.equal(waiting.hidden, false);
+    assert.equal(waiting.classes.has("stopped"), false);
+    assert.equal(codeCard.hidden, true);
+    assert.equal(location.replaced, null);
+});
+
+test("it isn't given up on while the server says it is finishing: it is theirs, and has come online", async () => {
+    const { asked, waiting, note, codeCard } = await page({ hash: `#${TOKEN}`, server: () => answer(202, FINISHING) });
+
+    await pass(200_000);
+
+    assert.equal(asked.length, 101);
+    assert.equal(waiting.classes.has("stopped"), false);
+    assert.equal(note.textContent, WAITING_NOTE);
+    assert.equal(codeCard.hidden, true);
+});
+
+test("once its side is finished the phone goes on to its setup", async () => {
+    const paired = { status: "paired", type: "touchscreen", device_id: "touchscreen-1" };
+    const { location } = await page({
+        hash: `#${TOKEN}`,
+        server: question => (question < 3 ? answer(202, FINISHING) : answer(200, paired)),
+    });
+    assert.equal(location.replaced, null);
+
+    await pass(4_000);
+
+    assert.equal(location.replaced, "/device/touchscreen-1/setup");
+});
+
+test("a server that can't finish its side says so on the page, and is asked again all the same", async () => {
+    const { asked, waiting, note, codeCard, location } = await page({
+        hash: `#${TOKEN}`,
+        server: () => answer(202, FAILING),
+    });
+
+    assert.equal(note.textContent, CANT_FINISH);
+    // Still the wait, not the code's form: there is no code to type that would help.
+    assert.equal(waiting.hidden, false);
+    assert.equal(waiting.classes.has("stopped"), false);
+    assert.equal(codeCard.hidden, true);
+
+    await pass(200_000);
+    assert.equal(asked.length, 101);
+    assert.equal(note.textContent, CANT_FINISH);
+    assert.equal(waiting.classes.has("stopped"), false);
+    assert.equal(location.replaced, null);
+});
+
+test("once the server can finish its side again the page stops saying it can't, and goes on when it has", async () => {
+    const paired = { status: "paired", type: "touchscreen", device_id: "touchscreen-1" };
+    const { note, location } = await page({
+        hash: `#${TOKEN}`,
+        server: question => {
+            if (question < 3) return answer(202, FAILING);
+            return question < 5 ? answer(202, FINISHING) : answer(200, paired);
+        },
+    });
+    await pass(2_000);
+    assert.equal(note.textContent, CANT_FINISH);
+
+    await pass(2_000);
+    assert.equal(note.textContent, WAITING_NOTE);
+    assert.equal(location.replaced, null);
+
+    await pass(4_000);
+    assert.equal(location.replaced, "/device/touchscreen-1/setup");
+});
+
+test("a device that then turns out not to have come online is given up on from when the page opened", async () => {
+    const { waiting, note, codeCard } = await page({
+        hash: `#${TOKEN}`,
+        server: () => answer(202, { status: "waiting" }),
+    });
+
+    await pass(90_000);
+
+    assert.equal(waiting.classes.has("stopped"), true);
+    assert.equal(note.textContent, NOT_ONLINE);
+    assert.equal(codeCard.hidden, false);
+});
+
+test("a 202 that says nothing is a device that hasn't come online", async () => {
+    const { asked, note, codeCard } = await page({
+        hash: `#${TOKEN}`,
+        server: () => Promise.resolve({ status: 202, json: () => Promise.reject(new SyntaxError("not JSON")) }),
+    });
+
+    await pass(2_000);
+    assert.equal(asked.length, 2);
+    assert.equal(note.textContent, WAITING_NOTE);
+
+    await pass(88_000);
+    assert.equal(note.textContent, NOT_ONLINE);
+    assert.equal(codeCard.hidden, false);
+});

@@ -10,6 +10,11 @@
 //
 // The same device may be registered to this person already, from before it was reset: then the page says so (#replace)
 // and goes on only when they press its button. Closing the page leaves the earlier registration as it was.
+//
+// A touchscreen may be this person's already and still not done: it is picking up its own sign-in to the server (its
+// OAuth client), and its setup and this phone's start only once it has (a 202 that says "finishing"). The page goes on
+// asking for as long as the server says so, as the touchscreen does. If the server can't make that sign-in ("failing"),
+// the page says so and keeps asking: the touchscreen keeps trying too.
 (() => {
     "use strict";
 
@@ -17,6 +22,7 @@
     const token = location.hash.slice(1) || queryToken;
     const GIVE_UP_AFTER_MS = 90000;
     const RETRY_MS = 2000;
+    const NOT_ONLINE = "Your device hasn't come online yet. You can enter the code on its screen instead.";
     // The version a touchscreen's link says it runs (?v=<tag>+<commit>), which says which phone wizard is its own.
     // Sent with the token, and with a typed code; the server takes only a release's tag from it.
     const version = new URLSearchParams(location.search).get("v") || "";
@@ -31,6 +37,9 @@
     const waiting = document.getElementById("waiting");
     const codeCard = document.getElementById("code-card");
     const note = document.getElementById("waiting-note");
+    // What the wait says while nothing is wrong, as the page has it.
+    const waitingNote = note.textContent;
+    const CANT_FINISH = "We can't finish connecting your device right now. We'll keep trying: leave this page open.";
     const replaceCard = document.getElementById("replace");
     let started = Date.now();
     let replace = false;
@@ -71,10 +80,23 @@
                         if (body.status === "registered") warn(body.name);
                         else fail("This device already belongs to another account.");
                     });
-                } else if (response.status === 202 && Date.now() - started < GIVE_UP_AFTER_MS) {
-                    setTimeout(attempt, RETRY_MS);
+                } else if (response.status === 202) {
+                    return response
+                        .json()
+                        .catch(() => ({}))
+                        .then(body => {
+                            // This person's already, and finishing its side: not a device that hasn't come online,
+                            // so it isn't given up on while the server says it is still at it.
+                            const finishing = body.status === "finishing" || body.status === "failing";
+                            note.textContent = body.status === "failing" ? CANT_FINISH : waitingNote;
+                            if (finishing || Date.now() - started < GIVE_UP_AFTER_MS) {
+                                setTimeout(attempt, RETRY_MS);
+                            } else {
+                                fail(NOT_ONLINE);
+                            }
+                        });
                 } else {
-                    fail("Your device hasn't come online yet. You can enter the code on its screen instead.");
+                    fail(NOT_ONLINE);
                 }
             })
             .catch(() => {

@@ -23,7 +23,7 @@ from sqlalchemy import func, select
 from broker.db import db
 from broker.models import Device, DeviceConfig, DeviceType, FrameFormat
 
-from . import config_store, device_keys, frame_record, geoip, pairing, weather_place
+from . import config_store, device_keys, frame_record, geoip, oauth_clients, pairing, weather_place
 
 
 class TakenError(Exception):
@@ -79,10 +79,11 @@ def register_screen(secret_hash: str, screen: Screen, ip: str | None = None) -> 
 
     # Asked before anything is written, so Open-Meteo is never waited on while the database is being written to.
     weather = _suggested_weather(ip)
-    dropped = _drop_stale_screens(datetime.now(UTC))
+    dropped, clients = _drop_stale_screens(datetime.now(UTC))
     device_id = None if _unpaired_screens() >= MAX_UNPAIRED_SCREENS else _new_device(secret_hash, screen, weather)
     db.session.commit()
     _forget_in_store(dropped)
+    oauth_clients.delete(clients)
     if device_id is None:
         return None
     # So an e-paper screen shows a code to pair with by hand right away, if its owner isn't sent to /pair by WiFi
@@ -118,11 +119,12 @@ def _unpaired_screens() -> int:
     ).scalar_one()
 
 
-def _drop_stale_screens(now: datetime) -> list[str]:
+def _drop_stale_screens(now: datetime) -> tuple[list[str], list[str | None]]:
     """Delete screens that registered, were never paired and have waited longer than allowed (not committed).
 
-    Returns their ids, for _forget_in_store once the delete is committed. They register again with their next call
-    (a 401 tells them to).
+    Returns their ids, for _forget_in_store once the delete is committed, and the OAuth client of each that has one
+    (none should: a screen no one owns has had its client taken off it), for oauth_clients.delete then. They register
+    again with their next call (a 401 tells them to).
     """
     stale = db.session.scalars(
         select(Device).where(
@@ -131,21 +133,26 @@ def _drop_stale_screens(now: datetime) -> list[str]:
             Device.created_at < now - UNPAIRED_TTL,
         )
     ).all()
+    clients = [oauth_clients.forget(device) for device in stale]
     for device in stale:
         db.session.delete(device)
-    return [device.device_id for device in stale]
+    return [device.device_id for device in stale], clients
 
 
 def forget(device: Device) -> None:
     """Delete a device entirely, and what the store holds for it: it must register again, as a new device.
 
-    What `flask devices forget` does, and dev's "Forget this screen" on the settings page. The relationships cascade,
-    so its codes, config, tokens and name go with it. Commits.
+    What `flask devices forget` does, dev's "Forget this screen" on the settings page, and what becomes of a Pi's
+    earlier registration once it is replaced (replacement.take_over). The relationships cascade, so its codes, config,
+    tokens and name go with it. Its OAuth client is deleted from Pocket ID once it is gone; where that fails it is
+    logged, and the client opens nothing, as no device has it. Commits.
     """
     device_id = device.device_id
+    client_id = oauth_clients.forget(device)
     db.session.delete(device)
     db.session.commit()
     _forget_in_store([device_id])
+    oauth_clients.delete([client_id])
 
 
 def _forget_in_store(device_ids: list[str]) -> None:
