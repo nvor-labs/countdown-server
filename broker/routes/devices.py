@@ -322,13 +322,17 @@ def create_oauth_client(device_id: str) -> ResponseReturnValue:
     hash is kept (services/oauth_clients.py). Asking again answers the same client, `screen-` and the device's id,
     without asking Pocket ID. 404 where the server makes no clients (no OAuth set up), 401 for a missing or unknown
     secret, 409 while no one owns the device, and 503 with Retry-After when Pocket ID couldn't make the client:
-    nothing is saved, and the next call tries again. Never cached (no-store, every answer), and the secret is never
-    logged.
+    nothing is saved, and the next call tries again. The same 503 when another request of the device's has been
+    making the client for some seconds and is at it still. Never cached (no-store, every answer), and the secret is
+    never logged.
     """
     try:
         client_id = oauth_clients.client_for(device_id, bearer_of(request.headers.get("Authorization", "")))
     except oauth_clients.NotPairedError:
         return jsonify(error="the device isn't paired yet"), 409
+    except oauth_clients.StillMakingError:
+        # Another request of the device's own is at it, and Pocket ID is slow: this one holds no thread meanwhile.
+        return with_retry_after(jsonify(error="the client is still being made"), OAUTH_CLIENT_RETRY_S), 503
     except oauth_clients.FAILURES as error:
         # Its text is safe to log (clients/pocket_id.py, oauth.py): what failed and a status, never the secret.
         current_app.logger.warning("Pocket ID didn't make device %s its OAuth client: %s", device_id, error)

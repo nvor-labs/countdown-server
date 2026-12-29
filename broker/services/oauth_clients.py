@@ -56,9 +56,12 @@ NAME_MAX = 50
 # What Pocket ID lists each type's clients as, before the device id.
 _NAMES: dict[DeviceType, str] = {"epaper": "Countdown e-paper screen", "touchscreen": "Countdown touchscreen"}
 # How long after a touchscreen last asked for a client its pairing still waits for one, in seconds. One that is
-# waiting asks every few seconds, and a try that Pocket ID never answers is given up within this; a touchscreen that
-# has stopped asking for this long is off, and pairs as one that never asked.
+# waiting asks every few seconds, so a touchscreen that has asked nothing for this long, and has no request being
+# answered, is off: it pairs as one that never asked.
 ASKING_WINDOW_S = 60
+# How long a request waits for another that is making the same device's client, in seconds, before it is told to ask
+# again. Pocket ID may take far longer over a client, and each request that waits holds one of the broker's threads.
+MAKING_WAIT_S = 5
 # Where an app keeps which touchscreens are asking, in its extensions.
 _EXTENSION = "oauth_clients"
 _extension_lock = threading.Lock()
@@ -74,6 +77,10 @@ type Wait = Literal["finishing", "failing"]
 
 class NotPairedError(Exception):
     """No one owns the device (yet), so it gets no client."""
+
+
+class StillMakingError(Exception):
+    """Another request has been making the device's client for longer than this one waits: it is to ask again."""
 
 
 def enabled() -> bool:
@@ -113,7 +120,8 @@ class _Asking:
     """Which touchscreens are asking for a client since before they had an owner, and each device's lock for making one.
 
     A touchscreen is listed from an ask made while no one owns it, and stays listed while it goes on asking: each ask
-    within ASKING_WINDOW_S of its last keeps it. It is dropped when its client is made or it is removed.
+    within ASKING_WINDOW_S of its last keeps it, and so does a request of its own that is still being answered,
+    however long Pocket ID takes over it. It is dropped when its client is made or it is removed.
     """
 
     def __init__(self) -> None:
@@ -126,7 +134,7 @@ class _Asking:
         """List a touchscreen that asked while no one owns it, or note that it has asked again."""
         now = time.monotonic()
         with self._lock:
-            self._asked = {device: asked for device, asked in self._asked.items() if self._live(asked, now)}
+            self._asked = {device: asked for device, asked in self._asked.items() if self._live(device, asked, now)}
             self._asked[device_id] = _Asked(now)
 
     def asked_again(self, device_id: str, *, failed: bool = False) -> None:
@@ -138,14 +146,14 @@ class _Asking:
         now = time.monotonic()
         with self._lock:
             asked = self._asked.get(device_id)
-            if asked is not None and self._live(asked, now):
+            if asked is not None and self._live(device_id, asked, now):
                 self._asked[device_id] = _Asked(now, failed=failed or asked.failed)
 
     def state(self, device_id: str) -> _Asked | None:
         """Return a listed touchscreen's entry, or None for one that isn't listed (any more)."""
         with self._lock:
             asked = self._asked.get(device_id)
-            return asked if asked is not None and self._live(asked, time.monotonic()) else None
+            return asked if asked is not None and self._live(device_id, asked, time.monotonic()) else None
 
     def drop(self, device_id: str) -> None:
         """Take a touchscreen off the list: it has its client, or is removed."""
@@ -154,22 +162,29 @@ class _Asking:
 
     @contextmanager
     def one_at_a_time(self, device_id: str) -> Generator[None]:
-        """Hold the device's lock for the block, waiting for any other request that holds it (as device_locks.held)."""
+        """Hold the device's lock for the block, as device_locks.held does, but wait only so long for it.
+
+        Raises StillMakingError if another request still holds it after MAKING_WAIT_S.
+        """
         with self._lock:
             entry = self._locks.setdefault(device_id, _Lock())
             entry.users += 1
         try:
-            with entry.lock:
+            if not entry.lock.acquire(timeout=MAKING_WAIT_S):
+                raise StillMakingError
+            try:
                 yield
+            finally:
+                entry.lock.release()
         finally:
             with self._lock:
                 entry.users -= 1
                 if not entry.users:
                     del self._locks[device_id]
 
-    @staticmethod
-    def _live(asked: _Asked, now: float) -> bool:
-        return now - asked.at < ASKING_WINDOW_S
+    def _live(self, device_id: str, asked: _Asked, now: float) -> bool:
+        """Whether a listed touchscreen is asking still: it asked lately, or is being answered now (with _lock held)."""
+        return now - asked.at < ASKING_WINDOW_S or device_id in self._locks
 
 
 def _asking() -> _Asking:
@@ -186,7 +201,8 @@ def client_for(device_id: str, secret: str) -> str:
     again. A device that has its client is answered without asking Pocket ID.
 
     One call at a time for a device (the broker is one process of many threads): a second waits for the first, and
-    finds the client it made. The device's lock for saving its config isn't held, as Pocket ID may take its time. The
+    finds the client it made, or is told to ask again (StillMakingError) if the first is still at it after
+    MAKING_WAIT_S. The device's lock for saving its config isn't held, as Pocket ID may take its time. The
     device may be unlinked, unpaired or forgotten meanwhile, so the client is saved only to a device that still has
     that secret and an owner; otherwise it is deleted again.
     """

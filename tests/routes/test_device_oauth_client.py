@@ -375,6 +375,34 @@ def test_a_device_is_made_one_client_at_a_time(app, client, issuer, clients):
     assert clients.asked == [f"screen-{device_id}"]
 
 
+def test_a_request_doesnt_wait_long_for_another_that_is_making_the_client(app, client, issuer, clients, monkeypatch):
+    """Pocket ID may take its time, and each request that waits holds one of the broker's threads: it asks again."""
+    monkeypatch.setattr(oauth_clients, "MAKING_WAIT_S", 0.05)
+    device_id = _owned(app, client)
+    started, finish = threading.Event(), threading.Event()
+
+    def making():
+        started.set()
+        assert finish.wait(timeout=10)
+
+    clients.making = making
+    answers = []
+    first = threading.Thread(target=lambda: answers.append(_ask(app.test_client()).get_json()))
+    first.start()
+    assert started.wait(timeout=10)
+
+    told = _ask(client)
+
+    _matches(told, ANSWERS["unavailable"])
+    assert told.get_json() == {"error": "the client is still being made"}
+    finish.set()
+    first.join(timeout=10)
+    # The one client, made once, which the next call answers.
+    assert answers == [{"client_id": f"screen-{device_id}"}]
+    assert clients.asked == [f"screen-{device_id}"]
+    assert _ask(client).get_json() == {"client_id": f"screen-{device_id}"}
+
+
 def _unlink(app, device_id):
     """Unlink the device as its owner does on its page."""
     assert _browser(app).post(f"/device/{device_id}/display/unlink").status_code == 302
@@ -534,6 +562,28 @@ def test_a_touchscreen_that_goes_on_asking_is_waited_for_however_long_pocket_id_
         clock[0] += oauth_clients.ASKING_WINDOW_S - 1
         assert _ask(client).status_code == 503
         assert _pair(client).get_json() == {"status": "failing"}
+
+
+def test_a_touchscreen_whose_client_takes_pocket_id_long_to_make_is_waited_for_meanwhile(
+    app, client, issuer, clients, clock
+):
+    """One try may outlast the time a touchscreen is given to ask again in: it is asking for all of it."""
+    _register(client)
+    assert _ask(client).status_code == 409
+    assert _pair(client).status_code == 202
+    meanwhile = []
+
+    def making():
+        clock[0] += oauth_clients.ASKING_WINDOW_S + 1
+        meanwhile.append(_elsewhere(lambda: _pair(_browser(app)).get_json()))
+
+    clients.making = making
+    clients.fail = PocketIdError("Pocket ID create client: no answer")
+
+    assert _ask(client).status_code == 503
+
+    assert meanwhile == [{"status": "finishing"}]
+    assert _pair(client).get_json() == {"status": "failing"}
 
 
 def test_a_touchscreen_paired_before_it_first_asks_is_never_waited_for(app, client, issuer, clients):
