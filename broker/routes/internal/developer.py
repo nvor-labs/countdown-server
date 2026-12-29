@@ -1,6 +1,6 @@
 """The developer provider's internal API (countdown's, countdown_providers/developer): /internal/providers/developer.
 
-Each route takes require_internal_auth (broker/internal_auth.py).
+Each route takes require_internal_auth (broker/internal_auth.py), as the developer provider's.
 """
 
 from typing import TYPE_CHECKING
@@ -20,7 +20,7 @@ bp = Blueprint("developer", __name__, url_prefix="/developer")
 
 
 @bp.get("/targets")
-@require_internal_auth
+@require_internal_auth("developer")
 def targets() -> ResponseReturnValue:
     """Return the devices with the developer panel on, each with its owner's GitHub token (decrypted), by device id.
 

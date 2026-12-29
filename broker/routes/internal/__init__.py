@@ -4,8 +4,9 @@ The bikes map provider is this repository's; the glow, music, developer, parcel 
 (nvor-labs/countdown), which call it over a Docker network (internal_auth.py).
 
 Each provider's routes are in a module of its own, on a blueprint registered here, so adding one provider's touches no
-other's. Every route takes require_internal_auth (internal_auth.py), and is outside /api: not in countdown-api's
-contract, not on the screens' API, and with no CORS headers.
+other's. Every route takes require_internal_auth (internal_auth.py) with the name of the provider that calls it, as the
+contract has it (the route's `x-provider`): that provider's own token opens it and no other provider's. Each is outside
+/api: not in the contract's `paths`, not on the screens' API, and with no CORS headers.
 """
 
 from flask import Blueprint

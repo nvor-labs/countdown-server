@@ -1,6 +1,6 @@
 """The internal API of the bikes map provider (broker/providers/bikes_map.py), at /internal/providers/bikes-map.
 
-Each route takes require_internal_auth (broker/internal_auth.py).
+Each route takes require_internal_auth (broker/internal_auth.py), as the bikes map provider's.
 """
 
 from typing import TYPE_CHECKING
@@ -17,7 +17,7 @@ bp = Blueprint("bikes_map", __name__, url_prefix="/bikes-map")
 
 
 @bp.get("/positions")
-@require_internal_auth
+@require_internal_auth("bikes-map")
 def positions() -> ResponseReturnValue:
     """Return the positions to keep a map for: `{"positions": [...]}`, bike_share_members.members() sorted.
 
