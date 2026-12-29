@@ -171,6 +171,17 @@ A paired touchscreen joins the admin's tailnet by itself, so the admin can reach
   where to approve it (`TELEGRAM_BOT_TOKEN` and `TELEGRAM_ADMIN_CHAT_ID`; unset, no one is told). A message that
   can't be sent is logged and changes nothing for the touchscreen.
 
+A touchscreen asks Claude through the broker, which guides its first setup:
+
+- **`POST /api/devices/claude/v1/messages`** passes the request (`ClaudeRequest`) on to Anthropic's Messages API with the
+  broker's own key (`ANTHROPIC_API_KEY`) and answers what Claude answered (`broker/clients/claude.py`). The path ends as
+  Anthropic's own, so the touchscreen's service calls it with Anthropic's SDK. Only the models in `MODELS` there are
+  used. A touchscreen may ask 200 times a day, and all of those nobody owns yet 100 times together, since a setup
+  starts before it has an owner and anyone can register a device (`broker/services/claude_allowance.py`); past that it
+  is a `429` with `Retry-After`. `Cache-Control: no-store`, never answered to a web page, and never logged. `409` for an
+  e-paper screen, `413` over 256 KiB, `503` while the key is unset, and `502` when Claude can't be reached or doesn't
+  take the request.
+
 **A touchscreen set up again** registers with a new secret, so as a new device, but its Pi's serial number says it is the
 same one (`broker/services/replacement.py`). When its owner scans its code, after signing in, the pairing page says it
 is registered already, by its name, and pairs it only once they press Replace. Then the earlier registration is

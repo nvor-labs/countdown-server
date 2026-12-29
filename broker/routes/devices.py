@@ -41,6 +41,8 @@ one (GET /soloist) and for the key itself when it starts Soloist (GET /soloist/k
 A paired touchscreen joins the admin's tailnet with an auth key made for it (POST /tailscale/key,
 clients/tailscale.py): the OAuth client the keys are made with stays here.
 
+A touchscreen asks Claude through here (POST /claude/v1/messages, clients/claude.py): the API key stays here.
+
 A new touchscreen's setup runs on its own screen and its owner's phone in step (GET and PUT /setup,
 services/touchscreen_setup.py): both ask which step it is at, and the touchscreen reports what only it knows.
 
@@ -56,6 +58,8 @@ from typing import TYPE_CHECKING, Any
 
 import requests
 from countdown_api.models import (
+    ClaudeMessage,
+    ClaudeRequest,
     ConfigResponse,
     DeviceAccount,
     DeviceArrivals,
@@ -98,7 +102,8 @@ from broker.auth import (
     require_device_secret,
     with_retry_after,
 )
-from broker.clients import nrk, spotify, telegram
+from broker.clients import claude, nrk, spotify, telegram
+from broker.clients.claude import ClaudeError
 from broker.clients.tailscale import KEY_TTL_SECONDS, TailscaleError, TailscaleNotConfiguredError
 from broker.clients.telegram import TelegramError
 from broker.db import db
@@ -132,6 +137,7 @@ if TYPE_CHECKING:
     from redis import Redis
 
     from broker.clients.tailscale import TailscaleClient
+    from broker.services.claude_allowance import ClaudeAllowance
     from broker.services.tailscale_keys import LiveKeys
 
 bp = Blueprint("devices", __name__, url_prefix="/api/devices")
@@ -156,6 +162,8 @@ SAVED_HERE = frozenset(
 # What a PUT sends back as it came and is never saved from it, whatever it says: the update channel, which only an
 # admin sets (routes/admin.py). So a save made before an admin's change, sending the old one, still saves the rest.
 IGNORED_HERE = frozenset({"update_channel"})
+# The largest request passed on to Claude, in bytes: a whole setup's conversation is far smaller.
+MAX_CLAUDE_REQUEST = 256 * 1024
 # How soon a device asks for its OAuth client again after Pocket ID couldn't make it, in seconds (Retry-After).
 OAUTH_CLIENT_RETRY_S = 5
 
@@ -727,6 +735,70 @@ def _revoke_tailscale_key(client: TailscaleClient, key_id: str | None) -> None:
         client.revoke_key(key_id)
     except TailscaleError as error:
         current_app.logger.warning("Tailscale didn't revoke a touchscreen's earlier auth key: %s", error)
+
+
+@bp.post("/claude/v1/messages")
+@require_device_auth
+@spec.validate(
+    json=ClaudeRequest,
+    resp=Answers(
+        HTTP_200=ClaudeMessage,
+        HTTP_400=ErrorBody,
+        HTTP_409=ErrorBody,
+        HTTP_413=ErrorBody,
+        HTTP_429=ErrorBody,
+        HTTP_502=ErrorBody,
+        HTTP_503=ErrorBody,
+    ),
+)
+def send_claude_message(device_id: str) -> ResponseReturnValue:
+    """Pass a touchscreen's request on to Claude with the server's API key, and answer what Claude does (ClaudeMessage).
+
+    Claude guides a touchscreen's first setup, which starts before anyone owns it, so one nobody owns yet may ask too:
+    all of those share a small allowance, and each owned one has its own (services/claude_allowance.py). Only what the
+    contract's ClaudeRequest has is passed on. Never cached (no-store), never logged, and never answered to a web page
+    (broker/cors.py). 409 for an e-paper screen, 400 for a model the server doesn't use, 413 for too large a request,
+    429 with Retry-After once the allowance is used up, 502 when Claude couldn't be reached or didn't take the request,
+    and 503 when the server has no API key.
+    """
+    refused = _claude_refusal(db.session.get_one(Device, device_id))
+    if refused is not None:
+        return refused
+    # Claude may take half a minute: the database's connection is given back meanwhile.
+    db.session.close()
+    try:
+        answer = claude.send_message(
+            current_app.config["ANTHROPIC_API_KEY"],
+            parsed_json(ClaudeRequest).model_dump(mode="json", exclude_unset=True),
+            current_app.extensions.get("claude_session"),
+        )
+    except ClaudeError as error:
+        # Its text is safe to log (clients/claude.py): a status or an error's type, never the key or what was said.
+        current_app.logger.warning("Claude didn't answer a touchscreen: %s", error)
+        return jsonify(error="Claude couldn't answer"), 502
+    return jsonify(answer), 200, {"Cache-Control": "no-store"}
+
+
+def _claude_refusal(device: Device) -> ResponseReturnValue | None:
+    """Return the answer to a request that isn't passed on to Claude; None for one that is, which counts as asked."""
+    refusal: tuple[str, int] | None = None
+    if device.type != "touchscreen":
+        refusal = "only a touchscreen asks Claude", 409
+    elif not current_app.config["ANTHROPIC_API_KEY"]:
+        refusal = "this server has no Claude API key", 503
+    elif len(request.get_data()) > MAX_CLAUDE_REQUEST:
+        refusal = "the request is too large", 413
+    elif parsed_json(ClaudeRequest).model not in claude.MODELS:
+        refusal = "the server doesn't use that model", 400
+    if refusal is not None:
+        error, status = refusal
+        return jsonify(error=error), status
+    allowance: ClaudeAllowance = current_app.extensions["claude_allowance"]
+    wait = allowance.take(device.device_id, owned=soloist.is_paired_touchscreen(device))
+    if wait is None:
+        return None
+    current_app.logger.warning("A touchscreen has used up what it may ask Claude for now")
+    return jsonify(error="asked Claude too often"), 429, {"Retry-After": str(wait)}
 
 
 @bp.post("/spotify/sign-ins")
