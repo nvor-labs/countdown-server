@@ -70,8 +70,6 @@ def load(app: Flask) -> None:
     # map provider cuts them into, which the broker only reads (getBikesMap).
     app.config["BIKES_MAP_ROOT"] = os.environ.get("BIKES_MAP_ROOT", "/srv/bikes-map")
     app.config["CREDENTIAL_ENCRYPTION_KEY"] = os.environ["CREDENTIAL_ENCRYPTION_KEY"]
-    # Unset (the default) turns GET /api/status/devices off.
-    app.config["STATUS_TOKEN"] = os.environ.get("STATUS_TOKEN", "")
     # The token Devi, the admin's phone app, moves a touchscreen between stable and beta with
     # (auth.require_admin_or_devi). Unset (the default), only an admin's login does.
     app.config["DEVI_TOKEN"] = os.environ.get("DEVI_TOKEN", "")

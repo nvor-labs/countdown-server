@@ -140,10 +140,6 @@ def _require_bearer_token(config_key: str) -> Callable[[View], View]:
     return decorator
 
 
-# The read-only status endpoint's own token, which isn't a device secret.
-require_status_token = _require_bearer_token("STATUS_TOKEN")
-
-
 def current_user() -> str | None:
     """Return the signed-in user's id, from the header the login proxy sets.
 
