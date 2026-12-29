@@ -28,11 +28,10 @@ SERVER = ("countdown-server", 5000)
 LOGIN_HEADERS = {"Remote-User", "Remote-Name", "Remote-Email", "Remote-Groups", "Remote-Sub"}
 ROUTER = "traefik.ingress.kubernetes.io/router."
 # What the screens' API serves beside the device routes: a screen registers before it has a secret, an <img> can't send
-# one, and the status endpoint has its own token (its health says nothing).
+# one, and the health check says nothing.
 SCREENS_WITHOUT_A_SECRET = {
     "/api/devices/register",
     "/api/backgrounds/<digest>",
-    "/api/status/devices",
     "/api/status/health",
 }
 # What Devi, the admin's phone app, calls there with a token of its own.
