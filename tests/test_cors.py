@@ -88,8 +88,8 @@ def test_the_app_can_read_its_config_and_its_version(touchscreen, anonymous_clie
     assert response.status_code == 200
     assert response.headers["Access-Control-Allow-Origin"] == APP_ORIGIN
     exposed = {name.strip() for name in response.headers["Access-Control-Expose-Headers"].split(",")}
-    # The map's Content-Range and Accept-Ranges too (getBikesMap).
-    assert exposed == {"ETag", "Content-Range", "Accept-Ranges"}
+    # The map's Content-Range and Accept-Ranges too (getBikesMap), and a 503's Retry-After (createDeviceOAuthClient).
+    assert exposed == {"ETag", "Content-Range", "Accept-Ranges", "Retry-After"}
     assert "Access-Control-Allow-Methods" not in response.headers  # only on a preflight
     assert "Origin" in response.vary
 

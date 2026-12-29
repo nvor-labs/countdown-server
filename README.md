@@ -78,6 +78,42 @@ The body of the poll carries the screen's report: `{"metrics": "<InfluxDB line p
 forwards metrics to VictoriaMetrics (replacing `{device_id}` in them) and logs to VictoriaLogs, in the background; a
 failure never fails the poll.
 
+### A screen's own client
+
+Where the broker takes tokens from Pocket ID ([Tokens from Pocket ID](#tokens-from-pocket-id)), a screen that someone
+owns gets an OAuth client of its own there, and from then on sends a short-lived token where it sent its secret.
+Registering and pairing are as they were. One call is new:
+
+**`POST /api/devices/oauth-client`** with `Authorization: Bearer <secret>` and no body (the contract's
+`createDeviceOAuthClient`), which a screen makes while it has no client: a touchscreen waiting to be paired, in a loop;
+an e-paper screen, before each poll for its frame; and a screen that was paired before it could ask, when it next
+starts, so nobody has to set one up again.
+
+| Answer | Meaning |
+|---|---|
+| `200` `{"client_id": "screen-<device_id>"}` | The screen's client, made by this call or an earlier one. |
+| `401` | Unknown secret. A token isn't taken here. |
+| `404` | This broker takes no tokens (no `OAUTH_ISSUER`): the screen carries on with its secret. |
+| `409` | Nobody owns the screen yet, and it gets no client until someone does. |
+| `503` | Pocket ID couldn't make the client: ask again after `Retry-After`. |
+
+The broker keeps only the hash of a screen's secret, so it makes the client inside this request, with the secret the
+request carries as the client's own (`broker/clients/pocket_id.py`, through Pocket ID's admin API). The client's ID is
+`screen-<device_id>`, so making it twice is making it once: one that is there already is taken, every secret it has is
+dropped, the screen's is set, and the client is let use the screens' API as itself (the API in Pocket ID whose resource
+is `OAUTH_DEVICE_AUDIENCE`). A call that stopped halfway is finished by the next. The broker then keeps the client's ID
+(`devices.oauth_client_id`), and a screen that asks again, as one whose client Pocket ID has lost does, gets the same
+client, made afresh. The phone never has the secret, which is why it is the screen that asks. A touchscreen that has asked isn't paired, as far as it or its owner's phone is told,
+until its client is made.
+
+From then on the screen asks Pocket ID's token endpoint (`https://<ID_HOST>/api/oidc/token`) for a token, with
+`grant_type=client_credentials`, its client's ID as `client_id`, its secret as `client_secret` and the screens' API's
+address as `resource`, and sends that as `Authorization: Bearer <token>`. A token lasts about an hour. The broker
+checks its signature, issuer, audience and expiry (`broker/oauth.py`) and finds the device by the token's client. The
+secret goes on registering the screen and opening this one route; whether it still opens the others for a paired
+screen is `ALLOW_LEGACY_AUTH`. Removing a screen (unlinking it, forgetting it, or a Pi that replaces it) deletes its
+client.
+
 
 ### Touchscreens
 
@@ -491,7 +527,8 @@ another owner or was forgotten. Each message lapses after 30 days, in case a rem
 `{"update_channel": "stable"}` or `"beta"`. It's retained too, published again every minute and lapses after a day.
 This layout is in `broker/services/update_channels.py`. Devi changes one over HTTP, with
 `PUT /api/admin/devices/<device_id>/update-channel` on the screens' API's address and
-`Authorization: Bearer <DEVI_TOKEN>`.
+`Authorization: Bearer <DEVI_TOKEN>`, or a token from Pocket ID for its own client there (`OAUTH_DEVI_CLIENT_ID`, see
+[Tokens from Pocket ID](#tokens-from-pocket-id)).
 
 Publishing never holds up a report or an unpairing (`broker/clients/mqtt.py`). One connection, which comes back by
 itself, sends in the background; while Mosquitto is down, the last message of each tablet waits in the broker's memory.
@@ -516,6 +553,10 @@ couldn't be reached.
 
   The reverse proxy never sends `/internal/*` to the broker, the broker sends no CORS headers on it and nothing in it is cached
   (`no-store`). Without `INTERNAL_API_TOKEN` it answers 503.
+
+  A provider may send a token from Pocket ID for its own client there in place of the shared one
+  ([Tokens from Pocket ID](#tokens-from-pocket-id)): made out to the internal API (`OAUTH_INTERNAL_AUDIENCE`), and
+  good for that provider's routes alone (`OAUTH_PROVIDER_CLIENTS`). Another provider's token is a 403.
 
 ## Development
 
@@ -702,8 +743,9 @@ for what both share (Spotify, TfL), and `infra/...` for what other projects shar
 The broker's secrets, and those of everything else on the clusters, reach them from OpenBao through External Secrets:
 cluster's `countdown/secrets.yaml` (and `prod/countdown/secrets.yaml`) says which path fills which variable.
 `.env.example` lists the broker's for local development. The key the broker reads users' groups in Pocket ID with is
-`POCKET_ID_API_KEY`, beside `POCKET_ID_URL` (a setting). `BINABLE_API_KEY` comes from the `binable` Secret countdown's
-bins provider reads there (`countdown/binable` in OpenBao).
+`POCKET_ID_API_KEY`, beside `POCKET_ID_URL` (a setting); where the broker calls Pocket ID as its own client
+([Tokens from Pocket ID](#tokens-from-pocket-id)) the key is only what it falls back on. `BINABLE_API_KEY` comes from
+the `binable` Secret countdown's bins provider reads there (`countdown/binable` in OpenBao).
 
 To change a secret, write the new value to its path in OpenBao; External Secrets brings it to the cluster, and a pod
 reads it when it restarts. To add one for the broker, add it to cloud-stack's `openbao/mapping.tsv`, run its
@@ -723,6 +765,46 @@ The clusters set what the broker and the login read of these themselves (cluster
 `infra/cloudflare`, which makes each name's DNS record, and by the tests, which hold the cluster's addresses to them.
 Each name needs a record to its environment's edge before the reverse proxy can get a certificate for it, and the Spotify redirect URI has to be registered in the Spotify app. A test fails
 if the environments' files don't set the same things.
+
+### Tokens from Pocket ID
+
+A machine that calls the broker can send a short-lived token from Pocket ID where it sent a shared secret: a screen
+(its own secret), a provider (`INTERNAL_API_TOKEN`) and Devi (`DEVI_TOKEN`). Each has a client of its own in Pocket ID
+and asks for a token with the `client_credentials` grant, for the API it calls. The broker checks a token's signature,
+issuer, audience and expiry, and which client it is for (`broker/oauth.py`). Sign-in for people is as it was.
+
+None of these settings is a secret, and all are unset by default, which leaves everything as it was before the tokens:
+a new image changes nothing until the cluster sets them. The cluster's manifests do that (cluster's `countdown/oauth/`,
+and `prod/countdown/oauth/` for production), not `config/<environment>.env`, which the broker doesn't read there.
+`.env.example` lists them for local development.
+
+| Setting | Default | What it is |
+|---|---|---|
+| `OAUTH_ISSUER` | unset | The Pocket ID whose tokens the broker takes, by its address as a token's `iss` has it (`https://id.countdown.run`). Unset, the broker takes no token, makes no screen a client, and `POST /api/devices/oauth-client` answers 404. |
+| `OAUTH_JWKS_URL` | `<OAUTH_ISSUER>/.well-known/jwks.json` | Where that Pocket ID publishes the keys it signs tokens with. They are kept for an hour, and fetched again for a token signed with a key that isn't among them. |
+| `OAUTH_DEVICE_AUDIENCE` | unset | What a token must be made out to (its `aud`) to open the screens' API: the resource of the API "Countdown devices" in Pocket ID (`https://api.countdown.run`). A screen's client, and Devi's, asks for it as `resource`, and it is the API the broker lets each new screen's client use. Unset, no token opens the screens' API. |
+| `OAUTH_INTERNAL_AUDIENCE` | unset | The same for the internal API (`/internal/providers/*`): the resource of "Countdown internal" (`https://internal.countdown.run`). |
+| `OAUTH_PROVIDER_CLIENTS` | none | Which Pocket ID client is each provider's: a JSON object of the provider's name in the contract (`bikes-map`, `developer`, `glow`, `music`, `nrk`, `parcel`) to its client's ID, as `{"glow": "countdown-provider-glow"}`. A provider's routes take a token of its own client only, so one that isn't named is refused (403). Anything but such an object stops the broker starting. |
+| `OAUTH_DEVI_CLIENT_ID` | unset | Devi's client, whose token moves a touchscreen between stable and beta as `DEVI_TOKEN` does. Unset, no token does. |
+| `ALLOW_LEGACY_AUTH` | `true` | Whether what opened the broker before the tokens still does: a paired screen's secret on its routes, `INTERNAL_API_TOKEN` and `DEVI_TOKEN`. `false` is for once every caller has a token; a screen's secret then still registers it, opens everything a screen nobody owns may do, and gets it its client. Anything but a true or a false stops the broker starting. |
+| `OAUTH_TOKEN_URL` | unset | Pocket ID's token endpoint (`https://id.countdown.run/api/oidc/token`), for the tokens this image asks for itself: the broker's, for Pocket ID's admin API, and the bikes map provider's, for the internal API. |
+| `OAUTH_CLIENT_ID` | unset | The pod's own client in Pocket ID (`countdown-server`; the provider's pod has its own). With this or `OAUTH_TOKEN_URL` unset no token is asked for, and the calls go on with `POCKET_ID_API_KEY` and `INTERNAL_API_TOKEN`. |
+| `OAUTH_SA_TOKEN_PATH` | `/var/run/secrets/tokens/pocket-id` | The file the cluster keeps the pod's ServiceAccount token for Pocket ID in (a projected volume, made out to Pocket ID's address). It is what the pod proves itself to Pocket ID with, so the pod holds no secret. |
+| `OAUTH_AUDIENCE` | unset | What the bikes map provider's token is asked to be for: the internal API, as `OAUTH_INTERNAL_AUDIENCE`. Unset, Pocket ID makes the token out to the client itself, which opens nothing here. The provider runs without the app and reads this, and the three above, from its own environment. |
+| `OAUTH_POCKET_ID_AUDIENCE` | `<POCKET_ID_URL>/api` | What the broker's own token is asked to be for: Pocket ID's admin API, which Pocket ID names by its address and `/api`. |
+
+**What Pocket ID has to have**, which cluster's `scripts/pocket-id-setup.sh` makes, not the broker: the two APIs; a
+client for each provider, let use "Countdown internal"; and the broker's client, let use Pocket ID's own API. The
+broker makes one thing there itself, each screen's client ([A screen's own client](#a-screens-own-client)), and for
+that its client needs five scopes on Pocket ID's own API: `clients:read`, `clients:write`, `apis:read`, `apis:write`,
+and `users:read`, which reads a touchscreen owner's groups. Without one of them the call that needs it fails with a
+403, and the failure names the scope. The pods have no secret: each proves itself with its ServiceAccount token, which
+Pocket ID checks against the cluster's public key (federated client credentials).
+
+**Until every caller has a token**, both work side by side (`ALLOW_LEGACY_AUTH`). The broker calls Pocket ID's admin
+API as its own client once `OAUTH_TOKEN_URL` and `OAUTH_CLIENT_ID` are set, and falls back on `POCKET_ID_API_KEY`,
+while there is one, when Pocket ID gives it no token or refuses two; the log says when it did. A screen's client can't
+be made with a key that only reads users.
 
 ## Operations
 
@@ -869,6 +951,8 @@ locks everyone out. Tinyauth is at `tauth.<domain>` (`TAUTH_HOST`).
 4. Create an API key (account settings > API keys > custom access: Users, read), which the broker reads users' groups
    with, for Podcasts on a touchscreen. It goes in OpenBao, at the path of the broker's `POCKET_ID_API_KEY`. Keys expire,
    so renew it in time.
+5. For the tokens between machines ([Tokens from Pocket ID](#tokens-from-pocket-id)), run cluster's
+   `scripts/pocket-id-setup.sh` for the environment, which makes the APIs and the pods' clients.
 
 **A new person** gets an account before their screen: add the user in Pocket ID, put them in the group `countdown` (and
 in `podcasts`, if they may use Podcasts), and send them a login code from their page there. Pocket ID has them add a

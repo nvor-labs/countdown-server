@@ -38,6 +38,7 @@ from .services import (
     device_keys,
     device_status,
     frame_record,
+    oauth_clients,
     pairing,
     pairing_key,
     registration,
@@ -147,12 +148,14 @@ def unpair(device_id: str, *, wipe_config: bool) -> None:
     """Make a device show a pairing code again. Its owner's linked services stay with their account.
 
     Whoever pairs with it next is pairing with it for the first time, so it takes the settings they saved for new
-    screens, over the settings it kept.
+    screens, over the settings it kept. Its OAuth client is deleted from Pocket ID, as no one owns it: it is made one
+    again when it asks after it is next paired.
     """
     device = _get_device(device_id)
     device.paired_at = None
     device.owner = None
     soloist.forget(device)
+    client_id = oauth_clients.forget(device)
     device.pairing_codes.clear()
     if wipe_config:
         # Reset to the model's defaults by replacing the row. The flush matters: without it SQLAlchemy
@@ -161,6 +164,7 @@ def unpair(device_id: str, *, wipe_config: bool) -> None:
         db.session.flush()
         device.config = DeviceConfig()
     db.session.commit()
+    oauth_clients.delete([client_id])
     # Its data in the store, so the next owner never sees the last one's. The services it showed are its last owner's
     # account's and stay with them; the providers write its keys again from its next owner's.
     device_keys.forget(device_id)

@@ -5,6 +5,8 @@ section's (putConfigSection) changes it. Only an admin, a member of ADMIN_GROUP,
 (setTouchscreenUpdateChannel), and lists every touchscreen, paired or not (listAdminDevices).
 """
 
+import logging
+import time
 from datetime import UTC, datetime
 
 import pytest
@@ -16,6 +18,8 @@ from broker.db import db
 from broker.models import Device
 from broker.services import pairing
 from tests.conftest import name_screen
+from tests.routes.test_device_oauth_client import issuing
+from tests.test_oauth import PERSON
 
 TOUCHSCREEN = fixtures.load("touchscreen.json")
 ADMIN_DEVICES = fixtures.load("admin_devices.json")
@@ -25,6 +29,8 @@ CONFIG_URL = "/api/devices/config"
 DEVICES_URL = "/api/admin/devices"
 ADMIN, ADMIN_GROUP = "admin-user", "admins"
 DEVI_TOKEN = "devis-own-token"
+# Devi's OAuth client in Pocket ID, as the server is told it (OAUTH_DEVI_CLIENT_ID).
+DEVI_CLIENT = "devi"
 
 
 def _channel_url(device_id):
@@ -402,3 +408,155 @@ def test_without_a_token_set_none_works(app, client, devi):
 def test_devis_token_is_for_nothing_else(devi):
     assert devi.get(DEVICES_URL, headers=_auth(DEVI_TOKEN)).status_code == 401
     assert devi.get(CONFIG_URL, headers=_auth(DEVI_TOKEN)).status_code == 401
+
+
+# --- Devi's token from Pocket ID -----------------------------------------------------------------
+
+
+@pytest.fixture
+def issuer(app, monkeypatch):
+    """Return a stand-in Pocket ID, which the app takes tokens from, with Devi's client set as Devi's."""
+    with issuing(app, monkeypatch) as stand_in:
+        app.config["OAUTH_DEVI_CLIENT_ID"] = DEVI_CLIENT
+        yield stand_in
+
+
+def _devis(issuer, **claims):
+    """Return the header of a token for Devi's own client, for the devices' API; `claims` replace its own."""
+    return _auth(issuer.token(**{"sub": f"client-{DEVI_CLIENT}"} | claims))
+
+
+def _move(devi, device_id, headers):
+    return devi.put(_channel_url(device_id), json={"update_channel": "beta"}, headers=headers)
+
+
+@pytest.mark.usefixtures("fake_redis")
+def test_devi_moves_a_touchscreen_with_a_token_for_its_own_client(app, client, devi, issuer):
+    device_id = _register(client)
+
+    response = _move(devi, device_id, _devis(issuer))
+
+    assert response.status_code == 200
+    assert AdminTouchscreen.model_validate(response.get_json()).update_channel == "beta"
+    assert _channel_of(app, device_id) == "beta"
+
+
+@pytest.mark.parametrize("client_id", ["screen-0a1b2c3d4e5f", "countdown-provider-glow", "devi-2", "Devi"])
+def test_a_token_for_another_client_moves_none(app, client, devi, issuer, client_id):
+    """A good token, for a client that isn't Devi's: a screen's own, a provider's."""
+    device_id = _register(client)
+
+    response = _move(devi, device_id, _devis(issuer, sub=f"client-{client_id}"))
+
+    assert (response.status_code, response.get_json()) == (403, {"error": "forbidden"})
+    assert _channel_of(app, device_id) == "stable"
+
+
+def test_with_no_client_set_as_devis_no_token_moves_one(app, client, devi, issuer):
+    app.config["OAUTH_DEVI_CLIENT_ID"] = ""
+    device_id = _register(client)
+
+    assert _move(devi, device_id, _devis(issuer)).status_code == 403
+    assert _move(devi, device_id, _devis(issuer, sub="client-")).status_code == 401
+    assert _channel_of(app, device_id) == "stable"
+
+
+@pytest.mark.parametrize(
+    "claims",
+    [
+        {"exp": int(time.time()) - 3600},
+        {"aud": "https://internal.countdown.example"},
+        {"aud": DEVI_CLIENT},
+        {"iss": "https://id.someone-else.example"},
+        {"sub": PERSON},
+        {"sub": DEVI_CLIENT},
+    ],
+    ids=["expired", "the internal API's", "its own client's", "another issuer's", "a person's", "a person called devi"],
+)
+def test_a_token_that_doesnt_check_out_moves_none(app, client, devi, issuer, claims):
+    device_id = _register(client)
+
+    response = _move(devi, device_id, _devis(issuer, **claims))
+
+    assert (response.status_code, response.get_json()) == (401, {"error": "unauthorized"})
+    assert _channel_of(app, device_id) == "stable"
+
+
+def test_devis_token_is_neither_taken_nor_refused_while_pocket_ids_keys_cant_be_fetched(app, client, devi, issuer):
+    device_id = _register(client)
+    token = _devis(issuer)
+    issuer.answer = lambda _path: (503, {}, b"")
+
+    response = _move(devi, device_id, token)
+
+    assert response.status_code == 503
+    assert response.headers["Retry-After"] == "10"
+    assert _channel_of(app, device_id) == "stable"
+
+
+def test_a_server_with_no_oauth_set_up_takes_no_token_of_devis(app, client, devi, issuer):
+    device_id = _register(client)
+    token = _devis(issuer)
+    app.config["OAUTH_ISSUER"] = ""
+
+    assert _move(devi, device_id, token).status_code == 401
+    # The token from before is what it takes.
+    assert _move(devi, device_id, _auth(DEVI_TOKEN)).status_code == 200
+
+
+@pytest.mark.usefixtures("fake_redis")
+def test_with_legacy_auth_off_only_devis_pocket_id_token_moves_one(app, client, devi, issuer):
+    app.config["ALLOW_LEGACY_AUTH"] = False
+    device_id = _register(client)
+
+    refused = _move(devi, device_id, _auth(DEVI_TOKEN))
+
+    assert (refused.status_code, refused.get_json()) == (401, {"error": "unauthorized"})
+    assert _channel_of(app, device_id) == "stable"
+    assert _move(devi, device_id, _devis(issuer)).status_code == 200
+    assert _channel_of(app, device_id) == "beta"
+
+
+def test_with_legacy_auth_off_and_no_token_set_the_old_token_is_refused_not_missing(app, client, devi):
+    app.config.update(ALLOW_LEGACY_AUTH=False, DEVI_TOKEN="")
+    device_id = _register(client)
+
+    assert _move(devi, device_id, _auth("")).status_code == 401
+
+
+def test_a_request_with_a_token_is_judged_by_it_alone_whoever_is_signed_in(app, client, admin_client, issuer):
+    """An admin's browser never sends one: with one, no login is read."""
+    device_id = _register(client)
+
+    response = _move(admin_client, device_id, _devis(issuer, sub="client-screen-0a1b2c3d4e5f"))
+
+    assert response.status_code == 403
+    assert _channel_of(app, device_id) == "stable"
+
+
+def test_devis_pocket_id_token_is_for_nothing_else(app, client, devi, issuer):
+    """It is made out to the devices' API, as a screen's is, and is no screen's."""
+    _register(client)
+
+    assert devi.get(DEVICES_URL, headers=_devis(issuer)).status_code == 401
+    assert devi.get(CONFIG_URL, headers=_devis(issuer)).status_code == 401
+    assert devi.post("/api/devices/oauth-client", headers=_devis(issuer)).status_code == 401
+
+
+@pytest.mark.usefixtures("fake_redis")
+def test_the_log_says_which_of_devis_tokens_let_it_in_and_neither_token(app, client, devi, issuer, caplog):
+    device_id = _register(client)
+    token = _devis(issuer)
+    url = _channel_url(device_id)
+
+    with caplog.at_level(logging.DEBUG):
+        assert _move(devi, device_id, _auth(DEVI_TOKEN)).status_code == 200
+        assert _move(devi, device_id, token).status_code == 200
+        assert _move(devi, device_id, _devis(issuer, sub="client-screen-0a1b2c3d4e5f")).status_code == 403
+
+    assert f"PUT {url} Devi auth=legacy-token" in caplog.messages
+    assert f"PUT {url} Devi auth=token" in caplog.messages
+    assert f"PUT {url} refused: a token for the client screen-0a1b2c3d4e5f, which isn't Devi's" in caplog.messages
+    logged = "\n".join(caplog.messages)
+    assert DEVI_TOKEN not in logged
+    assert token["Authorization"].removeprefix("Bearer ") not in logged

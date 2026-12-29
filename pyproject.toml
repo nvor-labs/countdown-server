@@ -31,6 +31,10 @@ dependencies = [
     "spectree",
     # Verifies the-max-mix's attestation of a phone wizard bundle before it is unpacked (broker/clients/attestations.py).
     "sigstore",
+    # Checks the Pocket ID access tokens the pods and the screens send (broker/oauth.py). Its crypto extra is
+    # cryptography, for their RSA and EC signatures. It has a floor, unlike the rest: PyJWKClient's lock and its limit
+    # on fetching the keys again, which the broker's threads rely on, came with 2.14.
+    "pyjwt[crypto]>=2.15.1",
 ]
 
 [dependency-groups]
@@ -103,4 +107,5 @@ DEP004 = ["fakeredis", "responses", "yaml"]
 countdown-api = "countdown_api"
 flask-migrate = "flask_migrate"
 flask-sqlalchemy = "flask_sqlalchemy"
+pyjwt = "jwt"
 pyyaml = "yaml"
