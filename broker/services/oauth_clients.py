@@ -5,6 +5,8 @@ Pocket ID where it sent its secret (auth.authenticate_device). The broker makes 
 request for one (POST /api/devices/oauth-client, routes/devices.py), with the secret that request carries as the
 client's secret: the broker keeps only the secret's hash, so no other request could. Pocket ID takes the ID it is
 given, so making a client twice is the same as making it once, and a call that died halfway is finished by the next.
+A screen that has a client asks again only when it can't use it, as one Pocket ID has lost (deleted there by hand, or
+gone with a restored backup), so the same client is then made afresh, a minute (REMAKE_AFTER_S) after the last time.
 
 The broker makes clients only where it takes their tokens (enabled): elsewhere no screen is made one, and pairing is
 as it was.
@@ -62,6 +64,9 @@ ASKING_WINDOW_S = 60
 # How long a request waits for another that is making the same device's client, in seconds, before it is told to ask
 # again. Pocket ID may take far longer over a client, and each request that waits holds one of the broker's threads.
 MAKING_WAIT_S = 5
+# How long after a device's client was made it is taken to be there still, in seconds: a device that asks again within
+# this (one that lost the answer, or asked twice at once) is answered without asking Pocket ID.
+REMAKE_AFTER_S = 60
 # Where an app keeps which touchscreens are asking, in its extensions.
 _EXTENSION = "oauth_clients"
 _extension_lock = threading.Lock()
@@ -121,12 +126,14 @@ class _Asking:
 
     A touchscreen is listed from an ask made while no one owns it, and stays listed while it goes on asking: each ask
     within ASKING_WINDOW_S of its last keeps it, and so does a request of its own that is still being answered,
-    however long Pocket ID takes over it. It is dropped when its client is made or it is removed.
+    however long Pocket ID takes over it. It is dropped when its client is made or it is removed. When each device's
+    client was last made is kept here too, for as long as that answers it (REMAKE_AFTER_S).
     """
 
     def __init__(self) -> None:
         """List none."""
         self._asked: dict[str, _Asked] = {}
+        self._made: dict[str, float] = {}
         self._locks: dict[str, _Lock] = {}
         self._lock = threading.Lock()
 
@@ -159,6 +166,20 @@ class _Asking:
         """Take a touchscreen off the list: it has its client, or is removed."""
         with self._lock:
             self._asked.pop(device_id, None)
+
+    def made(self, device_id: str) -> None:
+        """Note that a device's client has just been made, and take the device off the list."""
+        now = time.monotonic()
+        with self._lock:
+            self._asked.pop(device_id, None)
+            self._made = {device: at for device, at in self._made.items() if now - at < REMAKE_AFTER_S}
+            self._made[device_id] = now
+
+    def just_made(self, device_id: str) -> bool:
+        """Whether the device's client was made within REMAKE_AFTER_S."""
+        with self._lock:
+            at = self._made.get(device_id)
+            return at is not None and time.monotonic() - at < REMAKE_AFTER_S
 
     @contextmanager
     def one_at_a_time(self, device_id: str) -> Generator[None]:
@@ -194,11 +215,12 @@ def _asking() -> _Asking:
 
 
 def client_for(device_id: str, secret: str) -> str:
-    """Return the ID of the device's client, making it in Pocket ID with `secret` as its secret if it has none yet.
+    """Return the ID of the device's client, made in Pocket ID with `secret` as its secret.
 
     `secret` is the device's own, which the request was let in by. Raises NotPairedError while no one owns the device,
     and one of FAILURES when Pocket ID couldn't make the client: nothing is saved then, and the next call tries
-    again. A device that has its client is answered without asking Pocket ID.
+    again. A device whose client was made just now is answered without asking Pocket ID; one that asks later than that
+    can't use the client it has, so it is made afresh, under the same ID.
 
     One call at a time for a device (the broker is one process of many threads): a second waits for the first, and
     finds the client it made, or is told to ask again (StillMakingError) if the first is still at it after
@@ -214,7 +236,7 @@ def client_for(device_id: str, secret: str) -> str:
             if device is not None and device.type == "touchscreen":
                 asking.waiting(device_id)
             raise NotPairedError
-        if device.oauth_client_id is not None:
+        if device.oauth_client_id is not None and asking.just_made(device_id):
             return device.oauth_client_id
         client_id, name = client_id_of(device_id), name_of(device)
         audience = current_app.config["OAUTH_DEVICE_AUDIENCE"]
@@ -243,7 +265,7 @@ def client_for(device_id: str, secret: str) -> str:
             asking.drop(device_id)
             delete([client_id])
             raise NotPairedError
-        asking.drop(device_id)
+        asking.made(device_id)
         logger.info("Made the OAuth client %s for device %s", client_id, device_id)
         return client_id
 

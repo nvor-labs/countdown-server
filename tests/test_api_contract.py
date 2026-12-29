@@ -21,6 +21,14 @@ NOT_IN_CONTRACT = {
     ("GET", "/api/status/health"): "the health check, for monitoring",
 }
 
+# How a device says which one it is, in the contract's securitySchemes: its secret, or a token from Pocket ID for its
+# own OAuth client. The broker checks both in one place (auth.require_device_auth), so a route behind either is behind
+# that.
+DEVICE_SCHEMES = frozenset({"deviceSecret", "deviceOAuth"})
+# Where a device gets its OAuth client. The one device route that takes the secret and no token: the broker makes the
+# client with the secret the request carries.
+CREATE_OAUTH_CLIENT = ("POST", "/api/devices/oauth-client")
+
 
 def _contract_routes() -> dict[tuple[str, str], dict]:
     return {
@@ -29,6 +37,11 @@ def _contract_routes() -> dict[tuple[str, str], dict]:
         for method, operation in item.items()
         if method in OPERATIONS
     }
+
+
+def _schemes(operation: dict) -> frozenset[str]:
+    """Return every security scheme an operation names, alone or beside another."""
+    return frozenset(name for requirement in operation.get("security", []) for name in requirement)
 
 
 def _broker_routes(app) -> dict[tuple[str, str], str]:
@@ -60,14 +73,38 @@ def test_every_api_route_is_in_the_contract(app):
     assert unlisted == [], "served under /api, but not in the contract: add them to countdown-api's store.yaml"
 
 
-def test_the_device_secret_guards_exactly_the_routes_the_contract_says(app):
-    """A route the contract puts behind `deviceSecret` has require_device_auth, and only those."""
+def test_the_contract_has_both_of_a_devices_schemes():
+    assert CONTRACT["securitySchemes"].keys() >= DEVICE_SCHEMES
+
+
+def test_a_devices_secret_or_token_guards_exactly_the_routes_the_contract_says(app):
+    """A route the contract puts behind `deviceSecret`, `deviceOAuth` or both has require_device_auth, and only those.
+
+    A route the broker doesn't serve has no view to look at: the test above is the one that says so.
+    """
     broker = _broker_routes(app)
     contract = _contract_routes()
-    for route, operation in contract.items():
-        wants_secret = any("deviceSecret" in requirement for requirement in operation.get("security", []))
-        view = app.view_functions[broker[route]]
-        assert getattr(view, "device_auth", False) == wants_secret, route
+    assert any(_schemes(operation) == DEVICE_SCHEMES for operation in contract.values())
+    guarded = {route for route in contract if getattr(app.view_functions.get(broker.get(route)), "device_auth", False)}
+    named = {route for route, operation in contract.items() if _schemes(operation) & DEVICE_SCHEMES}
+    wrong = sorted(route for route in guarded ^ named if route in broker)
+    assert wrong == [], "guarded by require_device_auth where the contract names no device scheme, or the other way"
+
+
+def test_the_contract_puts_the_route_that_makes_a_devices_client_behind_its_secret_alone():
+    """The broker makes the client with the secret the request carries, so a token is no use there."""
+    operation = _contract_routes()[CREATE_OAUTH_CLIENT]
+
+    assert operation["operationId"] == "createDeviceOAuthClient"
+    assert _schemes(operation) == {"deviceSecret"}
+
+
+def test_the_broker_serves_the_route_that_makes_a_devices_client_behind_its_secret(app):
+    """createDeviceOAuthClient: the screens can't get a client, and so no token, from a broker without it."""
+    endpoint = _broker_routes(app).get(CREATE_OAUTH_CLIENT)
+
+    assert endpoint is not None, "the broker doesn't serve POST /api/devices/oauth-client"
+    assert getattr(app.view_functions[endpoint], "device_auth", False), "it isn't behind require_device_auth"
 
 
 def test_every_route_kept_out_of_the_contract_still_needs_to_be(app):

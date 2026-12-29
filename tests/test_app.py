@@ -16,7 +16,7 @@ internal_bp = Blueprint("internal_post_test", __name__, url_prefix="/internal/pr
 
 
 @internal_bp.post("/echo")
-@require_internal_auth
+@require_internal_auth("post-test")
 def echo():
     return jsonify(ok=True)
 

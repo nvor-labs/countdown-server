@@ -212,13 +212,41 @@ def test_the_contracts_example_is_the_answer_for_its_device(app, client, issuer,
     assert oauth_clients.client_id_of(OAUTH_CLIENT["device_id"]) == ANSWERS["created"]["answer"]["client_id"]
 
 
-def test_asking_again_answers_the_same_client_without_asking_pocket_id(app, client, issuer, clients):
+def test_asking_again_straight_away_answers_the_same_client_without_asking_pocket_id(
+    app, client, issuer, clients, clock
+):
     device_id = _with_client(app, client)
+    clock[0] += oauth_clients.REMAKE_AFTER_S - 1
 
     again = _ask(client)
 
     _matches(again, ANSWERS["created"] | {"answer": {"client_id": f"screen-{device_id}"}})
     assert clients.asked == [f"screen-{device_id}"]
+
+
+def test_a_client_pocket_id_has_lost_is_made_again_when_its_screen_asks(app, client, issuer, clients, clock):
+    device_id = _with_client(app, client)
+    clients.made.clear()
+    clock[0] += oauth_clients.REMAKE_AFTER_S
+
+    again = _ask(client)
+
+    _matches(again, ANSWERS["created"] | {"answer": {"client_id": f"screen-{device_id}"}})
+    assert clients.made[f"screen-{device_id}"]["secret"] == SECRET
+    assert _client_of(app, device_id) == f"screen-{device_id}"
+
+
+def test_a_client_that_cant_be_made_again_is_still_the_screens(app, client, issuer, clients, clock):
+    """Pocket ID being down says nothing of the client the screen has, whose tokens go on opening the API."""
+    device_id = _with_client(app, client)
+    clock[0] += oauth_clients.REMAKE_AFTER_S
+    clients.fail = PocketIdError("Pocket ID create client: ConnectTimeout")
+
+    _matches(_ask(client), ANSWERS["unavailable"])
+
+    assert _client_of(app, device_id) == f"screen-{device_id}"
+    # The phone isn't sent back to wait for a pairing that is done.
+    assert client.get("/api/devices/account", headers=_auth()).status_code == 200
 
 
 def test_an_epaper_screen_gets_a_client_too(app, client, issuer, clients):

@@ -3,9 +3,9 @@
 What the provider needs from the database, so it never opens it: which screens show music (targets) and a Spotify
 access token for each (spotify-token, refreshed here). The Spotify refresh token never leaves the broker.
 
-Each route takes require_internal_auth (broker/internal_auth.py). A screen whose owner hasn't linked the service is a
-404 with the error `not_linked`, which the provider tells apart from a route that isn't there (a broker older than it).
-Nothing here logs a token or what Spotify answered.
+Each route takes require_internal_auth (broker/internal_auth.py), as the music provider's. A screen whose owner hasn't
+linked the service is a 404 with the error `not_linked`, which the provider tells apart from a route that isn't there
+(a broker older than it). Nothing here logs a token or what Spotify answered.
 """
 
 from http import HTTPStatus
@@ -37,7 +37,7 @@ def _bad_request(message: str) -> ResponseReturnValue:
 
 
 @bp.get("/targets")
-@require_internal_auth
+@require_internal_auth("music")
 def targets() -> ResponseReturnValue:
     """Answer the screens to fetch, by device id: {"targets": [{"device_id": ..., "services": ["spotify"]}]}.
 
@@ -54,7 +54,7 @@ def targets() -> ResponseReturnValue:
 
 
 @bp.post("/devices/<device_id>/spotify-token")
-@require_internal_auth
+@require_internal_auth("music")
 def spotify_token(device_id: str) -> ResponseReturnValue:
     """Answer an access token for the screen's owner's Spotify, refreshed first if it's about to expire.
 
