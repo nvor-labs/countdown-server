@@ -7,7 +7,7 @@ countdown; countdown has no part in it. Change it here and in Devi together.
 
 Topic `v1/devices/<device id>/status`, for each paired touchscreen that has reported its health
 (routes/kiosk_health.py), by its device id, 12 hex digits. MQTT 5, QoS 1, retained, so that a new subscriber gets each
-tablet's last at once. The payload is a JSON object, always with all seven keys (DeviceStatus):
+tablet's last at once. The payload is a JSON object, always with all eight keys (DeviceStatus):
 
     received_at  when the broker took the report, by its own clock: ISO 8601, UTC
     name         what its owner calls it (devices.device_name); null if they haven't said, or it's blank
@@ -16,6 +16,7 @@ tablet's last at once. The payload is a JSON object, always with all seven keys 
     vitals       its Raspberry Pi: the report's KioskVitals object as it is, or null if it sent none
     tailscale_name      its full name on the tailnet, where Devi reaches it, or null if it sent none
     registry_device_id  its id on the production server, which keeps its update channel, or null if it sent none
+    shows_tfl    whether any of the stops it shows is TfL's, but never which; null if it has no settings
 
 Each report replaces its tablet's message. An empty message means the tablet was removed: it was unpaired, got another
 owner or was forgotten (forget, which device_keys.forget calls). Each message lapses after 30 days (EXPIRY_S), which is
@@ -57,6 +58,7 @@ class DeviceStatus(BaseModel):
     vitals: KioskVitals | None
     tailscale_name: str | None
     registry_device_id: str | None
+    shows_tfl: bool | None
 
 
 @dataclass(frozen=True)
@@ -72,8 +74,8 @@ def topic(device_id: str) -> str:
     return f"v1/devices/{device_id}/status"
 
 
-def of(report: KioskHealthReport, *, name: str | None, received_at: datetime) -> DeviceStatus:
-    """Return the state a health report gives of the tablet called `name`."""
+def of(report: KioskHealthReport, *, name: str | None, received_at: datetime, shows_tfl: bool | None) -> DeviceStatus:
+    """Return the state a health report gives of the tablet called `name`; `shows_tfl` is from its settings."""
     return DeviceStatus(
         received_at=received_at,
         name=name if name and name.strip() else None,
@@ -82,6 +84,7 @@ def of(report: KioskHealthReport, *, name: str | None, received_at: datetime) ->
         vitals=report.vitals,
         tailscale_name=report.tailscale_name,
         registry_device_id=report.registry_device_id,
+        shows_tfl=shows_tfl,
     )
 
 

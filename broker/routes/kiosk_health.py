@@ -28,8 +28,8 @@ from flask import Response as FlaskResponse
 from broker.api_docs import ErrorBody, Response, parsed_json, spec
 from broker.auth import require_device_auth
 from broker.db import db
-from broker.models import Device
-from broker.services import device_status, replacement, telemetry
+from broker.models import Device, DeviceConfig
+from broker.services import device_status, replacement, stops, telemetry
 
 bp = Blueprint("kiosk_health", __name__, url_prefix="/api/devices")
 
@@ -54,7 +54,10 @@ def report_health(device_id: str) -> tuple[FlaskResponse | str, int]:
         return jsonify(error="the device isn't paired yet"), 403
     report = parsed_json(KioskHealthReport)
     received_at = datetime.now(UTC)
-    device_status.publish(device_id, device_status.of(report, name=device.device_name, received_at=received_at))
+    state = device_status.of(
+        report, name=device.device_name, received_at=received_at, shows_tfl=shows_tfl(device.config)
+    )
+    device_status.publish(device_id, state)
     telemetry.forward_metrics(
         telemetry.metric_line(
             KIOSK_MEASUREMENT,
@@ -75,6 +78,11 @@ def report_health(device_id: str) -> tuple[FlaskResponse | str, int]:
     telemetry.forward_logs(records)
     replacement.saw_pi(device, report.serial, report.tailscale_node_id)
     return "", 204
+
+
+def shows_tfl(config: DeviceConfig | None) -> bool | None:
+    """Return whether a kiosk shows any of TfL's stops; None for one with no settings."""
+    return None if config is None else any(stops.source_of(stop_id) == "tfl" for stop_id in config.tfl_stop_ids)
 
 
 def status_fields(status: KioskStatus) -> dict[str, bool]:

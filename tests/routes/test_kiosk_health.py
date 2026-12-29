@@ -13,7 +13,7 @@ import pytest
 from countdown_api import fixtures
 
 from broker.db import db
-from broker.models import Device
+from broker.models import Device, DeviceConfig
 from broker.services import device_keys, pairing, telemetry
 from tests.conftest import name_screen
 
@@ -175,9 +175,10 @@ def test_the_status_and_vitals_are_fields_of_the_kiosk_line(client, kiosk, shipp
     assert _report(client, secret, STATUS_REPORT).status_code == 204
 
     assert _metrics(shipped) == (
-        f"kiosk,device_id={device_id},version=2026.12.3 up=1i,cpu_temp_c=61.3,throttled=0i,under_voltage=1i,"
-        "uptime_s=432010i,disk_free_mb=20480i,memory_available_mb=5120i,wifi_rssi_dbm=-58i,player_ready=1i,"
-        "player_active=0i,spotify_signed_in=1i,screen_awake=0i,tailscale_joined=1i,has_problem=1i"
+        f"kiosk,device_id={device_id},version=2026.12.3 up=1i,cpu_temp_c=61.3,cpu_percent=37.5,throttled=0i,"
+        "under_voltage=1i,uptime_s=432010i,disk_free_mb=20480i,memory_available_mb=5120i,memory_total_mb=8443i,"
+        "wifi_rssi_dbm=-58i,player_ready=1i,player_active=0i,spotify_signed_in=1i,screen_awake=0i,tailscale_joined=1i,"
+        "has_problem=1i"
     )
 
 
@@ -323,7 +324,29 @@ def test_a_report_is_published_as_the_kiosks_latest_state(app, client, kiosk, mq
         "vitals": STATUS_REPORT["vitals"],
         "tailscale_name": "the-max-mix-2.example.ts.net",
         "registry_device_id": "a1b2c3d4e5f6",
+        "shows_tfl": False,
     }
+
+
+@pytest.mark.parametrize(
+    ("stop_ids", "shows_tfl"),
+    [
+        pytest.param(["NSR:StopPlace:58366", "940GZZLUOXC"], True, id="tfl-among-others"),
+        pytest.param(["NSR:StopPlace:58366", "MTA:127"], False, id="only-others"),
+        pytest.param([], False, id="none"),
+    ],
+)
+def test_the_state_says_whether_the_kiosk_shows_tfl_and_no_stop(app, client, kiosk, mqtt, stop_ids, shows_tfl):
+    device_id, secret = kiosk
+    with app.app_context():
+        db.session.get_one(DeviceConfig, device_id).tfl_stop_ids = stop_ids
+        db.session.commit()
+
+    _report(client, secret, STATUS_REPORT)
+
+    [(_, payload, _)] = mqtt.sent
+    assert json.loads(payload)["shows_tfl"] is shows_tfl
+    assert not any(stop_id in payload.decode() for stop_id in stop_ids)
 
 
 @pytest.mark.parametrize("name", [None, "", "  "])
@@ -345,6 +368,7 @@ def test_an_older_kiosk_with_no_name_still_has_every_key(app, client, kiosk, mqt
         "vitals": None,
         "tailscale_name": None,
         "registry_device_id": None,
+        "shows_tfl": False,
     }
 
 
