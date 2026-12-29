@@ -131,13 +131,14 @@ makes it safe for the broker to trust them. The broker has no user table: the Po
 | **`BINABLE_API_KEY`** | operator, from Binable | OpenBao (`countdown/binable`), given to the broker on the clusters, as to countdown's bins provider | Asks Binable whether it has bin collection days for a household address outside Norway, as it's saved (`broker/clients/binable.py`). Only ever sent to Binable; never logged, nor is the address. Unset, Binable is asked without one, at its anonymous limit of a handful of requests. |
 | **`FLASK_SECRET_KEY`** | operator | OpenBao | Signs the session cookie, which holds only the Spotify OAuth state. |
 | **`STATUS_TOKEN`** | operator | OpenBao | Bearer for `GET /api/status/devices`. |
+| **`DEVI_TOKEN`** | operator | OpenBao, given to the broker and Devi: the same as `MQTT_DEVI_PASSWORD` | Bearer Devi moves a touchscreen between stable and beta with, `PUT /api/admin/devices/<device_id>/update-channel`, and nothing else. |
 | **`INTERNAL_API_TOKEN`** | operator | OpenBao, given to the broker, the bikes map provider and countdown's providers | Bearer the providers call `/internal/providers/*` with (`broker/internal_auth.py`). Unset, that API answers 503. Never logged; Caddy never sends `/internal/*` to the broker. |
 | **`POCKET_ID_API_KEY`** | operator | OpenBao | A Pocket ID admin API key, with only the scope `users:read`: which groups a touchscreen's owner is in. |
 | **Tinyauth's Pocket ID client** | operator | OpenBao | The OIDC client id and secret Pocket ID issued for Tinyauth. |
 | **Pocket ID's `ENCRYPTION_KEY`** | operator | OpenBao | Encrypts what Pocket ID stores. Never changed after first start. |
 | **`REDIS_PASSWORD`** | operator | OpenBao | Used by everything that talks to Redis, including countdown. |
-| **`MQTT_PASSWORD`** | operator | OpenBao, given to the broker and Mosquitto | Mosquitto's user `countdown-server`, which may only write `v1/devices/+/status`. |
-| **`MQTT_DEVI_PASSWORD`** | operator | OpenBao, given to Mosquitto and Devi | Mosquitto's user `devi`, which may only read `v1/devices/+/status`. |
+| **`MQTT_PASSWORD`** | operator | OpenBao, given to the broker and Mosquitto | Mosquitto's user `countdown-server`, which may only write `v1/devices/+/status` and `v1/devices/+/update-channel`. |
+| **`MQTT_DEVI_PASSWORD`** | operator | OpenBao, given to Mosquitto and Devi | Mosquitto's user `devi`, which may only read `v1/devices/+/status` and `v1/devices/+/update-channel`. |
 | **`LOGS_INGEST_TOKEN`** | operator | OpenBao, given to the cluster's vmauth ([cluster](https://github.com/nvor-labs/cluster)'s `countdown/ingest.yaml`) | Bearer for the ingest paths on `logs.` and `metrics.`. The broker forwards inside the network without it. |
 
 No credential is ever written to Redis: configs carry only flags like `glowmarkt.enabled`, and the providers write only

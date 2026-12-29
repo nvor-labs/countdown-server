@@ -198,6 +198,23 @@ def require_admin(view: View) -> View:
     return wrapped
 
 
+def require_admin_or_devi(view: View) -> View:
+    """Protect a route for the server's admins (require_admin), and for Devi, the admin's phone app, with its token.
+
+    With an Authorization header it's Devi's call: a 401 for any token but DEVI_TOKEN, and a 404 with none set. A
+    browser never sends one.
+    """
+    for_admins = require_admin(view)
+    for_devi = _require_bearer_token("DEVI_TOKEN")(view)
+
+    @functools.wraps(view)
+    def wrapped(*args: object, **kwargs: object) -> ResponseReturnValue:
+        guarded = for_devi if "Authorization" in request.headers else for_admins
+        return guarded(*args, **kwargs)
+
+    return wrapped
+
+
 def user_devices() -> list[Device]:
     """Return the devices the signed-in user is paired with, the one paired most recently first."""
     user = current_user()

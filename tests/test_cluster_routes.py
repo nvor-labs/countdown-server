@@ -35,6 +35,8 @@ SCREENS_WITHOUT_A_SECRET = {
     "/api/status/devices",
     "/api/status/health",
 }
+# What Devi, the admin's phone app, calls there with a token of its own.
+DEVIS = {"/api/admin/devices/<device_id>/update-channel"}
 # The settings site's, without a login. /spotify/sign-in is where one of a touchscreen's people's phone signs them in to
 # Spotify: the household has no accounts, and the code in the link is what lets them in.
 PUBLIC = {"/about", "/spotify/sign-in", "/spotify/sign-in/callback", "/static/<path:filename>"}
@@ -159,16 +161,20 @@ def test_every_device_route_is_on_the_screens_api_and_nothing_else_is(site, app,
         served = {rule for rule, path in routes.items() if site.reaches_the_server(host, path)}
 
         assert device_routes - served == set(), "add these to the cluster's countdown/ingress.yaml"
-        assert served == device_routes | SCREENS_WITHOUT_A_SECRET
+        assert served == device_routes | SCREENS_WITHOUT_A_SECRET | (
+            DEVIS if host == site.settings["API_HOST"] else set()
+        )
         assert not [rule for rule in served if "login" in site.resolve(host, routes[rule]).middlewares]
 
 
 def test_the_api_name_answers_404_and_the_old_name_redirects_to_the_settings_site(site, app, routes):
     app_host, api_host = site.settings["APP_HOST"], site.settings["API_HOST"]
-    others = [path for rule, path in routes.items() if rule not in _device_routes(app) | SCREENS_WITHOUT_A_SECRET]
+    served = _device_routes(app) | SCREENS_WITHOUT_A_SECRET
+    others = [path for rule, path in routes.items() if rule not in served]
+    devis = {routes[rule] for rule in DEVIS}
 
     for path in [*others, "/", "/anything"]:
-        assert site.resolve(api_host, path) is None, path
+        assert site.resolve(api_host, path) is None or path in devis, path
         assert site.redirect(site.settings["LEGACY_HOST"], path) == f"https://{app_host}{path}"
 
 

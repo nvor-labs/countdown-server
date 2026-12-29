@@ -20,7 +20,7 @@ from paho.mqtt.client import Client, MQTTv5
 from paho.mqtt.enums import CallbackAPIVersion
 
 from broker.clients.mqtt import MAX_PAYLOAD_BYTES, Publisher
-from broker.services import device_status
+from broker.services import device_status, update_channels
 from scripts import cluster_manifests
 from tests import cluster
 
@@ -288,6 +288,16 @@ def test_each_user_may_do_only_its_own_part(mosquitto, broker, topic):
         assert {re.sub(r"[0-9a-f]{12}", "<id>", message.topic) for message in devi.messages} == {
             "v1/devices/<id>/status"
         }
+
+
+def test_devi_reads_the_update_channels_and_cant_write_one(mosquitto, broker):
+    topic = update_channels.topic(secrets.token_hex(6))
+    broker.publish(topic, b'{"update_channel":"stable"}')
+    assert broker.flush(10)
+
+    with _as(mosquitto.outside, "devi") as devi:
+        _until(lambda: devi.payloads(topic) == [b'{"update_channel":"stable"}'])
+        assert devi.publish(topic, b'{"update_channel":"beta"}') == "Not authorized"
 
 
 @pytest.mark.parametrize(

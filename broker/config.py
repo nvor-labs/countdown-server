@@ -72,6 +72,9 @@ def load(app: Flask) -> None:
     app.config["CREDENTIAL_ENCRYPTION_KEY"] = os.environ["CREDENTIAL_ENCRYPTION_KEY"]
     # Unset (the default) turns GET /api/status/devices off.
     app.config["STATUS_TOKEN"] = os.environ.get("STATUS_TOKEN", "")
+    # The token Devi, the admin's phone app, moves a touchscreen between stable and beta with
+    # (auth.require_admin_or_devi). Unset (the default), only an admin's login does.
+    app.config["DEVI_TOKEN"] = os.environ.get("DEVI_TOKEN", "")
     # The token the providers (the bikes map provider here, and countdown's) call its internal API with
     # (/internal/providers/*, internal_auth.py), shared with them in internal.env. Unset (the default), that API
     # answers 503 to everyone.
