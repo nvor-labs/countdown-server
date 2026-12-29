@@ -21,6 +21,11 @@ An episode's audio and the owner's progress on it are read from NRK as it's aske
 /podcasts/<show>/episodes/<episode>), and the position it reaches is passed back to NRK (PUT .../progress), with the
 owner's NRK session (services/nrk_session.py), which stays here.
 
+A device someone owns asks for an OAuth client of its own in Pocket ID (POST /oauth-client,
+services/oauth_clients.py), with its secret, and from then on sends a short-lived token for that client where it sent
+the secret (auth.authenticate_device). A touchscreen that asks while it waits to be paired isn't told it is paired,
+here or by GET /account, until the client is made.
+
 A device asks which services its owner's account has linked (GET /account, services/accounts.links), as the links
 aren't in its config: a touchscreen's settings then say how to set up one that isn't.
 
@@ -56,6 +61,7 @@ from countdown_api.models import (
     DeviceArrivals,
     DeviceBikes,
     DeviceNotices,
+    DeviceOAuthClient,
     DeviceRegistered,
     DeviceRegistration,
     DeviceWeather,
@@ -84,7 +90,14 @@ from werkzeug.wsgi import FileWrapper
 
 from broker.api_docs import ErrorBody, parsed_json, spec
 from broker.api_docs import Response as Answers
-from broker.auth import hash_secret, require_device_auth, require_device_or_owner, with_retry_after
+from broker.auth import (
+    bearer_of,
+    hash_secret,
+    require_device_auth,
+    require_device_or_owner,
+    require_device_secret,
+    with_retry_after,
+)
 from broker.clients import nrk, spotify, telegram
 from broker.clients.tailscale import KEY_TTL_SECONDS, TailscaleError, TailscaleNotConfiguredError
 from broker.clients.telegram import TelegramError
@@ -100,6 +113,7 @@ from broker.services import (
     device_locks,
     feed,
     nrk_session,
+    oauth_clients,
     panels,
     podcasts,
     registration,
@@ -142,6 +156,8 @@ SAVED_HERE = frozenset(
 # What a PUT sends back as it came and is never saved from it, whatever it says: the update channel, which only an
 # admin sets (routes/admin.py). So a save made before an admin's change, sending the old one, still saves the rest.
 IGNORED_HERE = frozenset({"update_channel"})
+# How soon a device asks for its OAuth client again after Pocket ID couldn't make it, in seconds (Retry-After).
+OAUTH_CLIENT_RETRY_S = 5
 
 
 class Config(RootModel[ConfigResponse]):
@@ -267,6 +283,57 @@ def _screen_of_type(sent: Registration) -> registration.Screen | str:
     if sent.format is None:
         return f"format must be one of {', '.join(FRAME_FORMATS)}"
     return registration.Screen("epaper", sent.width, sent.height, sent.format)
+
+
+def _only_where_clients_are_made(view: Callable[..., ResponseReturnValue]) -> Callable[..., ResponseReturnValue]:
+    """Answer 404 where the server makes no OAuth clients, before the request is looked at, and let nothing be cached.
+
+    Outside the route's auth: a server with no OAuth set up answers as one from before the route did, whatever the
+    secret. Every answer is no-store, a refusal's too. The view's marker as a device route goes with it
+    (functools.wraps copies it), for the tests that go by it (auth.require_device_secret).
+    """
+
+    @functools.wraps(view)
+    def wrapped(*args: object, **kwargs: object) -> ResponseReturnValue:
+        if oauth_clients.enabled():
+            answer = view(*args, **kwargs)
+        else:
+            answer = jsonify(error="this server makes no OAuth clients: carry on with the secret"), 404
+        response = current_app.make_response(answer)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    return wrapped
+
+
+@bp.post("/oauth-client")
+@_only_where_clients_are_made
+@require_device_secret
+@spec.validate(
+    resp=Answers(
+        HTTP_200=DeviceOAuthClient, HTTP_401=ErrorBody, HTTP_404=ErrorBody, HTTP_409=ErrorBody, HTTP_503=ErrorBody
+    )
+)
+def create_oauth_client(device_id: str) -> ResponseReturnValue:
+    """Answer a device someone owns its own OAuth client in Pocket ID (DeviceOAuthClient), making it if it has none.
+
+    The contract's createDeviceOAuthClient. It takes the device's secret alone, never a token, whatever
+    ALLOW_LEGACY_AUTH says: the client is made inside this request with that secret as its own, as only the secret's
+    hash is kept (services/oauth_clients.py). Asking again answers the same client, `screen-` and the device's id,
+    without asking Pocket ID. 404 where the server makes no clients (no OAuth set up), 401 for a missing or unknown
+    secret, 409 while no one owns the device, and 503 with Retry-After when Pocket ID couldn't make the client:
+    nothing is saved, and the next call tries again. Never cached (no-store, every answer), and the secret is never
+    logged.
+    """
+    try:
+        client_id = oauth_clients.client_for(device_id, bearer_of(request.headers.get("Authorization", "")))
+    except oauth_clients.NotPairedError:
+        return jsonify(error="the device isn't paired yet"), 409
+    except oauth_clients.FAILURES as error:
+        # Its text is safe to log (clients/pocket_id.py, oauth.py): what failed and a status, never the secret.
+        current_app.logger.warning("Pocket ID didn't make device %s its OAuth client: %s", device_id, error)
+        return with_retry_after(jsonify(error="Pocket ID couldn't make the client"), OAUTH_CLIENT_RETRY_S), 503
+    return DeviceOAuthClient(client_id=client_id).model_dump(mode="json"), 200
 
 
 @bp.get("/config")
@@ -756,9 +823,12 @@ def account(device_id: str) -> ResponseReturnValue:
 
     The links are the account's, not the device's, so they aren't in its config: with them a touchscreen tells a
     service that's switched off from one never set up. Only whether each is linked; 409 for a device no one has paired.
+
+    A touchscreen takes its first 200 here to mean it is paired. So one whose pairing waits for its OAuth client
+    (oauth_clients.pairing_waits) is a 409 still, though someone owns it.
     """
     device = db.session.get_one(Device, device_id)
-    if device.paired_at is None or device.owner is None:
+    if device.paired_at is None or device.owner is None or oauth_clients.pairing_waits(device) is not None:
         return jsonify(error="the device isn't paired yet"), 409
     return accounts.links(device.owner).model_dump(mode="json"), 200
 

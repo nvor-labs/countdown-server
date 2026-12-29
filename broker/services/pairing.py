@@ -7,6 +7,10 @@ There are two ways in:
   hasn't registered yet by waiting for it. This is the main path.
 - A code: the device shows a short-lived code, which the user enters at /pair (or a link puts in ?code=,
   for the page to send as if typed). It's the fallback for when that redirect doesn't happen.
+
+Either way the device is its owner's from here on. Where the broker makes screens their OAuth clients, a touchscreen
+that is waiting for its own isn't said to be paired yet, to itself or to its owner's phone, until that client is made
+(services/oauth_clients.pairing_waits, which the routes that report a pairing ask). Nothing here waits.
 """
 
 import hashlib
