@@ -1,6 +1,6 @@
 """The internal API of the NRK provider (countdown's, countdown_providers/nrk), at /internal/providers/nrk.
 
-Each route takes require_internal_auth (broker/internal_auth.py).
+Each route takes require_internal_auth (broker/internal_auth.py), as the NRK provider's.
 
 - GET /targets: the devices the provider reads podcasts for, each with its owner and its pinned shows: every
   touchscreen with podcasts on whose owner has NRK linked and may use Podcasts (accounts.may_use_podcasts).
@@ -28,7 +28,7 @@ bp = Blueprint("nrk", __name__, url_prefix="/nrk")
 
 
 @bp.get("/targets")
-@require_internal_auth
+@require_internal_auth("nrk")
 def targets() -> ResponseReturnValue:
     """Answer the touchscreens with podcasts on whose owner has NRK linked and may use Podcasts, with their pins."""
     owners = [owner for owner in nrk_session.owners() if accounts.may_use_podcasts(owner)]
@@ -43,7 +43,7 @@ def targets() -> ResponseReturnValue:
 
 
 @bp.post("/owners/<owner_id>/token")
-@require_internal_auth
+@require_internal_auth("nrk")
 def token(owner_id: str) -> ResponseReturnValue:
     """Answer an access token for the owner's NRK and their NRK id, renewed first if asked to or about to expire."""
     body = request.get_json(silent=True) if request.get_data() else {}

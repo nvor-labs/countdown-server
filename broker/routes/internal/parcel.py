@@ -1,6 +1,6 @@
 """The internal API of the parcel provider (countdown's, countdown_providers/parcel), at /internal/providers/parcel.
 
-Each route takes require_internal_auth (broker/internal_auth.py).
+Each route takes require_internal_auth (broker/internal_auth.py), as the parcel provider's.
 """
 
 from typing import TYPE_CHECKING
@@ -20,7 +20,7 @@ bp = Blueprint("parcel", __name__, url_prefix="/parcel")
 
 
 @bp.get("/targets")
-@require_internal_auth
+@require_internal_auth("parcel")
 def targets() -> ResponseReturnValue:
     """List the screens the provider polls: those showing parcels whose owner has a Parcel API key that decrypts.
 

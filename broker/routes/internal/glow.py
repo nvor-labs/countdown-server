@@ -1,6 +1,6 @@
 """The internal API of the glow provider (countdown's, countdown_providers/glow), at /internal/providers/glow.
 
-Each route takes require_internal_auth (broker/internal_auth.py).
+Each route takes require_internal_auth (broker/internal_auth.py), as the glow provider's.
 """
 
 from typing import TYPE_CHECKING
@@ -21,7 +21,7 @@ bp = Blueprint("glow", __name__, url_prefix="/glow")
 
 
 @bp.get("/targets")
-@require_internal_auth
+@require_internal_auth("glow")
 def get_targets() -> ResponseReturnValue:
     """Return the Glowmarkt accounts the glow provider fetches energy readings with, by device, decrypted.
 
