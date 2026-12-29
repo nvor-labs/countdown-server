@@ -1,12 +1,108 @@
 """The broker's settings, read from the environment into the app's config."""
 
+import json
 import os
 from datetime import timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from .oauth import DEFAULT_SA_TOKEN_PATH
+
 if TYPE_CHECKING:
     from flask import Flask
+
+# What a setting that is on or off may say, in any case.
+_ON = frozenset({"1", "true", "yes"})
+_OFF = frozenset({"0", "false", "no"})
+
+
+def _switch(name: str, *, default: bool) -> bool:
+    """Read a setting that is on or off. Unset or empty it is `default`; anything but a yes or a no fails startup.
+
+    For a switch that mustn't be guessed at: a misspelt `false` would otherwise leave it on, or off, unnoticed.
+    """
+    value = os.environ.get(name, "").strip().lower()
+    if not value:
+        return default
+    if value not in _ON | _OFF:
+        msg = f"{name} must be true or false"
+        raise ValueError(msg)
+    return value in _ON
+
+
+def _provider_clients() -> dict[str, str]:
+    """Read OAUTH_PROVIDER_CLIENTS: each provider's Pocket ID client. Anything but a JSON object of them fails startup.
+
+    A provider left out by a mistake in the JSON would be refused (403) until someone read the logs, so the mistake
+    stops the broker instead. The value isn't quoted: the message says what was wrong with it.
+    """
+    raw = os.environ.get("OAUTH_PROVIDER_CLIENTS", "").strip()
+    if not raw:
+        return {}
+    wanted = 'a JSON object of each provider\'s name to its client ID, like {"glow": "countdown-provider-glow"}'
+    try:
+        clients = json.loads(raw)
+    except ValueError:
+        msg = f"OAUTH_PROVIDER_CLIENTS isn't JSON: it must be {wanted}"
+        raise ValueError(msg) from None
+    if not isinstance(clients, dict):
+        msg = f"OAUTH_PROVIDER_CLIENTS isn't a JSON object: it must be {wanted}"
+        raise ValueError(msg)  # noqa: TRY004 -- a setting's value is wrong, not an argument's type
+    for provider, client_id in clients.items():
+        if not provider or not isinstance(client_id, str) or not client_id:
+            msg = f"OAUTH_PROVIDER_CLIENTS has a name or a client ID that is empty or not a string: it must be {wanted}"
+            raise ValueError(msg)
+    return clients
+
+
+def _load_oauth(app: Flask) -> None:
+    """Read the settings of Pocket ID's OAuth tokens for machines (oauth.py), once POCKET_ID_URL has been read.
+
+    A pod or a screen gets a short-lived access token from Pocket ID, for a client of its own, and sends that as its
+    bearer in place of a shared secret.
+    """
+    # The Pocket ID whose tokens the broker takes, by its address as the tokens' `iss` has it, which is without a slash
+    # at the end. Unset (the default), it takes none: every caller goes on with its secret, and no screen is made a
+    # client.
+    app.config["OAUTH_ISSUER"] = os.environ.get("OAUTH_ISSUER", "").strip().rstrip("/")
+    # Where that Pocket ID publishes the keys its tokens are signed with. Unset (the default), the issuer's own
+    # /.well-known/jwks.json (oauth.verify_token).
+    app.config["OAUTH_JWKS_URL"] = os.environ.get("OAUTH_JWKS_URL", "").strip()
+    # What a token must be made out to (its `aud`) to open the device API: that API as Pocket ID knows it, which a
+    # screen's client, and Devi's, asks for as its `resource`. Unset (the default), no token opens it.
+    app.config["OAUTH_DEVICE_AUDIENCE"] = os.environ.get("OAUTH_DEVICE_AUDIENCE", "").strip()
+    # The same for the internal API (/internal/providers/*, internal_auth.py), which a provider's client asks for.
+    app.config["OAUTH_INTERNAL_AUDIENCE"] = os.environ.get("OAUTH_INTERNAL_AUDIENCE", "").strip()
+    # Which Pocket ID client is each provider's: a JSON object of the provider's name in the contract (its x-provider)
+    # to its client ID, like {"glow": "countdown-provider-glow"}. A provider's routes take a token of its own client
+    # only, so one that isn't named here is refused. Unset (the default), none is named; anything but such an object
+    # stops the broker starting.
+    app.config["OAUTH_PROVIDER_CLIENTS"] = _provider_clients()
+    # Devi's Pocket ID client, whose token moves a touchscreen between stable and beta as DEVI_TOKEN does
+    # (auth.require_admin_or_devi). Unset (the default), no token does.
+    app.config["OAUTH_DEVI_CLIENT_ID"] = os.environ.get("OAUTH_DEVI_CLIENT_ID", "").strip()
+    # Whether what opened the broker before the tokens still does: a paired screen's secret on its routes,
+    # INTERNAL_API_TOKEN and DEVI_TOKEN. On unless set to false, which is for once every caller has a token. Anything
+    # but a true or a false stops the broker starting.
+    app.config["ALLOW_LEGACY_AUTH"] = _switch("ALLOW_LEGACY_AUTH", default=True)
+
+    # The tokens this image asks Pocket ID for itself (oauth.OAuthTokenFetcher), with its pod's ServiceAccount token
+    # and no secret: the broker's, for Pocket ID's admin API (clients/pocket_id.py), and the bikes map provider's, for
+    # the internal API (providers/internal_client.py). That provider runs without the app and reads the same names from
+    # its own environment. OAUTH_TOKEN_URL is Pocket ID's token endpoint and OAUTH_CLIENT_ID the pod's client there.
+    # With either unset (the default) no token is asked for, and the calls go on with POCKET_ID_API_KEY and
+    # INTERNAL_API_TOKEN.
+    app.config["OAUTH_TOKEN_URL"] = os.environ.get("OAUTH_TOKEN_URL", "").strip()
+    app.config["OAUTH_CLIENT_ID"] = os.environ.get("OAUTH_CLIENT_ID", "").strip()
+    # The file the cluster keeps the pod's ServiceAccount token for Pocket ID in (a projected volume).
+    app.config["OAUTH_SA_TOKEN_PATH"] = os.environ.get("OAUTH_SA_TOKEN_PATH", "").strip() or DEFAULT_SA_TOKEN_PATH
+    # What the bikes map provider's token is asked to be for (the request's `resource`): the internal API, as
+    # OAUTH_INTERNAL_AUDIENCE names it here. Unset (the default), Pocket ID makes the token out to the client itself.
+    app.config["OAUTH_AUDIENCE"] = os.environ.get("OAUTH_AUDIENCE", "").strip()
+    # The same for the broker's own token: Pocket ID's admin API, which Pocket ID names by its address and /api.
+    # Unset (the default), that of POCKET_ID_URL.
+    pocket_id_api = f"{app.config['POCKET_ID_URL']}/api" if app.config["POCKET_ID_URL"] else ""
+    app.config["OAUTH_POCKET_ID_AUDIENCE"] = os.environ.get("OAUTH_POCKET_ID_AUDIENCE", "").strip() or pocket_id_api
 
 
 def load(app: Flask) -> None:
@@ -77,6 +173,9 @@ def load(app: Flask) -> None:
     # (/internal/providers/*, internal_auth.py), shared with them in internal.env. Unset (the default), that API
     # answers 503 to everyone.
     app.config["INTERNAL_API_TOKEN"] = os.environ.get("INTERNAL_API_TOKEN", "")
+
+    # Pocket ID's OAuth tokens for machines, which in time replace DEVI_TOKEN, INTERNAL_API_TOKEN and POCKET_ID_API_KEY.
+    _load_oauth(app)
 
     # Tailscale (clients/tailscale.py): a paired touchscreen is handed an auth key to join the admin's tailnet with, so
     # the admin can reach it wherever it lives. The keys are made with an OAuth client of that tailnet, which also

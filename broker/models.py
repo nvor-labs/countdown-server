@@ -60,6 +60,10 @@ class Device(Model):
     serial: Mapped[str | None] = mapped_column(String, index=True)
     # Its Pi's node on the admin's tailnet, by Tailscale's id, as its last health report to say so had it.
     tailscale_node_id: Mapped[str | None] = mapped_column(String, index=True)
+    # Its client in Pocket ID (`screen-<device_id>`), which a token of its own finds it by (auth.authenticate_device).
+    # The broker makes the client when the screen first asks for one after it is paired (POST
+    # /api/devices/oauth-client), with the screen's secret as the client's. None until then, and once it is removed.
+    oauth_client_id: Mapped[str | None] = mapped_column(String, index=True, unique=True)
 
     config: Mapped[DeviceConfig | None] = relationship(back_populates="device", cascade="all, delete-orphan")
     pairing_codes: Mapped[list[PairingCode]] = relationship(back_populates="device", cascade="all, delete-orphan")

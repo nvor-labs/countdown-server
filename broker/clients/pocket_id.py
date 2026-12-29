@@ -134,3 +134,17 @@ def _read_groups(user_id: str) -> frozenset[str]:
     return frozenset(
         name for group in groups if isinstance(group, dict) and isinstance(name := group.get("name"), str) and name
     )
+
+
+def create_oauth_client(client_id: str, name: str, secret: str, audience: str) -> None:
+    """Make the OAuth client `client_id` in Pocket ID, give it `secret` and let it use the API with `audience`.
+
+    `name` is what Pocket ID lists the client as. Safe to repeat: a client that is there already is given the secret
+    and the API all the same, so a call that died halfway is finished by the next one. Raises PocketIdError.
+    """
+    raise NotImplementedError
+
+
+def delete_oauth_client(client_id: str) -> None:
+    """Delete the OAuth client `client_id` from Pocket ID. One that is already gone is fine. Raises PocketIdError."""
+    raise NotImplementedError
