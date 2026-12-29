@@ -378,9 +378,9 @@ def test_devi_moves_a_touchscreen_with_its_token(app, client, devi):
     assert _channel_of(app, device_id) == "beta"
 
 
-@pytest.mark.parametrize("token", ["wrong", "", SECRET])
+@pytest.mark.parametrize("token", ["wrong", "", SECRET, "é", "wrong-é", "devis-own-tokén"])
 def test_another_token_moves_none(app, client, devi, token):
-    """A touchscreen's own secret neither."""
+    """A touchscreen's own secret neither, and one that isn't ASCII is refused like the rest, not an error."""
     device_id = _register(client)
 
     response = devi.put(_channel_url(device_id), json={"update_channel": "beta"}, headers=_auth(token))
