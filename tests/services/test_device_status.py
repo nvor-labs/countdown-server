@@ -24,7 +24,7 @@ DAY_S = 24 * 60 * 60
 
 def _state(**changes):
     report = KioskHealthReport.model_validate({**REPORT, **changes})
-    return device_status.of(report, name="Kitchen", received_at=NOW)
+    return device_status.of(report, name="Kitchen", received_at=NOW, shows_tfl=True)
 
 
 def test_the_state_is_the_layout_devi_reads_and_lapses_after_a_month(app, mqtt):
@@ -42,7 +42,18 @@ def test_the_state_is_the_layout_devi_reads_and_lapses_after_a_month(app, mqtt):
         "vitals": REPORT["vitals"],
         "tailscale_name": "the-max-mix-2.example.ts.net",
         "registry_device_id": "a1b2c3d4e5f6",
+        "shows_tfl": True,
     }
+
+
+def test_a_vital_an_older_tablet_doesnt_send_is_null(app, mqtt):
+    vitals = {key: value for key, value in REPORT["vitals"].items() if key not in ("cpu_percent", "memory_total_mb")}
+
+    with app.app_context():
+        device_status.publish(TABLET, _state(vitals=vitals))
+
+    [(_, payload, _)] = mqtt.sent
+    assert json.loads(payload)["vitals"] == {**vitals, "cpu_percent": None, "memory_total_mb": None}
 
 
 def test_an_empty_message_removes_the_tablet_and_never_lapses(app, mqtt):
