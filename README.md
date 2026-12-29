@@ -102,8 +102,8 @@ request carries as the client's own (`broker/clients/pocket_id.py`, through Pock
 `screen-<device_id>`, so making it twice is making it once: one that is there already is taken, every secret it has is
 dropped, the screen's is set, and the client is let use the screens' API as itself (the API in Pocket ID whose resource
 is `OAUTH_DEVICE_AUDIENCE`). A call that stopped halfway is finished by the next. The broker then keeps the client's ID
-(`devices.oauth_client_id`), and answers it from there when asked again. The phone never has the secret, which is why
-it is the screen that asks. A touchscreen that has asked isn't paired, as far as it or its owner's phone is told,
+(`devices.oauth_client_id`), and a screen that asks again, as one whose client Pocket ID has lost does, gets the same
+client, made afresh. The phone never has the secret, which is why it is the screen that asks. A touchscreen that has asked isn't paired, as far as it or its owner's phone is told,
 until its client is made.
 
 From then on the screen asks Pocket ID's token endpoint (`https://<ID_HOST>/api/oidc/token`) for a token, with

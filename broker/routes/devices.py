@@ -320,10 +320,10 @@ def create_oauth_client(device_id: str) -> ResponseReturnValue:
     The contract's createDeviceOAuthClient. It takes the device's secret alone, never a token, whatever
     ALLOW_LEGACY_AUTH says: the client is made inside this request with that secret as its own, as only the secret's
     hash is kept (services/oauth_clients.py). Asking again answers the same client, `screen-` and the device's id,
-    without asking Pocket ID. 404 where the server makes no clients (no OAuth set up), 401 for a missing or unknown
-    secret, 409 while no one owns the device, and 503 with Retry-After when Pocket ID couldn't make the client:
-    nothing is saved, and the next call tries again. Never cached (no-store, every answer), and the secret is never
-    logged.
+    and puts it right in Pocket ID, where it may have been lost. 404 where the server makes no clients (no OAuth set
+    up), 401 for a missing or unknown secret, 409 while no one owns the device, and 503 with Retry-After when Pocket ID
+    couldn't make the client: nothing is saved, and the next call tries again. Never cached (no-store, every answer),
+    and the secret is never logged.
     """
     try:
         client_id = oauth_clients.client_for(device_id, bearer_of(request.headers.get("Authorization", "")))
