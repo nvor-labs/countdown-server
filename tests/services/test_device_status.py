@@ -40,6 +40,8 @@ def test_the_state_is_the_layout_devi_reads_and_lapses_after_a_month(app, mqtt):
         "version": "2026.12.3",
         "status": REPORT["status"],
         "vitals": REPORT["vitals"],
+        "tailscale_name": "the-max-mix-2.example.ts.net",
+        "registry_device_id": "a1b2c3d4e5f6",
     }
 
 
