@@ -71,11 +71,9 @@ class Device(Model):
     soloist_key: Mapped[SoloistKey | None] = relationship(back_populates="device", cascade="all, delete-orphan")
     # Its people's Spotify sign-ins on their phones, until each is answered (services/spotify_sign_in.py).
     spotify_sign_ins: Mapped[list[SpotifySignIn]] = relationship(back_populates="device", cascade="all, delete-orphan")
-    # The one-time Spotify login code its owner's phone left for it, until it lapses or is taken
-    # (services/spotify_login_code.py).
-    spotify_login_code: Mapped[SpotifyLoginCode | None] = relationship(
-        back_populates="device", cascade="all, delete-orphan"
-    )
+    # The Spotify email and one-time login code its owner's phone left for it, until each lapses or is taken
+    # (services/spotify_login.py).
+    spotify_logins: Mapped[list[SpotifyLogin]] = relationship(back_populates="device", cascade="all, delete-orphan")
     # A touchscreen's setup, once it has reported on it: the step it and its owner's phone both show
     # (services/touchscreen_setup.py).
     setup: Mapped[TouchscreenSetup | None] = relationship(back_populates="device", cascade="all, delete-orphan")
@@ -682,32 +680,34 @@ class SpotifySignIn(Model):
     device: Mapped[Device] = relationship(back_populates="spotify_sign_ins")
 
 
-class SpotifyLoginCode(Model):
-    """A touchscreen's one-time Spotify login code, encrypted at rest (services/spotify_login_code.py).
+class SpotifyLogin(Model):
+    """The email or the one-time code a touchscreen signs its owner in to Spotify with (services/spotify_login.py).
 
-    Spotify's passwordless sign-in sends the owner a six-digit code by email or SMS; they type it into the phone
-    wizard (POST /device/<id>/setup/api/spotify/login-code), and the touchscreen fetches it (GET
-    /api/devices/spotify/login-code) to finish signing a person in, instead of a code to scan. One for each
-    touchscreen, its owner's, which takes the place of any left before. Single-use and short-lived: it leaves the
-    broker only to the touchscreen it was left for, is taken out as it's answered, and is never logged.
+    Spotify's passwordless sign-in takes an email and sends a six-digit code by email or SMS. The owner types each into
+    the phone wizard (POST /device/<id>/setup/api/spotify/login-email and login-code), and the touchscreen fetches it
+    (GET /api/devices/spotify/login-email and login-code) to type into Spotify's page on its own screen. One of each
+    `kind` for each touchscreen, its owner's, which takes the place of any left before. Encrypted at rest and
+    short-lived: it leaves the broker only to the touchscreen it was left for, is taken out as it's answered, and is
+    never logged.
     """
 
-    __tablename__ = "spotify_login_codes"
+    __tablename__ = "spotify_logins"
 
     device_id: Mapped[str] = mapped_column(ForeignKey("devices.device_id", ondelete="CASCADE"), primary_key=True)
-    code_encrypted: Mapped[str] = mapped_column(String)
+    kind: Mapped[str] = mapped_column(String, primary_key=True)
+    value_encrypted: Mapped[str] = mapped_column(String)
     expires_at: Mapped[datetime] = mapped_column(UTCDateTime)
 
-    device: Mapped[Device] = relationship(back_populates="spotify_login_code")
+    device: Mapped[Device] = relationship(back_populates="spotify_logins")
 
     @property
-    def code(self) -> str:
-        """The code, decrypted."""
-        return decrypt(self.code_encrypted)
+    def value(self) -> str:
+        """The email or the code, decrypted."""
+        return decrypt(self.value_encrypted)
 
-    @code.setter
-    def code(self, plaintext: str) -> None:
-        self.code_encrypted = encrypt(plaintext)
+    @value.setter
+    def value(self, plaintext: str) -> None:
+        self.value_encrypted = encrypt(plaintext)
 
 
 class TouchscreenSetup(Model):
@@ -726,6 +726,9 @@ class TouchscreenSetup(Model):
     spotify_client_id: Mapped[str | None] = mapped_column(String)
     spotify_code_challenge: Mapped[str | None] = mapped_column(String)
     spotify_scope: Mapped[str | None] = mapped_column(String)
+    # Whether it signs that person in on its own screen, with what their phone leaves for it (SpotifyLogin), as it
+    # reports.
+    spotify_on_screen: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("0"))
     # When the phone last came back from Spotify with a code, which the touchscreen then takes and exchanges: until
     # it has, the phone waits rather than sign in again.
     spotify_answered_at: Mapped[datetime | None] = mapped_column(UTCDateTime)

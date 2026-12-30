@@ -16,6 +16,8 @@ these not done:
    touchscreen takes Spotify's code, exchanges it with its verifier, and reports that it has (`spotify_signed_in`),
    which is what says this step is done. The touchscreen may meanwhile sign them in on its own screen instead, with a
    sign-in it starts itself (POST /api/devices/spotify/sign-ins) and another verifier: that one is never the phone's.
+   One that does says so (`spotify_on_screen`), and the phone asks for the email and the code it signs in with
+   (services/spotify_login.py) rather than going to Spotify, which it still can.
 3. `soloist_key`: the touchscreen has its one Soloist API key, which the owner pastes on the phone
    (services/soloist.py). One that already has a key skips it.
 4. `soloist_sign_in`: its Soloist has signed in, which the touchscreen reports.
@@ -67,20 +69,15 @@ def report(device: Device, reported: SetupReport) -> None:
     setup = device.setup
     if setup is None:
         setup = device.setup = TouchscreenSetup()
-    sent = reported.model_fields_set
-    if "spotify" in sent and reported.spotify is not None:
+    if reported.spotify is not None:
         setup.spotify_client_id = reported.spotify.client_id
         setup.spotify_code_challenge = reported.spotify.code_challenge
         setup.spotify_scope = reported.spotify.scope
-    if "spotify_signed_in" in sent and reported.spotify_signed_in is not None:
-        setup.spotify_signed_in = reported.spotify_signed_in
-    if "soloist_device" in sent and reported.soloist_device is not None:
-        setup.soloist_device = reported.soloist_device
-    if "soloist_signed_in" in sent and reported.soloist_signed_in is not None:
-        setup.soloist_signed_in = reported.soloist_signed_in
-    if "phone_paired" in sent and reported.phone_paired is not None:
-        setup.phone_paired = reported.phone_paired
-    if "finished" in sent and reported.finished is not None:
+    for fact in ("spotify_on_screen", "spotify_signed_in", "soloist_device", "soloist_signed_in", "phone_paired"):
+        value = getattr(reported, fact)
+        if value is not None:
+            setattr(setup, fact, value)
+    if reported.finished is not None:
         if not reported.finished:
             setup.finished_at = None
         elif setup.finished_at is None:
@@ -110,6 +107,7 @@ def status(device: Device, redirect_uri: str) -> SetupStatus | None:
             else None
         ),
         soloist_device=setup.soloist_device,
+        spotify_on_screen=setup.spotify_on_screen or None,
     )
 
 
@@ -189,7 +187,8 @@ def location_done(device_id: str) -> None:
 def forget(device: Device) -> None:
     """Start the setup of a touchscreen that changes hands over (not committed): what it reported was its last owner's.
 
-    The challenge stays, as it is the touchscreen's own, so its new owner's phone can still go straight to Spotify.
+    The challenge stays, as it is the touchscreen's own, so its new owner's phone can still go straight to Spotify; and
+    so does whether it signs them in on its own screen, which their phone reads as soon as they have paired it.
     """
     setup = device.setup
     if setup is None:

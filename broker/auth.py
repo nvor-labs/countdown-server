@@ -249,6 +249,14 @@ def current_username() -> str | None:
     return request.headers.get(current_app.config["USERNAME_HEADER"], "").strip() or None
 
 
+def current_email() -> str | None:
+    """Return the signed-in user's email, from the header the login proxy sets next to the user id.
+
+    It's only offered to them (setup_api.spotify): it's not their identity (that's current_user). Never logged.
+    """
+    return request.headers.get(current_app.config["EMAIL_HEADER"], "").strip() or None
+
+
 def current_groups() -> frozenset[str]:
     """Return the names of the signed-in user's Pocket ID groups, from the login proxy's header (comma-separated).
 
