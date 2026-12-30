@@ -410,7 +410,9 @@ code).
 The touchscreen reports on its own setup, so that the wizard and its own screen show the same step
 (`services/touchscreen_setup.py`). It reports with `PUT /api/devices/setup`, first as soon as it has registered, with
 the PKCE challenge of its first person's Spotify sign-in, and later whether it signs them in on its own screen
-(`spotify_on_screen`), that it has exchanged the sign-in's code (which ends the Spotify step), that its Soloist has signed in, that its phone is paired over Bluetooth, and that it has
+(`spotify_on_screen`) and that their Spotify email is the one they are signed in here with (`spotify_email_confirmed`),
+that it has exchanged the sign-in's code (which ends the Spotify step), that its Soloist has signed in, that it asks for
+its location ahead of that step's turn (`location_wanted`), that its phone is paired over Bluetooth, and that it has
 finished. The Soloist key step is the touchscreen having its key, so one that already has one skips it. The broker
 works the step out from those and from what it knows itself, and answers it to both at `GET /api/devices/setup` (the
 phone with its owner's login and `?device_id=`). The touchscreen still exchanges Spotify's code itself, with a verifier

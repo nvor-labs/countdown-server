@@ -729,6 +729,9 @@ class TouchscreenSetup(Model):
     # Whether it signs that person in on its own screen, with what their phone leaves for it (SpotifyLogin), as it
     # reports.
     spotify_on_screen: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("0"))
+    # Whether that person has said on it that their Spotify email is the one they are signed in here with, as it
+    # reports: their phone then leaves that email for it without asking.
+    spotify_email_confirmed: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("0"))
     # When the phone last came back from Spotify with a code, which the touchscreen then takes and exchanges: until
     # it has, the phone waits rather than sign in again.
     spotify_answered_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
@@ -739,6 +742,8 @@ class TouchscreenSetup(Model):
     soloist_signed_in: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("0"))
     # When its owner said on the phone where it is, or skipped that.
     location_done_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    # Whether the touchscreen asks for that ahead of its turn, as it reports.
+    location_wanted: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("0"))
     # Whether its owner's phone is paired with it over Bluetooth, and when it finished, as the touchscreen reports.
     phone_paired: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("0"))
     finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime)

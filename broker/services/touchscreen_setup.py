@@ -17,11 +17,14 @@ these not done:
    which is what says this step is done. The touchscreen may meanwhile sign them in on its own screen instead, with a
    sign-in it starts itself (POST /api/devices/spotify/sign-ins) and another verifier: that one is never the phone's.
    One that does says so (`spotify_on_screen`), and the phone asks for the email and the code it signs in with
-   (services/spotify_login.py) rather than going to Spotify, which it still can.
+   (services/spotify_login.py) rather than going to Spotify, which it still can. Once they have said on the
+   touchscreen that the email is the one they are signed in here with (`spotify_email_confirmed`), the phone leaves
+   that one without asking; the touchscreen is never told it.
 3. `soloist_key`: the touchscreen has its one Soloist API key, which the owner pastes on the phone
    (services/soloist.py). One that already has a key skips it.
 4. `soloist_sign_in`: its Soloist has signed in, which the touchscreen reports.
-5. `location`: the owner has said on the phone where it is, or skipped that (`location_done`).
+5. `location`: the owner has said on the phone where it is, or skipped that (`location_done`). The touchscreen can ask
+   for this one ahead of its turn (`location_wanted`), any time after `account`: it is then the step until it is done.
 6. `presence`: the phone is paired over Bluetooth, which the touchscreen reports.
 7. `done`: all of those, or the touchscreen has reported that it finished.
 """
@@ -73,7 +76,15 @@ def report(device: Device, reported: SetupReport) -> None:
         setup.spotify_client_id = reported.spotify.client_id
         setup.spotify_code_challenge = reported.spotify.code_challenge
         setup.spotify_scope = reported.spotify.scope
-    for fact in ("spotify_on_screen", "spotify_signed_in", "soloist_device", "soloist_signed_in", "phone_paired"):
+    for fact in (
+        "spotify_on_screen",
+        "spotify_email_confirmed",
+        "spotify_signed_in",
+        "soloist_device",
+        "soloist_signed_in",
+        "location_wanted",
+        "phone_paired",
+    ):
         value = getattr(reported, fact)
         if value is not None:
             setattr(setup, fact, value)
@@ -108,15 +119,29 @@ def status(device: Device, redirect_uri: str) -> SetupStatus | None:
         ),
         soloist_device=setup.soloist_device,
         spotify_on_screen=setup.spotify_on_screen or None,
+        spotify_email_confirmed=setup.spotify_email_confirmed or None,
+        location_wanted=(step == "location" and _step_in_turn(device, setup) != "location") or None,
+        location_done=setup.location_done_at is not None or None,
     )
 
 
-def step_of(device: Device) -> SetupStep:  # noqa: PLR0911 -- a return per step
-    """Return the step a touchscreen that reports on its setup is at: the first not done (see the module's list)."""
+def step_of(device: Device) -> SetupStep:
+    """Return the step a touchscreen that reports on its setup is at: the first not done (see the module's list).
+
+    Or `location` while the touchscreen asks for it ahead of its turn, once someone owns it.
+    """
     setup = device.setup
     if setup is None:  # pragma: no cover -- callers ask only for one that reports
         msg = "the touchscreen has reported nothing of its setup"
         raise ValueError(msg)
+    step = _step_in_turn(device, setup)
+    if setup.location_wanted and setup.location_done_at is None and step not in {"account", "done"}:
+        return "location"
+    return step
+
+
+def _step_in_turn(device: Device, setup: TouchscreenSetup) -> SetupStep:  # noqa: PLR0911 -- a return per step
+    """Return the first step not done, whatever the touchscreen asks for ahead of its turn."""
     if setup.finished_at is not None:
         return "done"
     if not is_paired_touchscreen(device):
@@ -195,8 +220,10 @@ def forget(device: Device) -> None:
         return
     setup.spotify_answered_at = None
     setup.spotify_signed_in = False
+    setup.spotify_email_confirmed = False
     setup.soloist_signed_in = False
     setup.location_done_at = None
+    setup.location_wanted = False
     setup.phone_paired = False
     setup.finished_at = None
 

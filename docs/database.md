@@ -121,9 +121,11 @@ erDiagram
         datetime spotify_answered_at
         boolean spotify_signed_in
         boolean spotify_on_screen
+        boolean spotify_email_confirmed
         string soloist_device
         boolean soloist_signed_in
         datetime location_done_at
+        boolean location_wanted
         boolean phone_paired
         datetime finished_at
     }

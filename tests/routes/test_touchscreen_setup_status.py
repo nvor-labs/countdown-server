@@ -294,6 +294,42 @@ def test_skipping_the_location_twice_changes_nothing(app, client):
         assert db.session.get_one(TouchscreenSetup, device_id).location_done_at == first
 
 
+def test_a_touchscreen_can_ask_for_its_location_ahead_of_its_turn(app, client):
+    device_id = _registered(app, client)
+    _report(client, TOUCHSCREEN["setup_on_screen_report"])
+    # Not before someone owns it: only its owner's phone can answer.
+    assert _report(client, TOUCHSCREEN["setup_location_wanted_report"]).step == "account"
+    _pair(app, client, device_id)
+    assert _status(client).step == "spotify"
+
+    asked = _report(client, TOUCHSCREEN["setup_location_wanted_report"])
+    assert asked.model_dump(mode="json", exclude_none=True) == TOUCHSCREEN["setup_location_early"]
+    # The step's own calls are open to the phone, and it is back where it was once they have answered.
+    located = client.get(f"/device/{device_id}/setup/api/location", headers={"Sec-Fetch-Site": "same-origin"})
+    assert located.status_code == 200
+    assert _skip(client, device_id).status_code == 204
+    assert client.get(SETUP_URL, headers=_auth()).get_json() == TOUCHSCREEN["setup_location_done_early"]
+
+    # Asked again, it changes nothing: they have said.
+    assert _report(client, TOUCHSCREEN["setup_location_wanted_report"]).step == "spotify"
+
+
+def test_a_touchscreen_can_take_back_that_it_asks_for_its_location(app, client):
+    _following(app, client)
+    assert _report(client, {"location_wanted": True}).step == "location"
+    assert _report(client, {"location_wanted": False}).step == "spotify"
+
+
+def test_a_location_asked_for_early_is_not_asked_for_in_its_turn(app, client, anonymous_client):
+    device_id = _following(app, client)
+    _report(client, {"location_wanted": True})
+    _skip(client, device_id)
+    _key_saved(client, anonymous_client, device_id)
+
+    status = _report(client, TOUCHSCREEN["setup_soloist_report"])
+    assert (status.step, status.location_wanted, status.location_done) == ("presence", None, True)
+
+
 def test_only_its_owner_skips_a_screens_location(app, client, anonymous_client):
     device_id = _following(app, client)
     someone = app.test_client()
@@ -427,6 +463,17 @@ def test_the_phone_is_told_that_the_touchscreen_signs_in_on_its_own_screen(app, 
     assert client.get(SETUP_URL, headers=_auth()).get_json() == {"step": "spotify"}
 
 
+def test_the_phone_is_told_that_the_email_it_has_is_the_right_one(app, client):
+    device_id = _registered(app, client)
+    _report(client, TOUCHSCREEN["setup_on_screen_report"])
+    _pair(app, client, device_id)
+
+    status = _report(client, TOUCHSCREEN["setup_email_confirmed_report"])
+    assert status.model_dump(mode="json", exclude_none=True) == TOUCHSCREEN["setup_email_confirmed"]
+    phone = client.get(SETUP_URL, query_string={"device_id": device_id})
+    assert phone.get_json() == TOUCHSCREEN["setup_email_confirmed"]
+
+
 def test_the_wizard_offers_the_email_its_owner_is_signed_in_with(app, client):
     device_id = _following(app, client)
     email = WIZARD["spotify_target_with_email"]["email"]
@@ -480,6 +527,7 @@ def test_a_touchscreen_that_changes_hands_starts_its_setup_over(app, client, ano
     device_id = _following(app, client)
     _key_saved(client, anonymous_client, device_id)
     _report(client, {"soloist_signed_in": True, "phone_paired": True, "finished": True})
+    _report(client, {"location_wanted": True, "spotify_email_confirmed": True})
     _skip(client, device_id)
 
     with app.app_context():
@@ -491,6 +539,7 @@ def test_a_touchscreen_that_changes_hands_starts_its_setup_over(app, client, ano
         setup = db.session.get_one(TouchscreenSetup, device_id)
         assert (setup.spotify_signed_in, setup.soloist_signed_in, setup.phone_paired) == (False, False, False)
         assert (setup.location_done_at, setup.finished_at, setup.spotify_answered_at) == (None, None, None)
+        assert (setup.location_wanted, setup.spotify_email_confirmed) == (False, False)
         # Its challenge is its own, so its new owner's phone still goes straight to Spotify.
         assert setup.spotify_code_challenge == START["spotify"]["code_challenge"]
     assert _status(client).step == "spotify"
