@@ -34,7 +34,7 @@ and ports) is there, and so are the routes and the access rules; see [Deploying]
 | `redis` | The store shared with countdown. A cache only: nothing on disk. Not published. |
 | `victoria-logs`, `victoria-metrics` | Logs and metrics from every container, the render pool and the screens. What sends the containers', the host's and the render pool's is the cluster's Fluent Bit. |
 | `redis-viewer` | [Redis Insight](https://redis.io/insight/) on the store (dev/QA only; see [Redis](#redis)). |
-| `mosquitto` | The tablets' latest states over MQTT, for Devi (see [Mosquitto](#mosquitto)). |
+| `mosquitto` | The tablets' and the providers' latest states over MQTT, for Devi (see [Mosquitto](#mosquitto)). |
 
 Nothing of this repository runs in Docker.
 
@@ -547,6 +547,14 @@ itself, sends in the background; while Mosquitto is down, the last message of ea
 A `flask devices` command that removes a tablet waits up to 5 seconds for Mosquitto as it ends, and says so if it
 couldn't be reached.
 
+**Topic `v1/providers/bikes-map/state`** has how the bikes map provider is, which it publishes itself after each cycle:
+when that ran and how long it took, how many positions there are (0 is asleep), and how its calls to Protomaps end (the
+list of builds is one, and so is each cut). It never says a position or a URL. countdown's providers do the same, each on
+a topic of its own, so this layout is in the store contract: `ProviderState`. It's retained, QoS 1, and lapses after 7
+days. A cycle that can't get the positions publishes nothing, so the last message stands. The provider does this where
+its own environment has `MQTT_HOST` and `MQTT_PASSWORD`, whatever `MQTT` is, and no cycle waits for Mosquitto or fails
+because of it (`broker/services/provider_state.py`).
+
 ## Other endpoints
 
 - **`/apidoc`** lists every route the broker serves, with its methods, path parameters and its view's docstring, as
@@ -887,14 +895,15 @@ cache can take. It keeps nothing between restarts and can't add other connection
 
 ### Mosquitto
 
-Where `MQTT=true` (dev and production), [Mosquitto](https://mosquitto.org/) keeps [the tablets' latest
-states](#the-tablets-latest-states-for-devi) for Devi. It has two users: `countdown-server`, the broker, may only write
-the tablets' states and update channels, and `devi` may only read them. No one gets in without a password. Their passwords are in OpenBao, as
-the key `password` of `countdown/<environment>/mqtt` and `countdown/<environment>/mqtt-devi`; Devi's has a path of its
-own as Devi, in another namespace of dev's cluster, reads it too. The broker has Devi's as well, as `DEVI_TOKEN`: Devi
-moves a touchscreen to another update channel with it, over HTTP. It runs on the cluster
-(cluster's `countdown/mosquitto.yaml`), with the messages in a volume of its own, saved at each change. They need no
-backup: each tablet's is back with its next report.
+Where `MQTT=true` (dev and production), [Mosquitto](https://mosquitto.org/) keeps [the tablets' and the providers'
+latest states](#the-tablets-latest-states-for-devi) for Devi. It has three users: `countdown-server`, the broker, may
+only write the tablets' states and update channels; `providers`, the bikes map provider and countdown's, may only write
+how each of them is; and `devi` may only read all of it. No one gets in without a password. Their passwords are in
+OpenBao, as the key `password` of `countdown/<environment>/mqtt`, `countdown/<environment>/mqtt-providers` and
+`countdown/<environment>/mqtt-devi`; Devi's has a path of its own as Devi, in another namespace of dev's cluster, reads
+it too. The broker has Devi's as well, as `DEVI_TOKEN`: Devi moves a touchscreen to another update channel with it, over
+HTTP. It runs on the cluster (cluster's `countdown/mosquitto.yaml`), with the messages in a volume of its own, saved at
+each change. They need no backup: each tablet's is back with its next report, and each provider's with its next cycle.
 
 It answers at port 1883 of this host's Tailscale address and on no other:
 `mqtt://devi:<password>@<the host's name on the tailnet>:1883`, without TLS, as Tailscale encrypts it. Devi runs on
@@ -912,8 +921,8 @@ An environment that turns this on (`MQTT` in the broker's environment, in cluste
 1. Its host on the tailnet, so that `ip addr show tailscale0` there has an address.
 2. The access rules above.
 3. The port free there: `sudo ss -ltnp 'sport = :1883'` should list nothing on `0.0.0.0`, `*` or the Tailscale address.
-4. Both passwords in OpenBao, at paths that cloud-stack's `openbao/mapping.tsv` lets the cluster's role read (see
-   [Secrets](#secrets)), and in cluster's `countdown/secrets.yaml`. Mosquitto doesn't start with one missing.
+4. All three passwords in OpenBao, at paths that the cluster's role there may read (see [Secrets](#secrets)), and in
+   cluster's `countdown/secrets.yaml`. Mosquitto doesn't start with one missing.
 
 That Mosquitto runs doesn't show that another host gets through. Ask from dev's
 host, in a container, as Devi is. Each of these should say `Connection Refused: not authorised`:

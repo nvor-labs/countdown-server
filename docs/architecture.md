@@ -11,12 +11,12 @@ it; [the database](database.md) has the tables.
 | **Render pool** | [countdown](https://github.com/nvor-labs/countdown), on the same host | Workers and a ticker. Draws every screen in `v1:render:screens` from its config and panel data in Redis, and writes the frame back to Redis. It never calls the broker. |
 | **countdown's providers** | countdown, on the same host | Fetch TfL, Entur, weather and notice data for the stops and places in the broker's subscriptions, into Redis. And glow (energy), music (Spotify), developer (GitHub), parcel (Parcel) and nrk (NRK podcasts), which need credentials only the broker holds: they ask the broker for them over its internal API (`/internal/providers/*`, `broker/routes/internal`). They moved there from this repository. |
 | **countdown-server** (the broker) | this repository | Device identities, pairing, settings, linked accounts, the configs and subscriptions in Redis, and serving frames. State is one SQLite file, in WAL mode, which only the broker opens ([the database](database.md#one-owner-in-wal-mode)). |
-| **The bikes map provider** | this repository, the broker's image | The Bikes tab's maps, cut from Protomaps' planet build into a volume the broker serves, so it runs here. It asks the broker for the positions over its internal API (`/internal/providers/*`, `broker/routes/internal`): it has no database, no key and none of the broker's other secrets. |
+| **The bikes map provider** | this repository, the broker's image | The Bikes tab's maps, cut from Protomaps' planet build into a volume the broker serves, so it runs here. It asks the broker for the positions over its internal API (`/internal/providers/*`, `broker/routes/internal`): it has no database, no key and none of the broker's other secrets. After each cycle it tells Mosquitto how it is, as countdown's providers do. |
 | **The reverse proxy** | [cluster](https://github.com/nvor-labs/cluster): each environment's Traefik | TLS and routing, and the sign-in gate for browser pages. The routes are there, in `countdown/ingress.yaml`. |
 | **Tinyauth** | cluster | Answers the reverse proxy's forward auth: checks the visitor's Pocket ID login and group against each app's rule, and passes the user on in `Remote-*` headers. |
 | **Pocket ID** | cluster | The passkey-only identity provider, at `id.<domain>`. Users sign in here, with accounts an admin makes beforehand; the broker reads their groups through its API. |
 | **Redis** | cluster (upstream's image) | The store between the broker, the providers and the render pool. A cache: nothing on disk. |
-| **Mosquitto** | cluster (upstream's image) | The MQTT broker that keeps each touchscreen's latest state, which countdown-server publishes, for Devi. |
+| **Mosquitto** | cluster (upstream's image) | The MQTT broker that keeps each touchscreen's latest state, which countdown-server publishes, and each provider's, which it publishes itself, for Devi. |
 | **Devi** | [devi](https://github.com/nvor-labs/devi), on dev's host | Shows the touchscreens live, from Mosquitto, which it reaches at the host's Tailscale address as a user of its own. |
 | **VictoriaLogs, VictoriaMetrics** | cluster (upstream's images) | Logs and metrics from the containers, the render pool and the screens. |
 | **Fluent Bit** | [cluster](https://github.com/nvor-labs/cluster) | Collects the containers' logs and the host's metrics, and relays the render pool's metrics, to the two above. |
@@ -68,6 +68,8 @@ flowchart TB
     API --> PP
     BR -- "tablets' latest states (MQTT)" --> MQ
     MQ -- "over the tailnet" --> DV
+    BP -- "how it is (MQTT)" --> MQ
+    PP -- "how they are (MQTT)" --> MQ
 
     linkStyle 3,5,9,14 stroke:#2f81f7,stroke-width:3px
 ```
@@ -139,7 +141,8 @@ makes it safe for the broker to trust them. The broker has no user table: the Po
 | **Pocket ID's `ENCRYPTION_KEY`** | operator | OpenBao | Encrypts what Pocket ID stores. Never changed after first start. |
 | **`REDIS_PASSWORD`** | operator | OpenBao | Used by everything that talks to Redis, including countdown. |
 | **`MQTT_PASSWORD`** | operator | OpenBao, given to the broker and Mosquitto | Mosquitto's user `countdown-server`, which may only write `v1/devices/+/status` and `v1/devices/+/update-channel`. |
-| **`MQTT_DEVI_PASSWORD`** | operator | OpenBao, given to Mosquitto and Devi | Mosquitto's user `devi`, which may only read `v1/devices/+/status` and `v1/devices/+/update-channel`. |
+| **`MQTT_DEVI_PASSWORD`** | operator | OpenBao, given to Mosquitto and Devi | Mosquitto's user `devi`, which may only read `v1/devices/+/status`, `v1/devices/+/update-channel` and `v1/providers/+/state`. |
+| **`MQTT_PROVIDERS_PASSWORD`** | operator | OpenBao, given to Mosquitto, and to the bikes map provider and countdown's providers as their `MQTT_PASSWORD` | Mosquitto's user `providers`, which may only write `v1/providers/+/state`. |
 | **`LOGS_INGEST_TOKEN`** | operator | OpenBao, given to the cluster's vmauth ([cluster](https://github.com/nvor-labs/cluster)'s `countdown/ingest.yaml`) | Bearer for the ingest paths on `logs.` and `metrics.`. The broker forwards inside the network without it. |
 
 No credential is ever written to Redis: configs carry only flags like `glowmarkt.enabled`, and the providers write only

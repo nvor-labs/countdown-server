@@ -16,13 +16,20 @@ restart would delete every map. For the same reason a cycle whose positions can'
 wrong token, an answer that isn't a list of them) ends before it deletes anything. A cut that fails keeps the map there
 was (if any), and is tried again after RETRY_S rather than on every save. A position says where someone lives: the logs
 only ever count them.
+
+After each cycle it says how it is (services/provider_state.py). The API it's for is Protomaps: asking for the list of
+builds is one call, and so is each cut, however many ranges of the build that reads.
 """
 
 import math
 import os
 import time
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
+
+import requests
+from countdown_api import keys as store_keys
 
 from broker.providers import loop
 from broker.providers.internal_client import InternalApiError
@@ -51,6 +58,8 @@ class BikesMapProvider(ProviderLoop):
     """Keeps a map on disk for every bike-share position, and none for any other."""
 
     label = "Bikes map"
+    provider = "bikes-map"
+    source = store_keys.BIKES
 
     def __init__(  # noqa: PLR0913 -- the clock, the build list and the cut are there for the tests
         self,
@@ -59,7 +68,7 @@ class BikesMapProvider(ProviderLoop):
         root: Path | None = None,
         interval_s: int = INTERVAL_S,
         clock: Callable[[], float] = time.time,
-        latest_build: Callable[[], str] = bikes_map.latest_build,
+        latest_build: Callable[[], str] | None = None,
         cut: Callable[[Path, str, str], None] = bikes_map.cut,
         cli_version: Callable[[], str] = bikes_map.cli_version,
         client: InternalClient | None = None,
@@ -68,7 +77,7 @@ class BikesMapProvider(ProviderLoop):
         super().__init__(store, clock=clock, client=client)
         self.root = root or Path(os.environ.get("BIKES_MAP_ROOT", DEFAULT_ROOT))
         self._interval_s = interval_s
-        self._latest_build = latest_build
+        self._latest_build = latest_build or partial(bikes_map.latest_build, self.calls.watch(requests.get))
         self._cut = cut
         self._cli_version = cli_version
         # When each position's last cut failed, by position: those within RETRY_S wait.
@@ -99,6 +108,7 @@ class BikesMapProvider(ProviderLoop):
         if members is None:
             return 0
         wanted = {bikes_map.file_name(member): member for member in members}
+        self.subscriptions = len(wanted)
         now = self.clock()
         try:
             removed = bikes_map.sweep(self.root, set(wanted), now)
@@ -140,9 +150,12 @@ class BikesMapProvider(ProviderLoop):
             except bikes_map.CutError as error:
                 failed += 1
                 self._failed[member] = self.clock()
+                if error.outcome is not None:
+                    self.calls.count(error.outcome)
                 self.logger.warning("Bikes map: a map couldn't be cut: %s", error)
             else:
                 cut += 1
+                self.calls.count("worked")
                 self._failed.pop(member, None)
         return cut, failed
 

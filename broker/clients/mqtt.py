@@ -1,4 +1,6 @@
-"""The broker's connection to Mosquitto, which keeps the last message of each topic for whoever subscribes.
+"""A connection to Mosquitto, which keeps the last message of each topic for whoever subscribes.
+
+The broker's and the bikes map provider's, each in its own process and as a user of its own.
 
 One connection for the life of the process, made at the first message and made again by itself whenever it is lost. The
 caller never waits for it and never hears of it: `publish` only notes the message, and a thread of the publisher's own
@@ -144,4 +146,4 @@ class Publisher:
         # Once, not at each try.
         if not self._is_down:
             self._is_down = True
-            logger.warning("No connection to Mosquitto (%s); the tablets' states wait for it", why)
+            logger.warning("No connection to Mosquitto (%s); what is published waits for it", why)
