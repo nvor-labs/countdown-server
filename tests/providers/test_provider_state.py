@@ -94,7 +94,7 @@ def builds():
 
 
 @pytest.fixture
-def provider(tmp_path, clock, cli, client, builds):
+def provider(tmp_path, clock, cli, client, builds, monkeypatch):
     provider = BikesMapProvider(
         FakeStore(decode_responses=True),
         root=tmp_path / "maps",
@@ -102,7 +102,7 @@ def provider(tmp_path, clock, cli, client, builds):
         cut=partial(bikes_map.cut, run=cli),
         client=client,
     )
-    provider.publisher = FakeMqtt()
+    monkeypatch.setattr(provider, "publisher", FakeMqtt())
     return provider
 
 
@@ -222,7 +222,10 @@ def test_a_cut_that_failed_is_counted_by_the_status_the_cli_gives(provider, clie
     client.positions = [HOME]
     cli.says(said)
 
-    assert _calls(_after_a_cycle(provider)) == {"worked": 1, counted: 1}
+    state = _after_a_cycle(provider)
+
+    # OK all the same, as the contract has it: one of its calls worked, the list of builds.
+    assert (state.api, _calls(state)) == ("ok", {"worked": 1, counted: 1})
 
 
 def test_a_cut_that_took_too_long_got_no_answer(provider, client, cli):
