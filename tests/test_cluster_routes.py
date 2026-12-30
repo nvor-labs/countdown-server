@@ -280,13 +280,14 @@ def test_an_ingress_is_the_only_way_in_to_the_server(site):
 
 
 def test_the_login_sets_the_headers_the_broker_reads(site, app, monkeypatch):
-    for name in ("AUTH_USER_HEADER", "AUTH_USERNAME_HEADER", "AUTH_GROUPS_HEADER"):
+    for name in ("AUTH_USER_HEADER", "AUTH_USERNAME_HEADER", "AUTH_EMAIL_HEADER", "AUTH_GROUPS_HEADER"):
         monkeypatch.delenv(name, raising=False)
     config.load(app)
     forward_auth = site.middleware("login")["forwardAuth"]
 
     assert set(forward_auth["authResponseHeaders"]) == LOGIN_HEADERS
-    assert {app.config[name] for name in ("USER_HEADER", "USERNAME_HEADER", "GROUPS_HEADER")} <= LOGIN_HEADERS
+    headers = {app.config[name] for name in ("USER_HEADER", "USERNAME_HEADER", "EMAIL_HEADER", "GROUPS_HEADER")}
+    assert headers <= LOGIN_HEADERS
     server = next(c for c in _server(site)["containers"] if c["name"] == SERVER[0])
     assert not [variable["name"] for variable in server["env"] if variable["name"].startswith("AUTH_")]
 

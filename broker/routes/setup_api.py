@@ -4,10 +4,11 @@ The wizard is the-max-mix's single page, served here at /wizard/<tag>/ (services
 from this site with the owner's login. It reads where the setup stands from GET /api/devices/setup?device_id=
 (routes/devices.py) and acts through these, each at the step it belongs to (services/touchscreen_setup.py):
 
-- `spotify`: where to send the phone to sign the touchscreen's first person in to Spotify.
-- `spotify/login-code`: the one-time code Spotify emailed or texted the owner, which they type into the wizard for the
-  touchscreen to fetch and finish a passwordless sign-in with (services/spotify_login_code.py), instead of the code to
-  scan. Left over any left before; never logged.
+- `spotify`: where to send the phone to sign the touchscreen's first person in to Spotify, and the email its owner is
+  signed in here with, to offer as their Spotify account's.
+- `spotify/login-email` and `spotify/login-code`: the owner's Spotify email, and the one-time code Spotify then sends
+  them, for a touchscreen that signs them in on its own screen to fetch (services/spotify_login.py). Each is left over
+  any left before; never logged.
 - `soloist-key`: the touchscreen's one Soloist API key, its owner's, saved over any it had (services/soloist.py). At
   the `soloist_key` step and after the setup alike: a set-up touchscreen with no key sends its owner's phone to the
   wizard's key step alone (pages.soloist_key_page). The key is never logged or shown again.
@@ -46,13 +47,14 @@ from countdown_api.models import (
     SetupSoloistKeyRequest,
     SetupSpotifyTarget,
     SpotifyLoginCodeDeposit,
+    SpotifyLoginEmailDeposit,
 )
 from flask import Blueprint, Response, g, jsonify, url_for
 from pydantic import ConfigDict, RootModel
 
 from broker.api_docs import NOT_JSON, ErrorBody, parsed_json, posted_as_json_from_here, spec
 from broker.api_docs import Response as Schemas
-from broker.auth import View, require_paired_user
+from broker.auth import View, current_email, require_paired_user
 from broker.clients import postcodes_io, weather
 from broker.db import db
 from broker.models import Device, DeviceConfig
@@ -65,7 +67,7 @@ from broker.services import (
     geoip,
     setup_location,
     soloist,
-    spotify_login_code,
+    spotify_login,
     spotify_sign_in,
     touchscreen_setup,
 )
@@ -95,6 +97,14 @@ class LoginCodeBody(SpotifyLoginCodeDeposit):
     model_config = ConfigDict(extra="ignore")
 
     code: str = ""
+
+
+class LoginEmailBody(SpotifyLoginEmailDeposit):
+    """The contract's SpotifyLoginEmailDeposit, but no email is an empty one, which the view refuses (`invalid`)."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    email: str = ""
 
 
 class PositionBody(NearPostcodesRequest):
@@ -193,13 +203,16 @@ def spotify() -> ResponseReturnValue:
 
     The sign-in still open if there is one, else a new one from the challenge the touchscreen reported. `url` is null
     while there is nothing to go to: the touchscreen has reported no challenge yet, or the phone is just back from
-    Spotify and the touchscreen is catching up. 409 `not_at_step` anywhere but at the `spotify` step.
+    Spotify and the touchscreen is catching up. With it, the email the owner is signed in here with, when the login
+    says it. 409 `not_at_step` anywhere but at the `spotify` step.
     """
     if _step() != "spotify":
         return _error("not_at_step", 409)
     device = db.session.get_one(Device, g.device_id)
     sign_in = touchscreen_setup.sign_in_for_phone(device, spotify_sign_in.callback_uri())
-    return {"url": url_for("spotify_sign_in_page.start", id=sign_in) if sign_in is not None else None}
+    url = url_for("spotify_sign_in_page.start", id=sign_in) if sign_in is not None else None
+    email = current_email()
+    return {"url": url, **({"email": email} if email is not None else {})}
 
 
 @bp.post("/soloist-key")
@@ -235,15 +248,34 @@ def deposit_login_code() -> ResponseReturnValue:
 
     The code Spotify emailed or texted them, for the passwordless sign-in the wizard does instead of a code to scan. At
     any step, and after the setup: 204 once kept, over any code left before; 422 `invalid` for what can't be a
-    six-digit code (spotify_login_code.code_from), so the phone asks again; 404 for an e-paper screen, which has no
-    setup. The code is never logged.
+    six-digit code (spotify_login.read), so the phone asks again; 404 for an e-paper screen, which has no setup. The
+    code is never logged.
     """
+    return _deposit_login("code", parsed_json(LoginCodeBody).code)
+
+
+@bp.post("/spotify/login-email")
+@require_paired_user
+@_own_post
+@spec.validate(
+    json=LoginEmailBody, resp=Schemas(HTTP_204=None, HTTP_400=ErrorBody, HTTP_404=ErrorBody, HTTP_422=SetupError)
+)
+def deposit_login_email() -> ResponseReturnValue:
+    """Leave the owner's Spotify email, for the touchscreen to fetch and sign them in with (devices.py).
+
+    Spotify then sends them the code that deposit_login_code takes, and this answers as that does: 422 `invalid` for
+    what can't be an email address. The email is never logged.
+    """
+    return _deposit_login("email", parsed_json(LoginEmailBody).email)
+
+
+def _deposit_login(kind: spotify_login.Kind, typed: str) -> ResponseReturnValue:
     if not soloist.is_paired_touchscreen(db.session.get_one(Device, g.device_id)):
         return jsonify(error="not found"), 404
-    code = spotify_login_code.code_from(parsed_json(LoginCodeBody).code)
-    if code is None:
+    value = spotify_login.read(kind, typed)
+    if value is None:
         return _error("invalid", 422)
-    spotify_login_code.deposit(g.device_id, code)
+    spotify_login.deposit(g.device_id, kind, value)
     return "", 204
 
 
