@@ -151,3 +151,19 @@ def test_a_soloist_key_is_never_answered_to_a_page_not_even_the_apps(app, client
     for answer in (preflight, response):
         assert "Access-Control-Allow-Origin" not in answer.headers
         assert "Access-Control-Allow-Headers" not in answer.headers
+
+
+def test_a_spotify_login_code_is_never_answered_to_a_page_not_even_the_apps(app, client, touchscreen):
+    url = "/api/devices/spotify/login-code"
+    preflight = client.options(
+        url,
+        headers=_from_app(
+            **{"Access-Control-Request-Method": "GET", "Access-Control-Request-Headers": "authorization"}
+        ),
+    )
+    response = client.get(url, headers=_from_app(**_auth()))
+
+    # No CORS headers at all: the touchscreen's own service fetches the code, not a page's script.
+    for answer in (preflight, response):
+        assert "Access-Control-Allow-Origin" not in answer.headers
+        assert "Access-Control-Allow-Headers" not in answer.headers
