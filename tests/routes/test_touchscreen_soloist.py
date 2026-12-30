@@ -1,7 +1,8 @@
 """Test a touchscreen's Spotify Soloist API key: one for each touchscreen, its owner's, saved from the phone wizard.
 
 Soloist runs on the touchscreen's Pi and takes a key at every start. The owner pastes it on their phone in the setup
-wizard's key step (POST /device/<id>/setup/api/soloist-key), during the setup or after it, and the touchscreen asks
+wizard's key step (POST /device/<id>/setup/api/soloist-key), during the setup or after it, or makes it on the
+touchscreen, which saves it itself (PUT /api/devices/soloist/key), and the touchscreen asks
 whether it has one (GET /api/devices/soloist) and for the key itself (GET /api/devices/soloist/key). A touchscreen is
 only ever sent the key saved for it, as registering a device is open to anyone.
 """
@@ -92,6 +93,42 @@ def test_the_codes_and_the_peoples_keys_are_gone(app, client):
 
 
 # --- saving it --------------------------------------------------------------------------------------
+
+
+def _save_from_the_touchscreen(client, key=KEY, secret=SECRET):
+    return client.put(KEY_URL, json={"api_key": key}, headers=_auth(secret))
+
+
+def test_the_touchscreen_saves_a_key_made_on_its_own_screen(app, client, caplog):
+    device_id = _paired(app, client)
+    _saved(client, device_id, "the-key-from-the-phone")
+
+    with caplog.at_level(logging.DEBUG):
+        saved = _save_from_the_touchscreen(client, f" {KEY}\n")
+
+    assert (saved.status_code, saved.get_data()) == (204, b"")
+    assert _key(client).get_json() == TOUCHSCREEN["soloist_key"]
+    assert KEY not in caplog.text
+
+
+def test_a_touchscreen_saves_no_key_that_cant_be_one(app, client):
+    _paired(app, client)
+
+    for key in ("", " ", "two words", "k" * (soloist.MAX_KEY + 1), "nøkkel"):
+        assert _save_from_the_touchscreen(client, key).status_code == 400
+    assert client.put(KEY_URL, json={"key": KEY}, headers=_auth()).status_code == 400
+
+    assert _has_key(client) is False
+
+
+def test_only_a_paired_touchscreen_saves_its_own_key(app, client):
+    _registered(app, client)
+    assert _save_from_the_touchscreen(client).status_code == 409
+    epaper = TOUCHSCREEN["epaper_registration"]["secret"]
+    assert _register(client, TOUCHSCREEN["epaper_registration"]).status_code == 201
+    assert _save_from_the_touchscreen(client, secret=epaper).status_code == 409
+    assert client.put(KEY_URL, json={"api_key": KEY}).status_code == 401
+    assert _save_from_the_touchscreen(client, secret="not-the-devices-secret").status_code == 401
 
 
 def test_a_touchscreen_with_no_key_says_so(app, client):

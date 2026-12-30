@@ -143,7 +143,8 @@ makes it in their Spotify for Developers dashboard and pastes it on their phone,
 (`POST /device/<id>/setup/api/soloist-key`, below): during the setup, or after it from the code the touchscreen shows
 when it has none, which opens **`/device/<id>/soloist-key`** behind the login. That page sends the phone to the
 wizard's key step alone (`/wizard/<tag>/?device=<id>&step=soloist_key`), waiting for the wizard as the setup does, or
-says the touchscreen already has a key. A new key replaces the one it had. The key is stored encrypted and never
+says the touchscreen already has a key. Or they make it in a browser on the touchscreen itself, which saves it
+(`PUT /api/devices/soloist/key`). A new key replaces the one it had. The key is stored encrypted and never
 shown again.
 
 - **`GET /api/devices/soloist`** answers whether the touchscreen has its key saved (`SoloistKeyStatus`), never the
@@ -151,8 +152,10 @@ shown again.
 - **`GET /api/devices/soloist/key`** answers the key (`SoloistApiKey`), the one saved key the broker sends out.
   `Cache-Control: no-store`, and never answered to a web page, the touchscreen's own included (no CORS headers,
   broker/cors.py): its local service asks for it, not its page. `404` with none saved.
+- **`PUT /api/devices/soloist/key`** saves the key (`SoloistApiKey`) its owner made on the touchscreen: `204`, or `400`
+  for what can't be one. Its local service sends it too.
 
-A touchscreen is only ever sent the key saved for it, so a device anyone registers gets no one else's. Both are a
+A touchscreen is only ever sent the key saved for it, so a device anyone registers gets no one else's. All three are a
 `409` for a device that isn't a paired touchscreen. A touchscreen that changes hands or is unpaired loses its key. A
 key the touchscreen was already sent it still has: its owner revokes it in their Spotify for Developers dashboard.
 

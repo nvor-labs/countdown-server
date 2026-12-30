@@ -3,9 +3,10 @@
 Spotify Soloist runs on a touchscreen's Pi and takes an API key at every start. The touchscreen has one key, which its
 owner makes in their Spotify for Developers dashboard and pastes on their phone, in the setup wizard's key step
 (routes/setup_api.py): during the setup, or after it from the code the touchscreen shows when it has none
-(pages.soloist_key_page). Its Soloist daemon plays for each of its people with that one key.
+(pages.soloist_key_page). Or they make it in a browser on the touchscreen itself, which then saves it
+(PUT /api/devices/soloist/key). Its Soloist daemon plays for each of its people with that one key.
 
-1. The owner's phone saves the key (save), over any the touchscreen had.
+1. The owner's phone, or the touchscreen, saves the key (save), over any the touchscreen had.
 2. The touchscreen sees it has one (has_key) and asks for it when it starts Soloist (key_of).
 
 A touchscreen is only ever sent the key saved for it, so a device anyone registers gets no one else's. The key goes

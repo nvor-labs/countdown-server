@@ -35,8 +35,9 @@ the account's link (GET /spotify/token); the refresh token and the app's secret 
 A touchscreen's people sign in to Spotify on their phones (POST /spotify/sign-ins, GET /spotify/sign-ins/<id>,
 services/spotify_sign_in.py): the touchscreen shows a code to scan and is handed Spotify's code once the phone is back.
 
-A paired touchscreen has one Spotify Soloist API key, its owner's, pasted in the phone wizard: it asks whether it has
-one (GET /soloist) and for the key itself when it starts Soloist (GET /soloist/key, services/soloist.py).
+A paired touchscreen has one Spotify Soloist API key, its owner's, pasted in the phone wizard or made on its own screen,
+which it then saves itself (PUT /soloist/key): it asks whether it has one (GET /soloist) and for the key itself when it
+starts Soloist (GET /soloist/key, services/soloist.py).
 
 A paired touchscreen joins the admin's tailnet with an auth key made for it (POST /tailscale/key,
 clients/tailscale.py): the OAuth client the keys are made with stays here.
@@ -647,6 +648,25 @@ def soloist_key(device_id: str) -> ResponseReturnValue:
         current_app.logger.warning("A saved Soloist API key won't decrypt; it has to be saved again")
         return jsonify(error="no Soloist API key saved"), 404
     return SoloistApiKey(api_key=key).model_dump(mode="json"), 200, {"Cache-Control": "no-store"}
+
+
+@bp.put("/soloist/key")
+@require_device_auth
+@spec.validate(json=SoloistApiKey, resp=Answers(HTTP_204=None, HTTP_400=ErrorBody, HTTP_409=ErrorBody))
+def save_soloist_key(device_id: str) -> ResponseReturnValue:
+    """Save the paired touchscreen's Soloist API key (SoloistApiKey), over any it had: its owner made it on its screen.
+
+    As the phone wizard saves one (setup_api.soloist_key), with the touchscreen's own login instead of its owner's, and
+    a setup at the key's step moves on. 400 for what can't be a key (soloist.key_from), and 409 for a device no one has
+    paired yet or an e-paper screen. Never logged, and never answered to a web page (broker/cors.py).
+    """
+    if (refusal := _soloist_touchscreen(device_id)) is not None:
+        return refusal
+    key = soloist.key_from(parsed_json(SoloistApiKey).api_key)
+    if key is None:
+        return jsonify(error="that can't be a Soloist API key"), 400
+    soloist.save(device_id, key)
+    return "", 204
 
 
 @bp.post("/tailscale/key")
