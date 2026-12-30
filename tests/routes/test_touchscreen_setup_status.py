@@ -412,6 +412,34 @@ def test_a_refused_sign_in_on_a_touchscreen_that_takes_no_part_ends_as_before(ap
     assert "Try again" not in html
 
 
+def test_the_phone_is_told_that_the_touchscreen_signs_in_on_its_own_screen(app, client):
+    device_id = _registered(app, client)
+    _report(client, START)
+    assert _report(client, TOUCHSCREEN["setup_on_screen_report"]).spotify_on_screen
+
+    # Pairing starts the rest of its setup over, but its new owner's phone reads this one at once.
+    _pair(app, client, device_id)
+    phone = client.get(SETUP_URL, query_string={"device_id": device_id})
+    assert phone.get_json() == TOUCHSCREEN["setup_on_screen"]
+
+    # Left out for one that doesn't, as it was before it said.
+    _report(client, {"spotify_on_screen": False})
+    assert client.get(SETUP_URL, headers=_auth()).get_json() == {"step": "spotify"}
+
+
+def test_the_wizard_offers_the_email_its_owner_is_signed_in_with(app, client):
+    device_id = _following(app, client)
+    email = WIZARD["spotify_target_with_email"]["email"]
+
+    client.environ_base["HTTP_REMOTE_EMAIL"] = email
+    answer = _api(client, device_id, "spotify").get_json()
+
+    SetupSpotifyTarget.model_validate(answer)
+    assert answer["email"] == email
+    # Only the wizard's own call says it, never the status the touchscreen reads too.
+    assert email not in client.get(SETUP_URL, headers=_auth()).get_data(as_text=True)
+
+
 def test_spotify_ends_only_when_the_touchscreen_says_it_has_signed_in(app, client, anonymous_client):
     device_id = _following(app, client)
     _signed_in(client, anonymous_client, device_id)

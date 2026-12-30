@@ -409,8 +409,8 @@ code).
 
 The touchscreen reports on its own setup, so that the wizard and its own screen show the same step
 (`services/touchscreen_setup.py`). It reports with `PUT /api/devices/setup`, first as soon as it has registered, with
-the PKCE challenge of its first person's Spotify sign-in, and later that it has exchanged that sign-in's code (which
-ends the Spotify step), that its Soloist has signed in, that its phone is paired over Bluetooth, and that it has
+the PKCE challenge of its first person's Spotify sign-in, and later whether it signs them in on its own screen
+(`spotify_on_screen`), that it has exchanged the sign-in's code (which ends the Spotify step), that its Soloist has signed in, that its phone is paired over Bluetooth, and that it has
 finished. The Soloist key step is the touchscreen having its key, so one that already has one skips it. The broker
 works the step out from those and from what it knows itself, and answers it to both at `GET /api/devices/setup` (the
 phone with its owner's login and `?device_id=`). The touchscreen still exchanges Spotify's code itself, with a verifier
@@ -422,7 +422,10 @@ contract's, which the-max-mix's wizard is written against too: countdown-api's `
 `/device/{device_id}/setup/`, which include the waiting page's `setup/wizard`, and the `Setup…` schemas), with an
 example of each in its fixture `setup_wizard.json`. The routes are declared with the contract's models, and their tests
 check the answers against those examples, so the bodies are described there and not here. What the calls are for: `spotify`
-answers where to sign in (a sign-in made from the reported challenge); `soloist-key` saves the touchscreen's one key,
+answers where to sign in (a sign-in made from the reported challenge), and the owner's email from the login
+(`Remote-Email`) to offer as their Spotify account's; `spotify/login-email` and `spotify/login-code` leave that email and
+the code Spotify then sends for a touchscreen that signs them in on its own screen, which fetches each once
+(`GET /api/devices/spotify/login-email` and `login-code`, `services/spotify_login.py`); `soloist-key` saves the touchscreen's one key,
 over any it had, during the setup or after it; and `location/...` is where the touchscreen is. There the
 phone posts the position its browser found (`near`) for the UK postcodes nearest, or in the US the ZIP code it is in
 and then the nearest, never an office building's; or the owner types a UK or Norwegian postcode, or a US ZIP code

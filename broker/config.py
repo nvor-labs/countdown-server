@@ -126,6 +126,8 @@ def load(app: Flask) -> None:
     app.config["USER_HEADER"] = os.environ.get("AUTH_USER_HEADER", "Remote-Sub")
     # The header with the signed-in user's name, which is only shown.
     app.config["USERNAME_HEADER"] = os.environ.get("AUTH_USERNAME_HEADER", "Remote-Name")
+    # The header with the signed-in user's email, which the phone wizard offers as their Spotify account's.
+    app.config["EMAIL_HEADER"] = os.environ.get("AUTH_EMAIL_HEADER", "Remote-Email")
     # The header with the signed-in user's Pocket ID groups (their names, comma-separated), from the same proxy.
     app.config["GROUPS_HEADER"] = os.environ.get("AUTH_GROUPS_HEADER", "Remote-Groups")
 
