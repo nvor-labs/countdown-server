@@ -365,6 +365,41 @@ def test_a_refused_sign_in_can_be_tried_again_from_the_phone(app, client, anonym
     assert _to_spotify(client, device_id) != sign_in
 
 
+def _own_sign_in(client):
+    """Have the touchscreen start a sign-in of its own, with a verifier it has not reported; return its id."""
+    asked = {**TOUCHSCREEN["spotify_sign_in_request"], "code_challenge": "o" * 43}
+    assert asked["code_challenge"] != START["spotify"]["code_challenge"]
+    return client.post(SIGN_INS_URL, json=asked, headers=_auth()).get_json()["id"]
+
+
+def test_a_sign_in_the_touchscreen_started_itself_is_not_the_phones(app, client):
+    device_id = _following(app, client)
+
+    own = _own_sign_in(client)
+
+    # The status names only a sign-in the touchscreen can finish with the verifier it reported, whichever is newer.
+    assert _status(client) == SetupStatus(step="spotify")
+    phones = _to_spotify(client, device_id)
+    assert phones != own
+    assert _own_sign_in(client) != own
+    assert _status(client).spotify_sign_in.id == phones
+
+
+@pytest.mark.parametrize(
+    ("answer", "says"), [({"code": CODE}, "You're signed in"), ({"error": "access_denied"}, "didn't sign you in")]
+)
+def test_a_sign_in_the_touchscreen_started_itself_ends_where_it_was_opened(app, client, anonymous_client, answer, says):
+    device_id = _following(app, client)
+
+    page = anonymous_client.get(CALLBACK_URL, query_string={"state": _own_sign_in(client), **answer})
+
+    # Not sent on to the phone's wizard, which would ask whoever is at the touchscreen to sign in to Countdown.
+    assert page.status_code == 200
+    html = page.get_data(as_text=True)
+    assert says in html
+    assert f"/device/{device_id}/setup" not in html
+
+
 def test_a_refused_sign_in_on_a_touchscreen_that_takes_no_part_ends_as_before(app, client, anonymous_client):
     device_id = _registered(app, client)
     _pair(app, client, device_id)

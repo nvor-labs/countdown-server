@@ -11,7 +11,8 @@
 4. The touchscreen asks for it (take), once, and exchanges the code at Spotify with its own verifier.
 
 A touchscreen being set up reports its first sign-in's challenge ahead of time, and the broker makes that sign-in
-itself when its owner's phone gets there (services/touchscreen_setup.py); the rest is the same.
+itself when its owner's phone gets there (services/touchscreen_setup.py); the rest is the same. It can also start one
+of its own meanwhile, which it opens on its own screen.
 
 The server never sees the verifier or a token: what it keeps for a sign-in is no use without the touchscreen. An id is
 32 random hex digits that last ten minutes, so it can't be guessed, and all it lets anyone do is sign in to Spotify
@@ -111,8 +112,8 @@ def authorize_url(sign_in: SpotifySignIn) -> str:
     return f"{LOGOUT_URL}?{urlencode({'continue': authorize})}" if sign_in.someone_new else authorize
 
 
-def finish(state: str, code: str, error: str) -> str | None:
-    """Keep Spotify's code, or its error, for the sign-in `state` names, and return its touchscreen's device id.
+def finish(state: str, code: str, error: str) -> tuple[str, str] | None:
+    """Keep Spotify's code, or its error, for the sign-in `state` names; return its device id and code challenge.
 
     None if there's no open sign-in for it.
     """
@@ -124,9 +125,10 @@ def finish(state: str, code: str, error: str) -> str | None:
         sign_in.error = error
     else:
         sign_in.code = code
-    device_id = sign_in.device_id
+    # Read before the commit: the touchscreen may take the sign-in, which deletes it, right after.
+    finished = (sign_in.device_id, sign_in.code_challenge)
     db.session.commit()
-    return device_id
+    return finished
 
 
 def take(device_id: str, sign_in_id: str) -> tuple[Status, str | None] | None:
