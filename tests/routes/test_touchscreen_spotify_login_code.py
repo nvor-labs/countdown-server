@@ -93,7 +93,14 @@ def test_the_deposit_needs_the_owners_login_from_the_sites_own_page(app, client,
         == 401
     )
     # Signed in, but a POST that didn't come from this site's own page.
-    assert client.post(f"/device/{device_id}/setup/api/spotify/login-code", json={"code": CODE}).status_code == 400
+    assert (
+        client.post(
+            f"/device/{device_id}/setup/api/spotify/login-code",
+            json={"code": CODE},
+            headers={"Sec-Fetch-Site": "cross-site"},
+        ).status_code
+        == 400
+    )
     # Not one of the signed-in person's devices.
     assert _deposit(client, "ffffffffffff").status_code == 404
 
@@ -134,9 +141,10 @@ def test_depositing_again_replaces_the_code(app, client):
     _deposit(client, device_id)
     assert _deposit(client, device_id, "654321").status_code == 204
 
-    assert _fetch(client).get_json() == {"code": "654321"}
+    # Replaced, not added alongside: one row, holding the newer code, until a fetch consumes it.
     with app.app_context():
         assert len(db.session.scalars(db.select(LoginCodeRow)).all()) == 1
+    assert _fetch(client).get_json() == {"code": "654321"}
 
 
 def test_the_code_is_encrypted_at_rest_and_never_logged(app, client, caplog):
