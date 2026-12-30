@@ -33,6 +33,7 @@ from broker.services import (
     render_screens,
     screen_defaults,
     soloist,
+    spotify_login_code,
     touchscreen_setup,
 )
 
@@ -102,8 +103,10 @@ def _pair(device: Device, user: str) -> str | None:
     previous = device.owner
     device.owner = user
     if previous != user:
-        # Its Soloist key was its last owner's, not the new owner's, and its setup starts over for them.
+        # Its Soloist key and any one-time Spotify login code were its last owner's, not the new owner's, and its
+        # setup starts over for them.
         soloist.forget(device)
+        spotify_login_code.forget(device)
         touchscreen_setup.forget(device)
         # And the wizard it was set up with: the pairing that follows says which it runs now.
         device.wizard_tag = None

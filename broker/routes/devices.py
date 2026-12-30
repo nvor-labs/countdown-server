@@ -34,6 +34,8 @@ the account's link (GET /spotify/token); the refresh token and the app's secret 
 
 A touchscreen's people sign in to Spotify on their phones (POST /spotify/sign-ins, GET /spotify/sign-ins/<id>,
 services/spotify_sign_in.py): the touchscreen shows a code to scan and is handed Spotify's code once the phone is back.
+Or its owner does Spotify's passwordless email/SMS code login on the phone wizard, which leaves the one-time code for
+the touchscreen to fetch and finish the sign-in with (GET /spotify/login-code, services/spotify_login_code.py).
 
 A paired touchscreen has one Spotify Soloist API key, its owner's, pasted in the phone wizard or made on its own screen,
 which it then saves itself (PUT /soloist/key): it asks whether it has one (GET /soloist) and for the key itself when it
@@ -78,6 +80,7 @@ from countdown_api.models import (
     SoloistApiKey,
     SoloistKeyStatus,
     SpotifyAccessToken,
+    SpotifyLoginCode,
     SpotifySignIn,
     SpotifySignInRequest,
     SpotifySignInResult,
@@ -126,6 +129,7 @@ from broker.services import (
     renderer_config,
     replacement,
     soloist,
+    spotify_login_code,
     spotify_sign_in,
     touchscreen_setup,
 )
@@ -864,6 +868,26 @@ def get_spotify_sign_in(device_id: str, id: str) -> ResponseReturnValue:  # noqa
         error=answer if status == "failed" else None,
     )
     return result.model_dump(mode="json", exclude_none=True), 200, {"Cache-Control": "no-store"}
+
+
+@bp.get("/spotify/login-code")
+@require_device_auth
+@spec.validate(resp=Answers(HTTP_200=SpotifyLoginCode, HTTP_404=ErrorBody, HTTP_409=ErrorBody))
+def get_spotify_login_code(device_id: str) -> ResponseReturnValue:
+    """Answer a paired touchscreen the one-time Spotify login code its owner left (SpotifyLoginCode), and take it out.
+
+    The code Spotify emailed or texted the owner, which they typed into the phone wizard
+    (setup_api.deposit_login_code): the touchscreen finishes signing a person in to Spotify with it, instead of a code
+    to scan. Single-use and answered once, so a second ask is a 404; the touchscreen polls while it waits. Never cached
+    (no-store), never logged, and never answered to a web page (broker/cors.py). 404 while none is waiting, and 409 for
+    a device no one has paired yet or an e-paper screen.
+    """
+    if not soloist.is_paired_touchscreen(db.session.get_one(Device, device_id)):
+        return jsonify(error="only a paired touchscreen has a Spotify login code"), 409
+    code = spotify_login_code.take(device_id)
+    if code is None:
+        return jsonify(error="no Spotify login code waiting"), 404
+    return SpotifyLoginCode(code=code).model_dump(mode="json"), 200, {"Cache-Control": "no-store"}
 
 
 @bp.get("/setup")

@@ -29,10 +29,18 @@ PATHS = frozenset(
 # The device routes no web page is answered, the app's included. One asks Claude with the server's key, which the
 # touchscreen's own service does. One sends a touchscreen's Soloist API key, which
 # Spotify says never to put in a client-side app: the touchscreen's own service asks for it and hands it to Soloist, and
-# saves one made on its screen. The
+# saves one made on its screen. One sends the one-time Spotify login code the owner left, which the touchscreen's own
+# service fetches and signs in with. The
 # other sends a Tailscale auth key, which the touchscreen's root service asks for and passes to `tailscale up`.
 # With no CORS headers a browser fails the preflight, so the page's script never sees the answer.
-NOT_FOR_PAGES = frozenset({"/api/devices/claude/v1/messages", "/api/devices/soloist/key", "/api/devices/tailscale/key"})
+NOT_FOR_PAGES = frozenset(
+    {
+        "/api/devices/claude/v1/messages",
+        "/api/devices/soloist/key",
+        "/api/devices/spotify/login-code",
+        "/api/devices/tailscale/key",
+    }
+)
 
 ALLOW_METHODS = "GET, POST, PUT, DELETE, OPTIONS"
 # Range and the first three exposed are for the Bikes tab's map (getBikesMap), which a PMTiles reader reads in byte
