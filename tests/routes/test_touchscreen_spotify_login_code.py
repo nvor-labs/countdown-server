@@ -99,7 +99,7 @@ def test_the_deposit_needs_the_owners_login_from_the_sites_own_page(app, client,
             json={"code": CODE},
             headers={"Sec-Fetch-Site": "cross-site"},
         ).status_code
-        == 400
+        == 403
     )
     # Not one of the signed-in person's devices.
     assert _deposit(client, "ffffffffffff").status_code == 404
