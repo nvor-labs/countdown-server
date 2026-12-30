@@ -14,7 +14,8 @@ these not done:
 2. `spotify`: its first person has signed in to Spotify on the phone. The broker makes the sign-in from the reported
    challenge when the phone gets there (`sign_in_for_phone`), so the phone doesn't wait for the touchscreen to ask. The
    touchscreen takes Spotify's code, exchanges it with its verifier, and reports that it has (`spotify_signed_in`),
-   which is what says this step is done.
+   which is what says this step is done. The touchscreen may meanwhile sign them in on its own screen instead, with a
+   sign-in it starts itself (POST /api/devices/spotify/sign-ins) and another verifier: that one is never the phone's.
 3. `soloist_key`: the touchscreen has its one Soloist API key, which the owner pastes on the phone
    (services/soloist.py). One that already has a key skips it.
 4. `soloist_sign_in`: its Soloist has signed in, which the touchscreen reports.
@@ -96,7 +97,7 @@ def status(device: Device, redirect_uri: str) -> SetupStatus | None:
     if setup is None:
         return None
     step = step_of(device)
-    sign_in = _open_sign_in(device.device_id, unanswered=False) if step == "spotify" else None
+    sign_in = _open_sign_in(setup, unanswered=False) if step == "spotify" else None
     return SetupStatus(
         step=step,
         spotify_sign_in=(
@@ -148,12 +149,21 @@ def sign_in_for_phone(device: Device, redirect_uri: str) -> str | None:
     answered = setup.spotify_answered_at
     if answered is not None and datetime.now(UTC) - answered < ANSWER_WAIT:
         return None
-    sign_in = _open_sign_in(device.device_id, unanswered=True)
+    sign_in = _open_sign_in(setup, unanswered=True)
     if sign_in is None:
         sign_in = spotify_sign_in.start(
             device, setup.spotify_client_id, setup.spotify_code_challenge, setup.spotify_scope, redirect_uri
         )
     return sign_in.id
+
+
+def is_own_sign_in(device_id: str, code_challenge: str) -> bool:
+    """Whether a sign-in with that challenge is one the touchscreen opened on its own screen, not its owner's phone's.
+
+    False for a touchscreen that has reported no challenge: all its sign-ins are for a phone.
+    """
+    setup = db.session.get(TouchscreenSetup, device_id)
+    return setup is not None and setup.spotify_code_challenge not in {None, code_challenge}
 
 
 def spotify_answered(device_id: str, *, signed_in: bool) -> None:
@@ -192,10 +202,16 @@ def forget(device: Device) -> None:
     setup.finished_at = None
 
 
-def _open_sign_in(device_id: str, *, unanswered: bool) -> SpotifySignIn | None:
-    """Return the touchscreen's newest Spotify sign-in that hasn't lapsed; with `unanswered`, only one still waiting."""
+def _open_sign_in(setup: TouchscreenSetup, *, unanswered: bool) -> SpotifySignIn | None:
+    """Return the phone's newest Spotify sign-in that hasn't lapsed; with `unanswered`, only one still waiting.
+
+    The phone's are those with the challenge the touchscreen reported. One it started itself has another, and its code
+    is given once: named to it as the phone's, it could take that code with the wrong verifier, which Spotify refuses.
+    """
     query = select(SpotifySignIn).where(
-        SpotifySignIn.device_id == device_id, SpotifySignIn.expires_at >= datetime.now(UTC)
+        SpotifySignIn.device_id == setup.device_id,
+        SpotifySignIn.code_challenge == setup.spotify_code_challenge,
+        SpotifySignIn.expires_at >= datetime.now(UTC),
     )
     if unanswered:
         query = query.where(SpotifySignIn.code.is_(None), SpotifySignIn.error.is_(None))

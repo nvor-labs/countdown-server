@@ -31,15 +31,19 @@ def callback() -> ResponseReturnValue:
     """Keep what Spotify answered for the sign-in its state names, and tell the person they can close the page.
 
     A touchscreen still being set up sends its owner's phone on to its next step instead
-    (services/touchscreen_setup.py), and one refused there is offered another go.
+    (services/touchscreen_setup.py), and one refused there is offered another go. A sign-in the touchscreen opened on
+    its own screen ends here: the next step is the phone's.
     """
     state = request.args.get("state", "").strip()
     code = request.args.get("code", "").strip()
     error = request.args.get("error", "").strip()
-    device_id = spotify_sign_in.finish(state, code, error)
-    if device_id is None:
+    finished = spotify_sign_in.finish(state, code, error)
+    if finished is None:
         return render_template("spotify_sign_in.html", spent=True)
-    setting_up = touchscreen_setup.in_setup(device_id)
+    device_id, code_challenge = finished
+    setting_up = touchscreen_setup.in_setup(device_id) and not touchscreen_setup.is_own_sign_in(
+        device_id, code_challenge
+    )
     touchscreen_setup.spotify_answered(device_id, signed_in=not error)
     if not error and setting_up:
         return redirect(url_for("pages.phone_setup", device_id=device_id))
