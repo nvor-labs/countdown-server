@@ -423,6 +423,8 @@ def test_a_cut_runs_the_cli_on_the_area_round_the_position_from_zoom_12(root):
     assert command[:3] == ["pmtiles", "extract", BUILD]
     assert f"--bbox={','.join(str(edge) for edge in bikes_map.bbox(MIDTOWN_MEMBER))}" in command
     assert "--minzoom=12" in command
+    # It would say nothing of why it failed.
+    assert "--quiet" not in command
     # Up to the build's own maximum: the CLI's default.
     assert not [arg for arg in command if arg.startswith("--maxzoom")]
     assert cli.kwargs["check"] is True

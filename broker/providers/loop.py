@@ -5,6 +5,9 @@ cycles), or early on a `v1:sub:changed` message (a config was saved). SIGINT and
 failed cycle is logged and the next tick tries again; while Redis is unreachable the subscription is retried every
 RESUBSCRIBE_S, so a missed message only delays a change until the next tick.
 
+After each cycle a provider says how it is over MQTT (services/provider_state.py), where MQTT_HOST and MQTT_PASSWORD are
+set. A cycle never waits for Mosquitto, and never fails because of it.
+
 The bikes map provider, the one the broker's image runs, runs in it. It has none of the broker's database, its app or
 its secrets: what it reads of the database, it asks the broker for over its internal API (InternalClient,
 broker/routes/internal), so the broker is the only process that opens the file.
@@ -24,7 +27,9 @@ import redis
 from countdown_api import keys as store_keys
 from redis.exceptions import RedisError
 
+from broker.clients.mqtt import Publisher
 from broker.providers.internal_client import InternalClient
+from broker.services import provider_state
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -34,6 +39,10 @@ SUB_CHANGED = store_keys.SUB_CHANGED
 LISTEN_S = 1.0
 # How long to wait before subscribing again after losing Redis.
 RESUBSCRIBE_S = 5.0
+MQTT_PORT = 1883
+# Every provider's user on Mosquitto, countdown's too, which may write their states and nothing else (nvor-labs/cluster,
+# countdown/mosquitto.yaml).
+MQTT_USERNAME = "providers"
 
 
 def next_tick(now: float, interval_s: float) -> float:
@@ -49,6 +58,9 @@ class ProviderLoop(ABC):
 
     # What the provider is called in its logs: "Bikes map".
     label: str
+    # Its ID, and the subscription source it reads: what it says it is over MQTT.
+    provider: str
+    source: str
 
     def __init__(
         self,
@@ -65,6 +77,11 @@ class ProviderLoop(ABC):
         self.store = store
         self.clock = clock
         self.client = client if client is not None else InternalClient.from_env()
+        self.publisher = connect_mqtt()
+        # Its calls to the API it's for, which it counts itself.
+        self.calls = provider_state.CallCounter(clock)
+        # How many it has to fetch for, which run_cycle sets once it knows. None until then in each cycle.
+        self.subscriptions: int | None = None
         self._stopping = threading.Event()
         self._pubsub: redis.client.PubSub | None = None
         # Set while Redis is unreachable: when to try subscribing again.
@@ -99,6 +116,8 @@ class ProviderLoop(ABC):
 
     def _try_cycle(self) -> None:
         """Run a cycle, logging rather than raising if it fails (the next tick tries again)."""
+        ran_at = self.clock()
+        self.subscriptions = None
         try:
             self.run_cycle()
         except RedisError as e:
@@ -107,6 +126,31 @@ class ProviderLoop(ABC):
         except Exception:
             # The internal API or a service it calls, say.
             self.logger.exception("%s: the cycle failed; trying again next tick", self.label)
+        self._say_how_it_is(ran_at)
+
+    def _say_how_it_is(self, ran_at: float) -> None:
+        """Publish how the provider is after the cycle that began at `ran_at`. Never waits and never raises.
+
+        Not after a cycle that couldn't learn what to fetch for: it did nothing, and what was said last stands.
+        """
+        if self.publisher is None or self.subscriptions is None:
+            return
+        try:
+            ended = self.clock()
+            interval_s = self.interval_s()
+            state = provider_state.after_run(
+                self.calls,
+                provider=self.provider,
+                source=self.source,
+                subscriptions=self.subscriptions,
+                ran_at=ran_at,
+                ended=ended,
+                interval_s=interval_s,
+                next_run=next_tick(ended, interval_s),
+            )
+            provider_state.publish(self.publisher, state)
+        except Exception as e:  # noqa: BLE001 -- the next cycle matters more
+            self.logger.warning("%s: couldn't say how it is (%s)", self.label, type(e).__name__)
 
     def _wait_for_next_cycle(self) -> None:
         """Wait for the next tick, or a `v1:sub:changed` message or stop() if sooner."""
@@ -167,6 +211,20 @@ def connect() -> redis.Redis:
         socket_timeout=5,
         socket_connect_timeout=5,
     )
+
+
+def connect_mqtt() -> Publisher | None:
+    """Return a publisher to the Mosquitto at MQTT_HOST, or None without one or without MQTT_PASSWORD.
+
+    It connects in the background, with the first message.
+    """
+    host, password = os.environ.get("MQTT_HOST"), os.environ.get("MQTT_PASSWORD")
+    if not host:
+        return None
+    if not password:
+        logging.getLogger(__name__).warning("No MQTT_PASSWORD: Mosquitto isn't told how the provider is")
+        return None
+    return Publisher(host, MQTT_PORT, username=MQTT_USERNAME, password=password)
 
 
 def configure_logging() -> None:

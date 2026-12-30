@@ -23,8 +23,12 @@ from typing import TYPE_CHECKING
 
 import requests
 
+from broker.services.provider_state import outcome_of
+
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+    from broker.services.provider_state import Outcome
 
 # Protomaps' daily planet builds: the list of them, and where each is.
 BUILDS_URL = "https://build-metadata.protomaps.dev/builds.json"
@@ -48,6 +52,9 @@ CLI = "pmtiles"
 CUT_TIMEOUT_S = 600
 # The first bytes of a PMTiles archive of spec version 3, which BikesMap is.
 MAGIC = b"PMTiles\x03"
+# What the CLI says when the build's server answers with an error: `HTTP error: 503`, or `HTTP error indicates file has
+# changed: 412`.
+CLI_HTTP_ERROR = re.compile(rb"HTTP error[^:\n]*: (\d{3})\b")
 SUFFIX = ".pmtiles"
 MEDIA_TYPE = "application/vnd.pmtiles"
 
@@ -57,7 +64,15 @@ class BuildsUnavailableError(Exception):
 
 
 class CutError(Exception):
-    """A map couldn't be cut; `str()` says why, never where."""
+    """A map couldn't be cut; `str()` says why, never where.
+
+    `outcome` is how its call to the build's server ended, or None if it made none.
+    """
+
+    def __init__(self, message: str, outcome: Outcome | None = None) -> None:
+        """See the class."""
+        super().__init__(message)
+        self.outcome = outcome
 
 
 def file_name(member: str) -> str:
@@ -140,28 +155,39 @@ def cut(root: Path, member: str, build: str, run: Callable[..., object] = subpro
         str(staging),
         f"--bbox={west},{south},{east},{north}",
         f"--minzoom={MIN_ZOOM}",
-        "--quiet",
     ]
+    # No --quiet: it would keep back the status the build's server answered with (_outcome_in).
+    outcome: Outcome | None = None
     try:
         # Its arguments are the build's address and the area: never logged, as the area is where the position is.
         run(command, check=True, timeout=CUT_TIMEOUT_S, capture_output=True)
+        outcome = "worked"
         with staging.open("rb") as archive:
             if archive.read(len(MAGIC)) != MAGIC:
                 msg = "the CLI didn't write a PMTiles archive of spec version 3"
-                raise CutError(msg)
+                raise CutError(msg, outcome)
         staging.replace(final)
     except subprocess.CalledProcessError as error:
         # Not its text, its command or its output: they hold the area.
         msg = f"the CLI exited with {error.returncode}"
-        raise CutError(msg) from None
+        raise CutError(msg, _outcome_in(error.stdout)) from None
     except subprocess.TimeoutExpired:
         msg = f"the CLI took longer than {CUT_TIMEOUT_S}s"
-        raise CutError(msg) from None
+        raise CutError(msg, "no_answer") from None
     except OSError as error:
         msg = f"the map couldn't be written ({type(error).__name__})"
-        raise CutError(msg) from None
+        raise CutError(msg, outcome) from None
     finally:
         staging.unlink(missing_ok=True)
+
+
+def _outcome_in(said: bytes | None) -> Outcome:
+    """Return how the call of a cut that failed ended, from what the CLI said (it logs to stdout).
+
+    Without a status in it there was no answer: it couldn't connect, or was cut off.
+    """
+    status = CLI_HTTP_ERROR.search(said or b"")
+    return outcome_of(int(status[1])) if status else "no_answer"
 
 
 def cli_version(run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run) -> str:

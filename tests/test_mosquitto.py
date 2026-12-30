@@ -1,10 +1,10 @@
-"""The tablets' latest states on a real Mosquitto: the cluster's own, started as its manifest starts it.
+"""The tablets' and the providers' latest states on a real Mosquitto: the cluster's own, started as its manifest does.
 
-What the broker publishes (services/device_status.py, clients/mqtt.py) and what Devi gets of it: who may do what, that
-a late subscriber still gets each tablet's last state, and that neither a restart nor an outage loses or brings back
-one. The container runs the manifest's command, which writes the config and the access rules, with its environment,
-volumes and security settings (scripts/cluster_manifests.py). Skipped where there's no Docker or no checkout of the
-cluster's manifests; CI has both.
+What is published (services/device_status.py, services/provider_state.py, clients/mqtt.py) and what Devi gets of it: who
+may do what, that a late subscriber still gets each tablet's last state, and that neither a restart nor an outage loses
+or brings back one. The container runs the manifest's command, which writes the config and the access rules, with its
+environment, volumes and security settings (scripts/cluster_manifests.py). Skipped where there's no Docker or no
+checkout of the cluster's manifests; CI has both.
 """
 
 import re
@@ -20,13 +20,18 @@ from paho.mqtt.client import Client, MQTTv5
 from paho.mqtt.enums import CallbackAPIVersion
 
 from broker.clients.mqtt import MAX_PAYLOAD_BYTES, Publisher
-from broker.services import device_status, update_channels
+from broker.providers import loop
+from broker.services import device_status, provider_state, update_channels
 from scripts import cluster_manifests
 from tests import cluster
 
 # Each user's, with what would end a line, a field or a word in a password file, a config or a shell.
-PASSWORDS = {user: f' {user}:pa:ss "$HOME" #\\ é' for user in ("countdown-server", "devi")}
-SECRET = {"MQTT_PASSWORD": PASSWORDS["countdown-server"], "MQTT_DEVI_PASSWORD": PASSWORDS["devi"]}
+PASSWORDS = {user: f' {user}:pa:ss "$HOME" #\\ é' for user in ("countdown-server", "devi", "providers")}
+SECRET = {
+    "MQTT_PASSWORD": PASSWORDS["countdown-server"],
+    "MQTT_DEVI_PASSWORD": PASSWORDS["devi"],
+    "MQTT_PROVIDERS_PASSWORD": PASSWORDS["providers"],
+}
 STATE = b'{"received_at": "2026-12-22T09:15:00Z"}'
 # A tablet that always has a state: once a subscriber has this one, it has what it subscribed to before it.
 MARKER = device_status.topic("ffffffffffff")
@@ -126,6 +131,19 @@ def test_both_environments_publish_the_tablets_states_to_it(folder):
     service = cluster_manifests.find(objects, "Service", env["MQTT_HOST"])
     assert "MQTT_PORT" not in env
     assert 1883 in [port["port"] for port in service["spec"]["ports"]]
+
+
+@pytest.mark.parametrize("folder", ["countdown", "prod/countdown"])
+def test_both_environments_have_the_bikes_maps_provider_say_how_it_is(folder):
+    objects = cluster.built(folder)
+    [container] = cluster_manifests.pod_of(cluster_manifests.find(objects, "Deployment", "bikes-map-provider"))[
+        "containers"
+    ]
+    env = {variable["name"]: variable for variable in container["env"]}
+
+    service = cluster_manifests.find(objects, "Service", env["MQTT_HOST"]["value"])
+    assert loop.MQTT_PORT in [port["port"] for port in service["spec"]["ports"]]
+    assert env["MQTT_PASSWORD"]["valueFrom"]["secretKeyRef"]["key"] == "MQTT_PROVIDERS_PASSWORD"
 
 
 @pytest.fixture
@@ -284,9 +302,12 @@ def test_each_user_may_do_only_its_own_part(mosquitto, broker, topic):
         _until(lambda: devi.payloads(topic) == [STATE, b"{}"])
         # It may write the states, not read them back.
         assert server.messages == []
-        # And devi, subscribed to everything, was sent only states.
-        assert {re.sub(r"[0-9a-f]{12}", "<id>", message.topic) for message in devi.messages} == {
-            "v1/devices/<id>/status"
+        # And devi, subscribed to everything, was sent only what it may read (the other tests' too, which come in any
+        # order).
+        assert {re.sub(r"[0-9a-f]{12}", "<id>", message.topic) for message in devi.messages} <= {
+            "v1/devices/<id>/status",
+            "v1/devices/<id>/update-channel",
+            "v1/providers/tfl/state",
         }
 
 
@@ -300,6 +321,30 @@ def test_devi_reads_the_update_channels_and_cant_write_one(mosquitto, broker):
         assert devi.publish(topic, b'{"update_channel":"beta"}') == "Not authorized"
 
 
+def test_the_providers_write_how_they_are_and_devi_reads_it(mosquitto):
+    topic = provider_state.topic("tfl")
+    providers = Publisher(
+        "127.0.0.1", mosquitto.inside, username=loop.MQTT_USERNAME, password=PASSWORDS[loop.MQTT_USERNAME]
+    )
+    providers.publish(topic, b"{}", expiry_s=provider_state.EXPIRY_S)
+    providers.publish(topic, STATE, expiry_s=provider_state.EXPIRY_S)
+    assert providers.flush(10)
+
+    # Both subscribe after it was published: devi is sent the last one, and the providers nothing.
+    with _as(mosquitto.inside, "providers") as provider, _as(mosquitto.outside, "devi") as devi:
+        _until(lambda: devi.payloads(topic))
+        [message] = [message for message in devi.messages if message.topic == topic]
+        assert (message.payload, message.retain, message.qos) == (STATE, True, 1)
+        assert 0 <= provider_state.EXPIRY_S - message.properties.MessageExpiryInterval <= 60
+
+        assert devi.publish(topic, b"mine") == "Not authorized"
+        assert provider.publish(device_status.topic("a1b2c3d4e5f6"), STATE) == "Not authorized"
+        assert provider.publish(update_channels.topic("a1b2c3d4e5f6"), b"{}") == "Not authorized"
+        assert provider.publish(topic, b"{}") == "Success"
+        _until(lambda: devi.payloads(topic) == [STATE, b"{}"])
+        assert provider.messages == []
+
+
 @pytest.mark.parametrize(
     ("username", "password"),
     [
@@ -308,6 +353,7 @@ def test_devi_reads_the_update_channels_and_cant_write_one(mosquitto, broker):
         ("devi", None),
         ("countdown-server", PASSWORDS["countdown-server"].strip()),
         ("devi", PASSWORDS["countdown-server"]),
+        ("providers", PASSWORDS["countdown-server"]),
         ("admin", PASSWORDS["devi"]),
     ],
 )
