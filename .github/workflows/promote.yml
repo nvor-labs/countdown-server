@@ -35,7 +35,6 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-      deployments: read
       # To find this workflow's earlier successful runs (a rollback to a tag that was promoted before).
       actions: read
     env:
@@ -50,7 +49,6 @@ jobs:
           persist-credentials: false
 
       - name: Check the tag is a release on main
-        id: tag
         run: |
           [ "$GITHUB_REF" = refs/heads/main ] || { echo "::error::Promote from main, not $GITHUB_REF"; exit 1; }
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::\"$TAG\" is not a release tag like v1.2.3"; exit 1; }
@@ -58,32 +56,18 @@ jobs:
             || { echo "::error::No tag $TAG"; exit 1; }
           git merge-base --is-ancestor "$sha" origin/main \
             || { echo "::error::$TAG ($sha) is not on main, so it isn't promoted"; exit 1; }
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
-      # Dev's evidence is a deployment: every job of a Release run that names the dev environment records one on
-      # the commit the run started from, which for the Release button is main's head, the tag's commit, not the tag
-      # (hence looking up by sha, not ref). A deployment's statuses are newest first and end as "inactive" once a
-      # later deployment to the environment succeeds, so the question is whether any status was "success". Pull
-      # requests' Terraform plans record dev deployments too, but on their own commits.
-      # Production's evidence can't be a deployment: this workflow runs on main's head, so its deployments are
-      # recorded on that, not on the tag's commit. It is an earlier successful run of this workflow for the same
-      # tag (see run-name), which is what a rollback to a promoted release is.
-      - name: Check the release was deployed to dev, or promoted before
-        env:
-          SHA: ${{ steps.tag.outputs.sha }}
+      # Dev's evidence is its pull request in nvor-labs/cluster for this tag, by the title bump.yml gives it. It has to be
+      # merged: the release's own deployment only says that it was opened, and a newer release may have taken it over
+      # since.
+      # Production's evidence is an earlier successful run of this workflow for the same tag (see run-name), which is what
+      # a rollback to a promoted release is.
+      - name: Check the release was merged for dev, or promoted before
         run: |
-          deployed_to() {
-            local environment="$1" ids id ok
-            ids="$(gh api --paginate "repos/$GITHUB_REPOSITORY/deployments?sha=$SHA&environment=$environment&per_page=100" --jq '.[].id')"
-            for id in $ids; do
-              ok="$(gh api "repos/$GITHUB_REPOSITORY/deployments/$id/statuses?per_page=100" --jq 'any(.[]; .state == "success")')"
-              [ "$ok" = true ] && return 0
-            done
-            return 1
-          }
-
-          if deployed_to dev; then
-            echo "$TAG ($SHA) was deployed to dev."
+          merged="$(gh api --paginate "repos/nvor-labs/cluster/pulls?state=closed&head=nvor-labs:bump/countdown-server&per_page=100" \
+            --jq '.[] | select(.merged_at and .title == "Move countdown-server to " + env.TAG) | .html_url')"
+          if [ -n "$merged" ]; then
+            echo "$TAG was merged for dev: $merged"
             exit 0
           fi
           runs="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/promote.yml/runs?status=success&per_page=100" \
@@ -92,7 +76,7 @@ jobs:
             echo "$TAG was promoted to production before (run $(head -1 <<< "$runs")), so this is a rollback."
             exit 0
           fi
-          echo "::error::$TAG has not been deployed to dev (or promoted before). Release it first: that is the deployment that vouches for it."
+          echo "::error::$TAG was never merged for dev in nvor-labs/cluster, nor promoted before. Merge its pull request there first."
           exit 1
 
   # The one approval for the whole promotion: the environment's reviewers are asked once, here, and the job below runs

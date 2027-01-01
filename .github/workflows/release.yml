@@ -215,9 +215,8 @@ jobs:
   # A release deploys to dev only, with no approval (starting the release is the decision). Production is promote.yml's,
   # for a tag that has been through here. DNS is not part of a release: it is applied on its own (cloudflare.yml).
   # The broker and its provider run on dev's k3s cluster. This moves their version in nvor-labs/cluster with a pull
-  # request, and Argo CD rolls it out once someone merges that. Its job names the environment `dev`, so it records a
-  # deployment there, which promote.yml takes as proof that the release was deployed: hence only once the image is
-  # built.
+  # request, and Argo CD rolls it out once someone merges that. promote.yml takes the merged pull request as proof that
+  # the release went to dev.
   deploy-dev-cluster:
     name: deploy (dev, cluster)
     needs: [tag, image]
