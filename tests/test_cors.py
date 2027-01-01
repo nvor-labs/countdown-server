@@ -12,7 +12,7 @@ from tests.conftest import name_screen
 
 TOUCHSCREEN = fixtures.load("touchscreen.json")
 SECRET = TOUCHSCREEN["registration"]["secret"]
-APP_ORIGIN = "https://the-max-mix.countdown.build"
+APP_ORIGIN = "http://127.0.0.1:7341"
 CONFIG_URL = "/api/devices/config"
 
 
@@ -112,7 +112,7 @@ def test_the_app_can_read_why_a_call_failed(touchscreen, anonymous_client):
         assert "Origin" in response.vary
 
 
-@pytest.mark.parametrize("origin", ["https://evil.example", "https://the-max-mix.countdown.build.evil.example", "null"])
+@pytest.mark.parametrize("origin", ["https://evil.example", "http://127.0.0.1:7341.evil.example", "null"])
 def test_other_origins_get_no_cors_headers(anonymous_client, origin):
     preflight = anonymous_client.options(CONFIG_URL, headers={"Origin": origin, "Access-Control-Request-Method": "GET"})
     call = anonymous_client.get(CONFIG_URL, headers={"Origin": origin})

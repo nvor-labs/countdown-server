@@ -18,7 +18,7 @@ from tests.routes.test_touchscreens import _auth, _paired, _registered
 URL = "/api/devices/bikes/map"
 MIDTOWN = fixtures.load("device_bikes.json")["devices"][0]["bikes_config"]
 POSITION = bike_share.member(MIDTOWN["position"]["latitude"], MIDTOWN["position"]["longitude"])
-APP_ORIGIN = "https://the-max-mix.countdown.build"
+APP_ORIGIN = "http://127.0.0.1:7341"
 # Past the 16 KiB a reader asks for first, so that range is a part of it.
 ARCHIVE = bikes_map.MAGIC + bytes(range(256)) * 160
 

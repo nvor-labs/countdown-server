@@ -16,7 +16,6 @@ locals {
   # TAUTH_HOST is Tinyauth and ID_HOST Pocket ID, which every environment runs for itself.
   # DB_VIEWER_HOST is the database viewer, only where DB_VIEWER turns it on (dev/QA), and REDIS_VIEWER_HOST the Redis
   # viewer, only where REDIS_VIEWER does.
-  # Plus any extra_names of the environment's (other sites on the same host).
   names = setunion(
     [
       local.settings.APEX_HOST, "www.${local.settings.APEX_HOST}", local.settings.APP_HOST, local.settings.API_HOST,
@@ -25,7 +24,6 @@ locals {
     ],
     local.settings.DB_VIEWER == "true" ? [local.settings.DB_VIEWER_HOST] : [],
     local.settings.REDIS_VIEWER == "true" ? [local.settings.REDIS_VIEWER_HOST] : [],
-    lookup(var.extra_names, var.environment, []),
   )
 }
 
