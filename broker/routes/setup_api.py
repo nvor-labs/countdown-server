@@ -13,9 +13,12 @@ from this site with the owner's login. It reads where the setup stands from GET 
   the `soloist_key` step and after the setup alike: a set-up touchscreen with no key sends its owner's phone to the
   wizard's key step alone (pages.soloist_key_page). The key is never logged or shown again.
 - `location/...`: where the touchscreen is. The postcodes nearest the phone (`near`), the stations and bus stops near
-  a postcode (`postcode`), the save (`save`) and the skip. All but the skip at the `location` step and after the setup
-  alike: a set-up touchscreen's Set location code sends its owner's phone to the wizard's location step alone
-  (pages.location_page), to move it, and saving then leaves the setup done.
+  a postcode (`postcode`), the save (`save`), the phone's own position saved as it is (`position`) and the skip. All but
+  the skip at the `location` step and after the setup alike: a set-up touchscreen's Set location code sends its owner's
+  phone to the wizard's location step alone (pages.location_page), to move it, and saving then leaves the setup done.
+
+In a setup that Claude runs (touchscreen_setup.is_guided) `spotify` and `location/...` work at any step, but the
+location can't be skipped. Leaving an email, a code or a location ends the request for it that the phone was showing.
 
 What each takes and answers is the store contract's: countdown-api's store.yaml, the paths under
 /device/{device_id}/setup/api, with its examples in the fixture setup_wizard.json. The answers are its models, and the
@@ -169,14 +172,15 @@ def _own_post(view: View) -> View:
 
 
 def _at_location(view: View) -> View:
-    """Let the view run while the touchscreen's setup is at the location step, or done: a 409 at any other step.
+    """Let the view run while the touchscreen's setup is at the location step, done or guided: a 409 at any other step.
 
     Done is a setup that says so, or a touchscreen set up before it reported on its setup (touchscreen_setup.in_setup).
     """
 
     @functools.wraps(view)
     def wrapped(*args: object, **kwargs: object) -> ResponseReturnValue:
-        if _step() not in {"location", "done"} and touchscreen_setup.in_setup(g.device_id):
+        is_anytime = _step() in {"location", "done"} or touchscreen_setup.is_guided(g.device_id)
+        if not is_anytime and touchscreen_setup.in_setup(g.device_id):
             return _error("not_at_step", 409)
         return view(*args, **kwargs)
 
@@ -204,9 +208,9 @@ def spotify() -> ResponseReturnValue:
     The sign-in still open if there is one, else a new one from the challenge the touchscreen reported. `url` is null
     while there is nothing to go to: the touchscreen has reported no challenge yet, or the phone is just back from
     Spotify and the touchscreen is catching up. With it, the email the owner is signed in here with, when the login
-    says it. 409 `not_at_step` anywhere but at the `spotify` step.
+    says it. 409 `not_at_step` anywhere but at the `spotify` step or in a guided setup.
     """
-    if _step() != "spotify":
+    if _step() != "spotify" and not touchscreen_setup.is_guided(g.device_id):
         return _error("not_at_step", 409)
     device = db.session.get_one(Device, g.device_id)
     sign_in = touchscreen_setup.sign_in_for_phone(device, spotify_sign_in.callback_uri())
@@ -276,6 +280,7 @@ def _deposit_login(kind: spotify_login.Kind, typed: str) -> ResponseReturnValue:
     if value is None:
         return _error("invalid", 422)
     spotify_login.deposit(g.device_id, kind, value)
+    touchscreen_setup.answered(g.device_id, kind)
     return "", 204
 
 
@@ -350,6 +355,33 @@ def postcode() -> ResponseReturnValue:
     return {"postcode": found, "stations": stations, "bus_stops": bus_stops, "saved": saved}
 
 
+@bp.post("/location/position")
+@require_paired_user
+@_own_post
+@_at_location
+@spec.validate(
+    json=PositionBody, resp=Schemas(HTTP_200=SetupSaved, HTTP_400=ErrorBody, HTTP_409=SetupError, HTTP_422=SetupError)
+)
+def save_position() -> ResponseReturnValue:
+    """Save where the phone is as where the touchscreen is: the postcode nearest it, as save does, with no stops.
+
+    422 `no_position` for a position that isn't one, `no_postcode` with no postcode near it (the owner types theirs),
+    and `unavailable` when postcodes.io couldn't be asked or the postcode can't be saved just now.
+    """
+    body = parsed_json(PositionBody)
+    position = _position(body.latitude, body.longitude)
+    if position is None:
+        return _error("no_position", 422)
+    accuracy = _number(body.accuracy) or 0
+    try:
+        found = _postcodes_near(*position, max(accuracy, 0))
+    except postcodes_io.PostcodesUnavailableError:
+        return _error("unavailable", 422)
+    if not found:
+        return _error("no_postcode", 422)
+    return _save(found[0]["postcode"], None, [], position)
+
+
 @bp.post("/location/save")
 @require_paired_user
 @_own_post
@@ -372,9 +404,14 @@ def save() -> ResponseReturnValue:
 @bp.post("/location/skip")
 @require_paired_user
 @_own_post
-@spec.validate(json=Nothing, resp=Schemas(HTTP_204=None, HTTP_400=ErrorBody))
+@spec.validate(json=Nothing, resp=Schemas(HTTP_204=None, HTTP_400=ErrorBody, HTTP_409=SetupError))
 def skip() -> ResponseReturnValue:
-    """Leave where the touchscreen is for later, in its settings, and go on with its setup."""
+    """Leave where the touchscreen is for later, in its settings, and go on with its setup.
+
+    409 `not_at_step` in a guided setup that hasn't finished, which has no skip.
+    """
+    if touchscreen_setup.is_guided(g.device_id) and touchscreen_setup.in_setup(g.device_id):
+        return _error("not_at_step", 409)
     touchscreen_setup.location_done(g.device_id)
     return "", 204
 
@@ -417,6 +454,7 @@ def _save(
         db.session.commit()
     _publish_saved(g.device_id, turned=False)
     touchscreen_setup.location_done(g.device_id)
+    touchscreen_setup.answered(g.device_id, "location")
     return {"postcode": saved_postcode, "place": place["name"] if place else None, "stop_count": saved_stops}, 200
 
 

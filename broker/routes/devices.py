@@ -48,7 +48,9 @@ clients/tailscale.py): the OAuth client the keys are made with stays here.
 A touchscreen asks Claude through here (POST /claude/v1/messages, clients/claude.py): the API key stays here.
 
 A new touchscreen's setup runs on its own screen and its owner's phone in step (GET and PUT /setup,
-services/touchscreen_setup.py): both ask which step it is at, and the touchscreen reports what only it knows.
+services/touchscreen_setup.py): both ask which step it is at, and the touchscreen reports what only it knows. In one
+that Claude runs, the touchscreen asks for the stops near it to offer, and saves the ones its owner uses (GET and PUT
+/setup/stops).
 
 Each route but the feed, which streams, declares its request and answers with the contract's models
 (broker/api_docs.py): a request its model refuses is a 400 before the view is called.
@@ -62,6 +64,7 @@ from typing import TYPE_CHECKING, Any
 
 import requests
 from countdown_api.models import (
+    Arrivals,
     ClaudeMessage,
     ClaudeRequest,
     ConfigResponse,
@@ -78,6 +81,8 @@ from countdown_api.models import (
     PodcastProgressReport,
     SetupReport,
     SetupStatus,
+    SetupStops,
+    SetupStopsSave,
     SoloistApiKey,
     SoloistKeyStatus,
     SpotifyAccessToken,
@@ -130,6 +135,7 @@ from broker.services import (
     registration,
     renderer_config,
     replacement,
+    setup_location,
     soloist,
     spotify_login,
     spotify_sign_in,
@@ -783,9 +789,9 @@ def send_claude_message(device_id: str) -> ResponseReturnValue:
     Claude guides a touchscreen's first setup, which starts before anyone owns it, so one nobody owns yet may ask too:
     all of those share a small allowance, and each owned one has its own (services/claude_allowance.py). Only what the
     contract's ClaudeRequest has is passed on. Never cached (no-store), never logged, and never answered to a web page
-    (broker/cors.py). 409 for an e-paper screen, 400 for a model the server doesn't use, 413 for too large a request,
-    429 with Retry-After once the allowance is used up, 502 when Claude couldn't be reached or didn't take the request,
-    and 503 when the server has no API key.
+    (broker/cors.py). 409 for an e-paper screen, 400 for a model the server doesn't use or a tool of Anthropic's own
+    (each of its calls costs money), 413 for too large a request, 429 with Retry-After once the allowance is used up,
+    502 when Claude couldn't be reached or didn't take the request, and 503 when the server has no API key.
     """
     refused = _claude_refusal(db.session.get_one(Device, device_id))
     if refused is not None:
@@ -816,6 +822,8 @@ def _claude_refusal(device: Device) -> ResponseReturnValue | None:
         refusal = "the request is too large", 413
     elif parsed_json(ClaudeRequest).model not in claude.MODELS:
         refusal = "the server doesn't use that model", 400
+    elif any(tool.get("type") not in (None, "custom") for tool in parsed_json(ClaudeRequest).tools or []):
+        refusal = "the tools may only be the touchscreen's own", 400
     if refusal is not None:
         error, status = refusal
         return jsonify(error=error), status
@@ -951,6 +959,49 @@ def report_setup(device_id: str) -> ResponseReturnValue:
     if status is None:  # pragma: no cover -- it has just reported
         return jsonify(error="the touchscreen has reported nothing of its setup"), 404
     return status.model_dump(mode="json", exclude_none=True), 200, {"Cache-Control": "no-store"}
+
+
+@bp.get("/setup/stops")
+@require_device_auth
+@spec.validate(resp=Answers(HTTP_200=SetupStops, HTTP_409=ErrorBody, HTTP_502=ErrorBody))
+def get_setup_stops(device_id: str) -> ResponseReturnValue:
+    """Answer roughly where a touchscreen being set up is and the stops near it, for Claude to offer (SetupStops).
+
+    The stops answered are kept, as the only ones save_setup_stops takes. 409 until the owner has said where it is, and
+    502 when the postcode's source couldn't be asked. Never cached (no-store).
+    """
+    if not touchscreen_setup.has_location(db.session.get_one(Device, device_id)):
+        return jsonify(error="the touchscreen has no location yet"), 409
+    try:
+        near = setup_location.near_saved(db.session.get_one(DeviceConfig, device_id))
+    except setup_location.LookupUnavailableError:
+        return jsonify(error="couldn't look up where the touchscreen is"), 502
+    touchscreen_setup.stops_offered(device_id, [stop["id"] for stop in (*near["stations"], *near["bus_stops"])])
+    return near, 200, {"Cache-Control": "no-store"}
+
+
+@bp.put("/setup/stops")
+@require_device_auth
+@spec.validate(json=SetupStopsSave, resp=Answers(HTTP_204=None, HTTP_400=ErrorBody, HTTP_403=ErrorBody))
+def save_setup_stops(device_id: str) -> ResponseReturnValue:
+    """Save the stops a touchscreen's owner uses as its arrivals, in place of any it had (SetupStopsSave).
+
+    400 for one that get_setup_stops didn't just answer, and 403 for a device that may not save its own config.
+    """
+    device = db.session.get_one(Device, device_id)
+    if refused := _refused_own_save(device):
+        return refused
+    stops = parsed_json(SetupStopsSave).stops
+    offered = device.setup.offered_stop_ids if device.setup is not None else []
+    if not {stop.id for stop in stops} <= set(offered):
+        return jsonify(error="only the stops just offered can be saved"), 400
+    with device_locks.saving(device_id) as config:
+        if refused := _set_section(config, "arrivals", Arrivals(stops=stops, group_by_route=None)):
+            db.session.rollback()
+            return refused
+        db.session.commit()
+    _publish_saved(device_id, turned=False)
+    return "", 204
 
 
 @bp.get("/account")

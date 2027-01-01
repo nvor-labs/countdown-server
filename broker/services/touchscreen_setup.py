@@ -24,11 +24,16 @@ these not done:
 5. `location`: the owner has said on the phone where it is, or skipped that (`location_done`).
 6. `presence`: the phone is paired over Bluetooth, which the touchscreen reports.
 7. `done`: all of those, or the touchscreen has reported that it finished.
+
+Claude may run the setup instead (`guided`, as the touchscreen reports), in whatever order suits. Nothing goes by the
+step there: the phone shows the one thing the touchscreen has it ask for (`phone_request`), which waits until the phone
+has left it (`answered`), and the setup finishes only with every part done (`parts_done`), the location included.
 """
 
 from datetime import UTC, datetime, timedelta
+from typing import Literal, get_args
 
-from countdown_api.models import SetupReport, SetupStatus, SetupStep
+from countdown_api.models import SetupPart, SetupPhoneRequest, SetupReport, SetupStatus, SetupStep
 from countdown_api.models import SpotifySignIn as SignInAnswer
 from sqlalchemy import select
 
@@ -40,6 +45,14 @@ from broker.services.soloist import is_paired_touchscreen
 # How long the phone waits, back from Spotify, for the touchscreen to take the code and report it has signed in: a few
 # seconds as a rule. Past it something went wrong on the touchscreen, and the phone signs in again.
 ANSWER_WAIT = timedelta(seconds=60)
+
+# What the owner's phone leaves, and the kinds of request (the contract's SetupPhoneRequest) each answers.
+type Left = Literal["email", "code", "location"]
+ANSWERS: dict[Left, frozenset[str]] = {
+    "email": frozenset({"spotify_email", "spotify_email_known"}),
+    "code": frozenset({"spotify_code"}),
+    "location": frozenset({"location"}),
+}
 
 
 def follows(device_id: str) -> bool:
@@ -61,10 +74,17 @@ def in_setup(device_id: str) -> bool:
     return not soloist.has_key(device_id)
 
 
+def is_guided(device_id: str) -> bool:
+    """Whether Claude runs the touchscreen's setup, so that its owner's phone may do any part of it at any time."""
+    setup = db.session.get(TouchscreenSetup, device_id)
+    return setup is not None and setup.guided
+
+
 def report(device: Device, reported: SetupReport) -> None:
     """Keep what a touchscreen reports of its own setup, and commit: each field sent, the rest as they were.
 
-    Its first report makes its row. `finished` is kept as when it first said so.
+    Its first report makes its row. `finished` is kept as when it first said so, and from a guided setup only with every
+    part done.
     """
     setup = device.setup
     if setup is None:
@@ -73,14 +93,26 @@ def report(device: Device, reported: SetupReport) -> None:
         setup.spotify_client_id = reported.spotify.client_id
         setup.spotify_code_challenge = reported.spotify.code_challenge
         setup.spotify_scope = reported.spotify.scope
-    for fact in ("spotify_on_screen", "spotify_signed_in", "soloist_device", "soloist_signed_in", "phone_paired"):
+    for fact in (
+        "spotify_on_screen",
+        "spotify_signed_in",
+        "soloist_device",
+        "soloist_signed_in",
+        "phone_paired",
+        "guided",
+    ):
         value = getattr(reported, fact)
         if value is not None:
             setattr(setup, fact, value)
+    # Sent as null, it takes back the one waiting. One answered already is no request again, however often it is sent.
+    asked = reported.phone_request
+    if "phone_request" in reported.model_fields_set and (asked is None or asked.id != setup.phone_answered_id):
+        setup.phone_request_id = asked.id if asked is not None else None
+        setup.phone_request_kind = asked.kind if asked is not None else None
     if reported.finished is not None:
         if not reported.finished:
             setup.finished_at = None
-        elif setup.finished_at is None:
+        elif setup.finished_at is None and (not setup.guided or len(parts_done(device)) == len(get_args(SetupPart))):
             setup.finished_at = datetime.now(UTC)
     db.session.commit()
 
@@ -95,7 +127,7 @@ def status(device: Device, redirect_uri: str) -> SetupStatus | None:
         return None
     step = step_of(device)
     sign_in = _open_sign_in(setup, unanswered=False) if step == "spotify" else None
-    return SetupStatus(
+    answer = SetupStatus(
         step=step,
         spotify_sign_in=(
             SignInAnswer(
@@ -109,6 +141,51 @@ def status(device: Device, redirect_uri: str) -> SetupStatus | None:
         soloist_device=setup.soloist_device,
         spotify_on_screen=setup.spotify_on_screen or None,
     )
+    if setup.guided:
+        _say_guided(answer, device, setup)
+    return answer
+
+
+def _say_guided(answer: SetupStatus, device: Device, setup: TouchscreenSetup) -> None:
+    """Add to a guided setup's status what its touchscreen and its owner's phone go by there.
+
+    Its step says `done` only once it has finished: with every part done before that it stays at the last one, as the
+    touchscreen may still ask the phone for something.
+    """
+    answer.guided = True
+    answer.done = parts_done(device)
+    if setup.phone_request_id is not None:
+        answer.phone_request = SetupPhoneRequest.model_validate(
+            {"id": setup.phone_request_id, "kind": setup.phone_request_kind}
+        )
+    answer.phone_answered = setup.phone_answered_id
+    if answer.step == "done" and setup.finished_at is None:
+        answer.step = "presence"
+
+
+def parts_done(device: Device) -> list[SetupPart]:
+    """Return the parts of the touchscreen's setup that are done, which a guided one needs all of to finish."""
+    setup = device.setup
+    if setup is None:  # pragma: no cover -- callers ask only for one that reports
+        return []
+    parts: dict[SetupPart, bool] = {
+        "account": is_paired_touchscreen(device),
+        "spotify": setup.spotify_signed_in,
+        "soloist_key": soloist.has_key(device.device_id),
+        "soloist_sign_in": setup.soloist_signed_in,
+        "location": has_location(device),
+        "presence": setup.phone_paired,
+    }
+    return [part for part, is_done in parts.items() if is_done]
+
+
+def has_location(device: Device) -> bool:
+    """Whether the touchscreen's owner has said in the setup where it is, rather than skipped that.
+
+    Not for one nobody owns: once unpaired, where it was is its last owner's.
+    """
+    located = device.setup is not None and device.setup.location_done_at is not None
+    return located and is_paired_touchscreen(device) and device.config is not None and bool(device.config.postcode)
 
 
 def step_of(device: Device) -> SetupStep:  # noqa: PLR0911 -- a return per step
@@ -184,11 +261,33 @@ def location_done(device_id: str) -> None:
         db.session.commit()
 
 
+def answered(device_id: str, left: Left) -> None:
+    """End the phone's waiting request if `left`, which the phone has just left, is what it asks for, and commit."""
+    setup = db.session.get(TouchscreenSetup, device_id)
+    if setup is not None and setup.phone_request_kind in ANSWERS[left]:
+        setup.phone_answered_id = setup.phone_request_id
+        setup.phone_request_id = setup.phone_request_kind = None
+        db.session.commit()
+
+
+def stops_offered(device_id: str, stop_ids: list[str]) -> None:
+    """Keep the stops the touchscreen was just offered, the only ones it may then save, and commit."""
+    db.session.get_one(TouchscreenSetup, device_id).offered_stop_ids = stop_ids
+    db.session.commit()
+
+
+def forget_requests(device: Device) -> None:
+    """Drop what the owner's phone is asked for (not committed): for one that changes hands or is unpaired."""
+    if device.setup is not None:
+        device.setup.phone_request_id = device.setup.phone_request_kind = device.setup.phone_answered_id = None
+
+
 def forget(device: Device) -> None:
     """Start the setup of a touchscreen that changes hands over (not committed): what it reported was its last owner's.
 
     The challenge stays, as it is the touchscreen's own, so its new owner's phone can still go straight to Spotify; and
-    so does whether it signs them in on its own screen, which their phone reads as soon as they have paired it.
+    so do whether it signs them in on its own screen and whether Claude runs the setup, which their phone reads as soon
+    as they have paired it.
     """
     setup = device.setup
     if setup is None:
@@ -199,6 +298,8 @@ def forget(device: Device) -> None:
     setup.location_done_at = None
     setup.phone_paired = False
     setup.finished_at = None
+    setup.offered_stop_ids = []
+    forget_requests(device)
 
 
 def _open_sign_in(setup: TouchscreenSetup, *, unanswered: bool) -> SpotifySignIn | None:

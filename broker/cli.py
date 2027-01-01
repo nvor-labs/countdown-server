@@ -44,6 +44,7 @@ from .services import (
     registration,
     soloist,
     spotify_login,
+    touchscreen_setup,
 )
 
 devices = AppGroup("devices", help="Manual device admin for development.")
@@ -157,6 +158,7 @@ def unpair(device_id: str, *, wipe_config: bool) -> None:
     device.owner = None
     soloist.forget(device)
     spotify_login.forget(device)
+    touchscreen_setup.forget_requests(device)
     client_id = oauth_clients.forget(device)
     device.pairing_codes.clear()
     if wipe_config:
