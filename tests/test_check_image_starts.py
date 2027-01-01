@@ -98,6 +98,20 @@ def test_a_mount_of_a_folder_in_a_volume_gets_that_folder(tmp_path):
     assert (tmp_path / "host/data/app").is_dir()
 
 
+def test_a_variable_from_a_secret_gets_its_value():
+    variable = {"name": "KEY", "valueFrom": {"secretKeyRef": {"name": "app", "key": "key"}}}
+
+    assert cluster_manifests.environment({"name": "app", "env": [variable]}, {"app": {"key": "secret"}}) == {
+        "KEY": "secret"
+    }
+
+
+def test_a_secret_with_a_generated_value_names_no_keys():
+    generated = {"kind": "ExternalSecret", "metadata": {"name": "app"}, "spec": {"dataFrom": [{}]}}
+
+    assert cluster_manifests.secret_keys([generated]) == {"app": []}
+
+
 @pytest.mark.parametrize(
     "unknown",
     [
@@ -106,6 +120,7 @@ def test_a_mount_of_a_folder_in_a_volume_gets_that_folder(tmp_path):
         {"volumeMounts": [{"name": "data", "mountPath": "/srv", "subPathExpr": "$(APP)"}]},
         {"envFrom": [{"secretRef": {"name": "other"}}]},
         {"env": [{"name": "HOST", "valueFrom": {"fieldRef": {"fieldPath": "spec.nodeName"}}}]},
+        {"env": [{"name": "KEY", "valueFrom": {"secretKeyRef": {"name": "other", "key": "key"}}}]},
     ],
 )
 def test_what_docker_cant_be_given_stops_the_check(unknown, tmp_path):

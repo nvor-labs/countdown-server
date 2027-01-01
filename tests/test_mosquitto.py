@@ -46,10 +46,14 @@ def _manifest():
     return pod, pod["containers"][0]
 
 
-def _secret():
-    """Return the Secret the cluster gives it. One it has for a user that no test here is gets any password."""
+def _secrets():
+    """Return the Secrets the cluster gives it. One it has for a user that no test here is gets any password."""
     keys = cluster_manifests.secret_keys(cluster_manifests.read("countdown/secrets.yaml"))["mosquitto"]
-    return dict.fromkeys(keys, "another's") | SECRET
+    # Telegraf's is generated in the cluster, under the one key its generator has.
+    return {
+        "mosquitto": dict.fromkeys(keys, "another's") | SECRET,
+        "mosquitto-telegraf": {"password": "another's"},
+    }
 
 
 def _docker(*arguments):
@@ -94,9 +98,7 @@ def mosquitto(tmp_path_factory):
     """Start the cluster's Mosquitto, under a name of its own and on ports of this host's loopback."""
     pod, container = _manifest()
     cluster.needs_docker()
-    options, command = cluster_manifests.docker_run(
-        pod, container, {"mosquitto": _secret()}, tmp_path_factory.mktemp("mosquitto")
-    )
+    options, command = cluster_manifests.docker_run(pod, container, _secrets(), tmp_path_factory.mktemp("mosquitto"))
     ports = {port["containerPort"]: _free_port() for port in container["ports"]}
     [outside] = ports.keys() - {1883}
     probe = container["readinessProbe"]["exec"]["command"]

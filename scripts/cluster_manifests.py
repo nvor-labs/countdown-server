@@ -62,9 +62,12 @@ def pod_of(workload: dict) -> dict:
 
 
 def secret_keys(objects: list[dict]) -> dict[str, list[str]]:
-    """Return the keys of each Secret that External Secrets makes, by the Secret's name."""
+    """Return the keys of each Secret that External Secrets makes, by the Secret's name.
+
+    One with a generated value (`dataFrom`) names no keys, so it has none here.
+    """
     return {
-        thing["metadata"]["name"]: [entry["secretKey"] for entry in thing["spec"]["data"]]
+        thing["metadata"]["name"]: [entry["secretKey"] for entry in thing["spec"].get("data", [])]
         for thing in objects
         if thing["kind"] == "ExternalSecret"
     }
@@ -80,10 +83,14 @@ def environment(container: dict, secrets: dict[str, dict[str, str]]) -> dict[str
         values |= secrets[source["secretRef"]["name"]]
     # After envFrom, as `env` wins where both name a variable.
     for variable in container.get("env", []):
-        if "valueFrom" in variable:
-            msg = f"{container['name']}: can't give it {variable['name']}, which has no plain value"
-            raise ManifestError(msg)
-        values[variable["name"]] = variable.get("value", "")
+        match variable:
+            case {"valueFrom": {"secretKeyRef": {"name": name, "key": key}}} if key in secrets.get(name, {}):
+                values[variable["name"]] = secrets[name][key]
+            case {"valueFrom": _}:
+                msg = f"{container['name']}: can't give it {variable['name']}, which has no value here"
+                raise ManifestError(msg)
+            case _:
+                values[variable["name"]] = variable.get("value", "")
     return values
 
 
