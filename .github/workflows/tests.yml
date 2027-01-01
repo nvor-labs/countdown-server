@@ -140,11 +140,10 @@ jobs:
       - name: Install redis-server
         # For the render queue's script's tests against a real Redis (tests/services/test_render_jobs.py starts its
         # own; they skip without it). A redis-server on the PATH that runs the image below, on the host network, so the
-        # tests get a real Redis without apt (whose Ubuntu mirror can be unreachable). Keep the image at the one the
-        # cluster runs (nvor-labs/cluster, countdown/redis.yaml); Renovate bumps it here (renovate.json5).
-        env:
-          REDIS_IMAGE: docker.io/library/redis:8.12-alpine
+        # tests get a real Redis without apt (whose Ubuntu mirror can be unreachable). The image is the cluster's.
         run: |
+          REDIS_IMAGE="$(grep -oP 'image: \Kdocker.io/library/redis:\S+' cluster/countdown/redis.yaml)"
+          test -n "$REDIS_IMAGE"
           echo "Redis image: $REDIS_IMAGE"
           docker pull --quiet "$REDIS_IMAGE"
           sudo tee /usr/local/bin/redis-server >/dev/null <<EOF
