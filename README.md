@@ -396,8 +396,9 @@ and the phone gets the one of the version the touchscreen runs, so the two alway
 `/device/<id>/setup`, the one address the setup always comes back to, sends the phone on to `/wizard/<tag>/?device=<id>`.
 The reverse proxy serves `/wizard/` itself, behind the login, from a volume the broker unpacks the bundles in
 (`broker/services/wizard_bundles.py`). The first phone to need a tag has the broker download its bundle from GitHub,
-check its build attestation (it was built by the-max-mix's own release workflow: `broker/clients/attestations.py`, with
-no token) and unpack it; meanwhile the phone sees a page that waits, and says so if that failed, with a button to try
+check that the-max-mix's own release built it (`broker/clients/attestations.py`, with no token: GitHub's build
+attestation by the release workflow, or else a Sigstore signature beside the bundle by the-max-mix's pipeline in
+GitLab) and unpack it; meanwhile the phone sees a page that waits, and says so if that failed, with a button to try
 again. An unverified bundle is never unpacked, and no other version's wizard stands in. A touchscreen whose code says
 no version a release has is asked to be updated and scanned again.
 

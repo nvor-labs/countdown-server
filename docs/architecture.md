@@ -258,7 +258,7 @@ frames from the broker: the pairing screen is one of them.
 A touchscreen's setup goes on after pairing, on the same phone: Spotify, its Soloist key (its owner's), where it is,
 Bluetooth. Those pages are the **phone wizard**, a single-page app that belongs to the-max-mix, not to the broker, so
 that the phone and the touchscreen always run the same version of the setup. Each release of the-max-mix publishes it
-as `wizard-<tag>.tar.gz`, with a GitHub build attestation; the broker fetches a version's bundle the first time a
+as `wizard-<tag>.tar.gz`, with a GitHub build attestation or a signature by its pipeline in GitLab; the broker fetches a version's bundle the first time a
 phone needs it, and the reverse proxy serves it.
 
 ```mermaid
@@ -280,6 +280,9 @@ sequenceDiagram
         B-->>P: a page that waits
         B->>G: download wizard-TAG.tar.gz from the release
         B->>G: its attestations, by SHA-256
+        opt GitHub has none that holds up
+            B->>G: download wizard-TAG.tar.gz.sigstore.json from the release
+        end
         Note over B: Verified (Sigstore), then unpacked beside<br/>the others and renamed into place
         P->>B: GET /device/ID/setup/wizard, until it is ready
     end
@@ -297,7 +300,12 @@ sequenceDiagram
   verifies against the public-good trust root (the `sigstore` library), whose certificate was issued to GitHub Actions
   for `nvor-labs/the-max-mix`, to one of that repository's workflows in a run of its `release.yml`, over a SLSA
   provenance that names the digest. A stable release has the bytes of the beta it was promoted from, so the beta's
-  attestation verifies it. A download or a check that fails is a failure the phone is shown, with a button to try
+  attestation verifies it. Only when GitHub has no attestation that holds up, the release's
+  `wizard-<tag>.tar.gz.sigstore.json` is downloaded, if it has one: the signature of the-max-mix's pipeline in GitLab,
+  which builds the release too, over the archive's bytes. It has to verify against the same trust root, with a
+  certificate issued to GitLab.com's CI for the project `vorkinn-group/the-max-mix`, by its number as well as its
+  path, to its `.gitlab-ci.yml` in a run for a release's tag on one of the project's own runners. Which tag isn't
+  compared with the one asked for, since a stable release carries its beta's signature. A download or a check that fails is a failure the phone is shown, with a button to try
   again; a rate limit (60 an hour without a token, by address) is one of those.
 - **Unpacking is defensive too**: only files and folders, no links, absolute paths or `..`, capped in size and count,
   into a dot-named folder beside the others (the reverse proxy hides those) which is renamed into place when it is whole.
