@@ -38,6 +38,8 @@ SCREENS_WITHOUT_A_SECRET = {
 }
 # What Devi, the admin's phone app, calls there with a token of its own.
 DEVIS = {"/api/admin/devices/<device_id>/update-channel"}
+# What it reads of production's logs and metrics, with such a token too.
+DEVIS_QUERIES = {"/devi/select/logsql/query", "/devi/api/v1/query", "/devi/api/v1/query_range"}
 # The settings site's, without a login. /spotify/sign-in is where one of a touchscreen's people's phone signs them in to
 # Spotify: the household has no accounts, and the code in the link is what lets them in.
 PUBLIC = {"/about", "/spotify/sign-in", "/spotify/sign-in/callback", "/static/<path:filename>"}
@@ -409,9 +411,13 @@ def test_a_viewer_that_is_off_has_no_address(site):
 
 
 def test_only_ingest_skips_the_login_at_the_logs_and_metrics(site):
-    """It takes a token instead (vmauth, by the cluster's config/ingest.yaml)."""
+    """It takes a token instead (vmauth, by the cluster's config/ingest.yaml).
+
+    The shared one only writes. Devi's own, from production's Pocket ID, only reads, and only production serves that.
+    """
     hosts = (site.settings["LOGS_HOST"], site.settings["METRICS_HOST"])
     without_login = [r for r in site.routers if r.host in hosts and "login" not in r.middlewares]
+    is_production = site.settings["ID_HOST"] == "id.countdown.run"
 
     assert {router.backend[0] for router in without_login} == {"ingest"}
     assert {router.path for router in without_login} == {
@@ -420,12 +426,24 @@ def test_only_ingest_skips_the_login_at_the_logs_and_metrics(site):
         "/api/v1/import",
         "/api/v1/import/",
         "/influx/",
-    }
+    } | (DEVIS_QUERIES if is_production else set())
+    assert all(router.is_exact for router in without_login if router.path in DEVIS_QUERIES)
     volumes = pod_of(find(site.objects, "Deployment", "ingest"))["volumes"]
     [name] = [volume["configMap"]["name"] for volume in volumes if "configMap" in volume]
     vmauth = yaml.safe_load(find(site.objects, "ConfigMap", name)["data"]["ingest.yaml"])
     assert vmauth.keys() == {"users"}
-    assert [user["bearer_token"] for user in vmauth["users"]] == ["%{LOGS_INGEST_TOKEN}"]
+    shared, devi = vmauth["users"]
+    assert shared["bearer_token"] == "%{LOGS_INGEST_TOKEN}"
+    assert not DEVIS_QUERIES & _paths_of(shared)
+    assert "bearer_token" not in devi
+    assert devi["jwt"]["oidc"] == {"issuer": "https://id.countdown.run"}
+    assert devi["jwt"]["match_claims"] == {"aud": "https://api.countdown.run", "sub": "client-devi"}
+    assert _paths_of(devi) == DEVIS_QUERIES
+
+
+def _paths_of(user):
+    """Return the paths vmauth lets one of its users at."""
+    return {path for target in user["url_map"] for path in target["src_paths"]}
 
 
 def test_every_address_behind_the_login_has_a_group_rule(site):
