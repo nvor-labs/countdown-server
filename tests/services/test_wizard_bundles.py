@@ -1,6 +1,6 @@
 """Test making a phone wizard's bundle ready: the download, the attestation before anything is unpacked, the unpacking.
 
-GitHub is mocked (responses), and the attestation's check is replaced: its own tests are
+GitHub is mocked (responses), and the attestation's and the signature's checks are replaced: their own tests are
 tests/clients/test_attestations.py.
 """
 
@@ -9,6 +9,7 @@ import io
 import tarfile
 
 import pytest
+import requests
 import responses
 from redis import RedisError
 
@@ -17,6 +18,7 @@ from broker.services import wizard_bundles
 
 TAG = "v2.54.0-beta"
 ARCHIVE_URL = f"https://github.com/nvor-labs/the-max-mix/releases/download/{TAG}/wizard-{TAG}.tar.gz"
+SIGNATURE_URL = f"{ARCHIVE_URL}.sigstore.json"
 INDEX = b"<!doctype html><script src='assets/index-abc123.js'></script>"
 SCRIPT = b"console.log('wizard')"
 
@@ -85,6 +87,8 @@ def test_a_fetch_downloads_verifies_and_unpacks_the_release_asset(root, verified
 @responses.activate
 def test_an_archive_whose_attestation_doesnt_hold_up_is_never_unpacked(root, monkeypatch, error):
     responses.get(ARCHIVE_URL, body=GOOD)
+    # The release has no signature to go by instead.
+    responses.get(SIGNATURE_URL, status=404)
 
     def refuse(_digest):
         msg = "no"
@@ -98,6 +102,106 @@ def test_an_archive_whose_attestation_doesnt_hold_up_is_never_unpacked(root, mon
         wizard_bundles.fetch(TAG)
 
     assert opened == []
+    assert not root.exists()
+
+
+@pytest.fixture
+def unattested(monkeypatch):
+    """Have GitHub hold no attestation of any archive, and note what is checked as signed; return those checks."""
+
+    def refuse(_digest):
+        msg = "GitHub has no attestation of the file"
+        raise attestations.AttestationError(msg)
+
+    signed = []
+    monkeypatch.setattr(attestations, "verify", refuse)
+    monkeypatch.setattr(attestations, "verify_signed", lambda file, signature: signed.append((file, signature)))
+    return signed
+
+
+@responses.activate
+def test_an_archive_github_didnt_attest_is_taken_on_the_signature_beside_it(root, unattested):
+    responses.get(ARCHIVE_URL, body=GOOD)
+    responses.get(SIGNATURE_URL, body=b"the signature")
+
+    wizard_bundles.fetch(TAG)
+
+    assert unattested == [(GOOD, b"the signature")]
+    assert (root / TAG / "index.html").read_bytes() == INDEX
+
+
+@responses.activate
+def test_an_attested_archive_needs_no_signature(root, verified):
+    responses.get(ARCHIVE_URL, body=GOOD)
+
+    wizard_bundles.fetch(TAG)
+
+    assert [call.request.url for call in responses.calls] == [ARCHIVE_URL]
+
+
+@responses.activate
+def test_when_github_couldnt_be_asked_the_signature_isnt_turned_to(root, monkeypatch):
+    responses.get(ARCHIVE_URL, body=GOOD)
+
+    def unavailable(_digest):
+        msg = "GitHub answered 429"
+        raise attestations.AttestationsUnavailableError(msg)
+
+    monkeypatch.setattr(attestations, "verify", unavailable)
+
+    with pytest.raises(attestations.AttestationsUnavailableError):
+        wizard_bundles.fetch(TAG)
+
+    assert [call.request.url for call in responses.calls] == [ARCHIVE_URL]
+
+
+@responses.activate
+def test_a_release_with_no_signature_fails_as_unattested(root, unattested):
+    responses.get(ARCHIVE_URL, body=GOOD)
+    responses.get(SIGNATURE_URL, status=404)
+
+    with pytest.raises(attestations.AttestationError, match="no attestation"):
+        wizard_bundles.fetch(TAG)
+
+    assert unattested == []
+    assert not root.exists()
+
+
+@pytest.mark.parametrize("error", [attestations.AttestationError, attestations.AttestationsUnavailableError])
+@responses.activate
+def test_an_archive_whose_signature_doesnt_hold_up_is_never_unpacked(root, unattested, monkeypatch, error):
+    responses.get(ARCHIVE_URL, body=GOOD)
+    responses.get(SIGNATURE_URL, body=b"someone's signature")
+
+    def refuse(_file, _signature):
+        msg = "the file's signature doesn't hold up"
+        raise error(msg)
+
+    monkeypatch.setattr(attestations, "verify_signed", refuse)
+
+    with pytest.raises(error, match="signature"):
+        wizard_bundles.fetch(TAG)
+
+    assert not root.exists()
+
+
+@responses.activate
+def test_a_signature_too_large_or_not_to_be_had_is_no_signature_to_go_by(root, unattested, monkeypatch):
+    responses.get(ARCHIVE_URL, body=GOOD)
+    monkeypatch.setattr(wizard_bundles, "MAX_SIGNATURE", 16)
+    responses.get(SIGNATURE_URL, body=b"x" * 17)
+    with pytest.raises(wizard_bundles.BundleError, match="larger"):
+        wizard_bundles.fetch(TAG)
+
+    responses.replace(responses.GET, SIGNATURE_URL, status=503)
+    with pytest.raises(wizard_bundles.BundleError, match="503 for the signature"):
+        wizard_bundles.fetch(TAG)
+
+    responses.replace(responses.GET, SIGNATURE_URL, body=requests.ConnectionError("reset"))
+    with pytest.raises(wizard_bundles.BundleError, match="ConnectionError"):
+        wizard_bundles.fetch(TAG)
+
+    assert unattested == []
     assert not root.exists()
 
 

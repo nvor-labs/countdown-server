@@ -4,11 +4,16 @@ GitHub's API is mocked (responses). The cryptography is Sigstore's, and its veri
 tested is what this client adds to it. The policy it hands the verifier is run against certificates made here, with
 the extensions Fulcio gives GitHub's workflows; the statement is checked for the file's digest; and a bundle is found
 in the answer or at its address, Snappy-packed.
+
+The same for GitLab's signature of a file: the policy is run against certificates made here with the extensions Fulcio
+gives GitLab's pipelines, and against the certificate of a signature the-max-mix's pipeline really made, kept beside
+this file.
 """
 
 import base64
 import datetime as dt
 import json
+from pathlib import Path
 
 import pytest
 import requests
@@ -18,6 +23,7 @@ from cryptography.hazmat import asn1
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from sigstore.errors import TUFError, VerificationError
+from sigstore.models import Bundle
 
 from broker.clients import attestations, snappy
 
@@ -53,6 +59,12 @@ class FakeVerifier:
         if isinstance(answer, Exception):
             raise answer
         return answer
+
+    def verify_artifact(self, file, bundle, policy):
+        self.seen.append((file, bundle, policy))
+        answer = self.answers[bundle["which"]]
+        if isinstance(answer, Exception):
+            raise answer
 
 
 @pytest.fixture
@@ -258,10 +270,15 @@ def test_snappy_unpacks_literals_and_copies_and_refuses_what_is_malformed():
 # --- whose certificate ----------------------------------------------------------------------------
 
 _OID = "1.3.6.1.4.1.57264.1."
+# Fulcio's extensions that only GitLab's policy reads: the runner's kind, what the run was for, the project's number.
+_NUMBERS = {"runner": 11, "ref": 14, "project_id": 15}
 
 
-def _certificate(signer=RELEASE, run=RELEASE, repository=REPO, issuer=ISSUER):
-    """Make a certificate as Fulcio gives a GitHub workflow: its SAN the signer, its extensions the run's claims."""
+def _certificate(signer=RELEASE, run=RELEASE, repository=REPO, issuer=ISSUER, **more):
+    """Make a certificate as Fulcio gives a GitHub workflow: its SAN the signer, its extensions the run's claims.
+
+    `more` is further extensions, by their number's name below.
+    """
     key = ec.generate_private_key(ec.SECP256R1())
     now = dt.datetime.now(dt.UTC)
     builder = (
@@ -277,7 +294,9 @@ def _certificate(signer=RELEASE, run=RELEASE, repository=REPO, issuer=ISSUER):
         builder = builder.add_extension(
             x509.SubjectAlternativeName([x509.UniformResourceIdentifier(signer)]), critical=True
         )
-    for number, value in ((8, issuer), (12, repository), (18, run)):
+    numbered = [(8, issuer), (12, repository), (18, run)]
+    numbered += [(_NUMBERS[name], value) for name, value in more.items()]
+    for number, value in numbered:
         if value is not None:
             extension = x509.UnrecognizedExtension(x509.ObjectIdentifier(f"{_OID}{number}"), asn1.encode_der(value))
             builder = builder.add_extension(extension, critical=False)
@@ -370,3 +389,137 @@ def test_a_real_bundle_is_parsed_by_sigstore_and_one_that_isnt_is_skipped():
             with pytest.raises(attestations.AttestationError, match="none of"):
                 attestations.verify(DIGEST)
     assert verifier.seen == []
+
+
+# --- GitLab's signature of a file -----------------------------------------------------------------
+
+FILE = b"the archive's bytes"
+SIGNATURE = json.dumps({"which": "the pipeline's"}).encode()
+PROJECT = "https://gitlab.com/vorkinn-group/the-max-mix"
+PIPELINE = f"{PROJECT}//.gitlab-ci.yml@refs/tags/v3.25.0-beta"
+REAL_SIGNATURE = Path(__file__).with_name("wizard-v3.25.0-beta.tar.gz.sigstore.json")
+
+
+def _gitlab_certificate(**claims):
+    """Make a certificate as Fulcio gives the-max-mix's pipeline in GitLab for a release's tag, but for `claims`."""
+    own = {
+        "signer": PIPELINE,
+        "run": PIPELINE,
+        "repository": PROJECT,
+        "issuer": "https://gitlab.com",
+        "runner": "self-hosted",
+        "ref": "refs/tags/v3.25.0-beta",
+        "project_id": "90978521",
+    }
+    return _certificate(**(own | claims))
+
+
+def test_a_file_the_pipeline_signed_is_taken(sigstore):
+    sigstore.answers["the pipeline's"] = None
+
+    attestations.verify_signed(FILE, SIGNATURE)
+
+    # The bundle was verified as a signature over the file's bytes, under the policy that names the project.
+    [(file, bundle, policy)] = sigstore.seen
+    assert (file, bundle) == (FILE, {"which": "the pipeline's"})
+    policy.verify(_gitlab_certificate())
+    with pytest.raises(VerificationError):
+        policy.verify(_certificate())
+
+
+@pytest.mark.parametrize("answer", [VerificationError("the digest doesn't match"), ValueError("not a signature")])
+def test_a_signature_that_doesnt_hold_up_is_refused(sigstore, answer):
+    sigstore.answers["the pipeline's"] = answer
+
+    with pytest.raises(attestations.AttestationError, match="doesn't hold up"):
+        attestations.verify_signed(FILE, SIGNATURE)
+
+
+@pytest.mark.parametrize("signature", [b"", b"not json", b"{}", b'{"mediaType": "text/plain"}'])
+def test_what_isnt_a_sigstore_bundle_is_refused_without_a_verifier(monkeypatch, signature):
+    monkeypatch.setattr(attestations, "_verifier", lambda: pytest.fail("nothing to verify"))
+
+    with pytest.raises(attestations.AttestationError, match="isn't a Sigstore bundle"):
+        attestations.verify_signed(FILE, signature)
+
+
+def test_with_no_trust_root_nothing_is_known_of_a_signed_file_either(monkeypatch):
+    def unavailable():
+        msg = "no trust root"
+        raise attestations.AttestationsUnavailableError(msg)
+
+    monkeypatch.setattr(attestations.Bundle, "from_json", staticmethod(json.loads))
+    monkeypatch.setattr(attestations, "_verifier", unavailable)
+
+    with pytest.raises(attestations.AttestationsUnavailableError):
+        attestations.verify_signed(FILE, SIGNATURE)
+
+
+@pytest.mark.parametrize(
+    "claims",
+    [
+        {},
+        # A stable release's tag, and a numbered beta's: a promoted file keeps its beta's signature.
+        {"signer": f"{PROJECT}//.gitlab-ci.yml@refs/tags/v3.25.0", "ref": "refs/tags/v3.25.0"},
+        {"run": f"{PROJECT}//.gitlab-ci.yml@refs/tags/v3.25.0-beta.2", "ref": "refs/tags/v3.25.0-beta.2"},
+    ],
+)
+def test_the_projects_pipeline_at_a_releases_tag_is_its_own(claims):
+    attestations._gitlab_policy().verify(_gitlab_certificate(**claims))
+
+
+@pytest.mark.parametrize(
+    "claims",
+    [
+        # Another project's pipeline, however it is named, and a fork's.
+        {"signer": "https://gitlab.com/someone/the-max-mix//.gitlab-ci.yml@refs/tags/v3.25.0-beta"},
+        {"signer": f"{PROJECT}-fork//.gitlab-ci.yml@refs/tags/v3.25.0-beta"},
+        {"repository": "https://gitlab.com/someone/the-max-mix"},
+        {"run": "https://gitlab.com/someone/the-max-mix//.gitlab-ci.yml@refs/tags/v3.25.0-beta"},
+        # The project's path, but not the project: one that took the path after it was given up.
+        {"project_id": "90978522"},
+        {"project_id": None},
+        # Another pipeline file of the project's, or one that only starts like it.
+        {"signer": f"{PROJECT}//.gitlab/ci/release.yml@refs/tags/v3.25.0-beta"},
+        {"run": f"{PROJECT}//ci/.gitlab-ci.yml@refs/tags/v3.25.0-beta"},
+        {"signer": f"{PROJECT}//.gitlab-ci.yml.evil@refs/tags/v3.25.0-beta"},
+        {"signer": f"{PROJECT}/.gitlab-ci.yml@refs/tags/v3.25.0-beta"},
+        # A branch, a merge request, and a tag that isn't a release's.
+        {"signer": f"{PROJECT}//.gitlab-ci.yml@refs/heads/main"},
+        {"run": f"{PROJECT}//.gitlab-ci.yml@refs/heads/main"},
+        {"ref": "refs/heads/main"},
+        {"ref": "refs/merge-requests/1/head"},
+        {"signer": f"{PROJECT}//.gitlab-ci.yml@refs/tags/approve/v3.25.0-beta"},
+        {"ref": "refs/tags/v3.25.0-rc1"},
+        {"ref": "refs/tags/v3.25.0-beta\n"},
+        {"ref": None},
+        {"run": None},
+        {"signer": None},
+        # One of GitLab's own runners, which the project's jobs never run on.
+        {"runner": "gitlab-hosted"},
+        {"runner": None},
+        # Not GitLab.com's token: GitHub's, or another GitLab's.
+        {"issuer": ISSUER},
+        {"issuer": "https://gitlab.example.com"},
+        {"issuer": None},
+    ],
+)
+def test_any_other_pipeline_is_refused(claims):
+    with pytest.raises(VerificationError):
+        attestations._gitlab_policy().verify(_gitlab_certificate(**claims))
+
+
+def test_githubs_release_workflow_isnt_gitlabs_pipeline_nor_the_other_way_round():
+    with pytest.raises(VerificationError):
+        attestations._gitlab_policy().verify(_certificate())
+    with pytest.raises(VerificationError):
+        attestations._policy().verify(_gitlab_certificate())
+
+
+def test_the_certificate_of_a_signature_the_pipeline_made_is_its_own():
+    """Fulcio's real certificate for the-max-mix's v3.25.0-beta in GitLab, so the policy reads what Fulcio writes."""
+    certificate = Bundle.from_json(REAL_SIGNATURE.read_bytes()).signing_certificate
+
+    attestations._gitlab_policy().verify(certificate)
+    with pytest.raises(VerificationError):
+        attestations._policy().verify(certificate)

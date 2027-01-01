@@ -7,9 +7,11 @@ touchscreen says which version it runs when it is paired (`tag_of`), and its own
 wizard, so the two always match.
 
 A tag's bundle is made ready the first time a phone needs it (`ensure`): downloaded from the release on GitHub,
-checked against its attestation (clients/attestations.py: built by the-max-mix's own release workflow), unpacked into
-a folder beside the others and renamed into place, so Caddy never serves half of one. A bundle that fails any of that
-is never unpacked, and there is no falling back to another version's: the phone is told, and can try again.
+checked to be the-max-mix's own release's build (clients/attestations.py), unpacked into a folder beside the others
+and renamed into place, so Caddy never serves half of one. It is the release's build if GitHub has an attestation of
+it by the release workflow, or else if the release carries a signature of it (`wizard-<tag>.tar.gz.sigstore.json`) by
+the-max-mix's pipeline in GitLab. A bundle that fails any of that is never unpacked, and there is no falling back to
+another version's: the phone is told, and can try again.
 
 The fetch runs on a thread of its own, at most MOST_FETCHES at once (more is "failed", for the phone to try again), and
 the phone's page asks how it stands (`state`). One fetch a tag at a time, whichever worker or thread asks: the claim is
@@ -53,6 +55,8 @@ RELEASES = f"https://github.com/{attestations.REPOSITORY}/releases/download"
 MAX_ARCHIVE = 32 * 1024 * 1024
 MAX_UNPACKED = 128 * 1024 * 1024
 MAX_FILES = 2000
+# A signature is about 8 kB.
+MAX_SIGNATURE = attestations.MAX_BUNDLE
 # To connect and between bytes, and for the whole download.
 TIMEOUT = (5, 15)
 DOWNLOAD_S = 60
@@ -191,7 +195,7 @@ def fetch(tag: str) -> None:
     """Download, verify and unpack the tag's bundle into place. Raises BundleError (or the attestations' errors)."""
     archive = _download(_checked(tag))
     # Before anything reads the archive as an archive: an unverified one is never unpacked.
-    attestations.verify(hashlib.sha256(archive).hexdigest())
+    _verify(tag, archive)
     root = _root()
     root.mkdir(parents=True, exist_ok=True)
     # Beside its final place, so the rename is within one filesystem; Caddy hides dot-names.
@@ -209,6 +213,39 @@ def fetch(tag: str) -> None:
                 raise
     finally:
         shutil.rmtree(staging, ignore_errors=True)
+
+
+def _verify(tag: str, archive: bytes) -> None:
+    """Take the archive on GitHub's attestation of it, or failing that on GitLab's signature beside it.
+
+    Raises the attestations' errors: the attestation's own when the release has no signature to go by.
+    """
+    try:
+        attestations.verify(hashlib.sha256(archive).hexdigest())
+    except attestations.AttestationError:
+        signature = _signature(tag)
+        if signature is None:
+            raise
+        attestations.verify_signed(archive, signature)
+
+
+def _signature(tag: str) -> bytes | None:
+    """Return the Sigstore bundle the release has beside the archive, or None if it has none."""
+    url = f"{RELEASES}/{tag}/wizard-{tag}.tar.gz.sigstore.json"
+    try:
+        with requests.get(url, timeout=TIMEOUT, stream=True) as response:
+            if response.status_code == requests.codes.not_found:
+                return None
+            if response.status_code != requests.codes.ok:
+                msg = f"GitHub answered {response.status_code} for the signature"
+                raise BundleError(msg)
+            signature = response.raw.read(MAX_SIGNATURE + 1, decode_content=True)
+    except requests.RequestException as error:
+        raise BundleError(type(error).__name__) from error
+    if len(signature) > MAX_SIGNATURE:
+        msg = "the signature is larger than one could be"
+        raise BundleError(msg)
+    return signature
 
 
 def _download(tag: str) -> bytes:

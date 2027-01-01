@@ -1,4 +1,4 @@
-"""GitHub's artifact attestations: whether a file was built by the-max-mix's own release workflow.
+"""Whether a file was built by the-max-mix's own release: GitHub's artifact attestations, and GitLab's signatures.
 
 The-max-mix's release attests each phone wizard bundle it publishes (actions/attest-build-provenance): a Sigstore
 bundle, kept by GitHub and served by digest, whose certificate says which repository and workflow signed it and whose
@@ -13,6 +13,19 @@ a public repository: no token) and takes the file only if one of them holds up:
 
 A stable release carries the bytes of the beta it was promoted from, so the beta's attestation, found by digest,
 verifies it.
+
+The-max-mix's release is also built in GitLab, by the pipeline of its mirror there, which signs the bundle it builds
+as itself (cosign sign-blob, with the job's GitLab id token): a Sigstore bundle again, but a plain signature over the
+file's bytes, and one GitLab doesn't keep, so the release carries it beside the file. `verify_signed` takes a file
+with such a signature only if:
+
+- the bundle verifies against the same trust root, as a signature over the file;
+- the certificate was issued to GitLab.com's CI for GITLAB_PROJECT, by its number as well as its path (a path can be
+  given up and taken by someone else; a number can't), to its own pipeline file, .gitlab-ci.yml;
+- the pipeline ran for a release's tag (v1.2.3 or a beta of it), on a runner of the project's own. That the tag was
+  one only a maintainer can make is the project's to see to (its protected tags): the certificate doesn't say.
+
+Which tag isn't checked against the release asked for: a stable release's file was signed for its beta's tag.
 """
 
 import json
@@ -41,6 +54,14 @@ ISSUER = "https://token.actions.githubusercontent.com"
 API_BASE = "https://api.github.com"
 TIMEOUT = 10
 
+# The-max-mix's mirror on GitLab.com, whose pipeline builds the release too: its path, and the number GitLab gave it.
+GITLAB = "https://gitlab.com"
+GITLAB_PROJECT = "vorkinn-group/the-max-mix"
+GITLAB_PROJECT_ID = "90978521"
+GITLAB_PROJECT_URL = f"{GITLAB}/{GITLAB_PROJECT}"
+# A runner the project registered itself, as GitLab names it, and not one of GitLab's own.
+GITLAB_RUNNER = "self-hosted"
+
 STATEMENT_TYPE = "application/vnd.in-toto+json"
 PROVENANCE = "https://slsa.dev/provenance/v1"
 # The largest bundle read from a `bundle_url`, packed or unpacked: one is about 10 kB.
@@ -55,6 +76,15 @@ _SIGNER = re.compile(rf"^{re.escape(REPOSITORY_URL)}/\.github/workflows/[A-Za-z0
 # The run's workflow, the release, as a tag's push runs it or as it is run by hand from main.
 _RELEASE = re.compile(rf"^{re.escape(REPOSITORY_URL)}/{re.escape(RELEASE_WORKFLOW)}@refs/(tags/.+|heads/main)$")
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
+
+# The certificate's "source repository ref": what the pipeline ran for.
+_SOURCE_REF = ObjectIdentifier("1.3.6.1.4.1.57264.1.14")
+# A release's tag, as wizard_bundles.TAG has it.
+_RELEASE_TAG = r"refs/tags/v\d+\.\d+\.\d+(-beta(\.\d+)?)?"
+_GITLAB_REF = re.compile(rf"^{_RELEASE_TAG}$")
+# GitLab's pipeline file at such a tag: the certificate's identity, and the run's. The two slashes are GitLab's own,
+# between the project's path and the file's.
+_GITLAB_PIPELINE = re.compile(rf"^{re.escape(GITLAB_PROJECT_URL)}//\.gitlab-ci\.yml@{_RELEASE_TAG}$")
 
 
 class AttestationError(Exception):
@@ -83,6 +113,30 @@ class _OwnWorkflow:
             raise VerificationError(msg)
 
 
+class _OwnPipeline:
+    """A sigstore verification policy: the certificate is GITLAB_PROJECT's pipeline file's, run for a release's tag."""
+
+    def verify(self, cert: Certificate) -> None:
+        """Raise sigstore's VerificationError unless the signer and the run are the project's pipeline at a tag."""
+        if not any(_GITLAB_PIPELINE.fullmatch(identity) for identity in _identities(cert)):
+            msg = "the signer isn't the project's pipeline at a release's tag"
+            raise VerificationError(msg)
+        if not _GITLAB_PIPELINE.fullmatch(_extension(cert, _BUILD_CONFIG_URI)):
+            msg = "the run wasn't the project's pipeline's at a release's tag"
+            raise VerificationError(msg)
+        if not _GITLAB_REF.fullmatch(_extension(cert, _SOURCE_REF)):
+            msg = "the pipeline didn't run for a release's tag"
+            raise VerificationError(msg)
+
+
+def _extension(cert: Certificate, oid: ObjectIdentifier) -> str:
+    """Return one of Fulcio's extensions as text, or "" for one the certificate doesn't have."""
+    try:
+        return _text(cert.extensions.get_extension_for_oid(oid).value.value)  # ty: ignore[missing-attribute]
+    except ExtensionNotFound:
+        return ""
+
+
 def _identities(cert: Certificate) -> list[str]:
     try:
         names = cert.extensions.get_extension_for_class(SubjectAlternativeName).value
@@ -105,6 +159,18 @@ def _policy() -> policy.VerificationPolicy:
             policy.OIDCIssuerV2(ISSUER),
             policy.OIDCSourceRepositoryURI(REPOSITORY_URL),
             _OwnWorkflow(),
+        ]
+    )
+
+
+def _gitlab_policy() -> policy.VerificationPolicy:
+    return policy.AllOf(
+        [
+            policy.OIDCIssuerV2(GITLAB),
+            policy.OIDCSourceRepositoryURI(GITLAB_PROJECT_URL),
+            policy.OIDCSourceRepositoryIdentifier(GITLAB_PROJECT_ID),
+            policy.OIDCRunnerEnvironment(GITLAB_RUNNER),
+            _OwnPipeline(),
         ]
     )
 
@@ -217,3 +283,22 @@ def verify(digest: str) -> None:
         logger.warning("A verified attestation of %s is of something else", digest)
     msg = "none of the file's attestations holds up"
     raise AttestationError(msg)
+
+
+def verify_signed(file: bytes, signature: bytes) -> None:
+    """Take a file only if `signature`, a Sigstore bundle, is GitLab's release pipeline's signature over its bytes.
+
+    Raises AttestationError if it isn't, and AttestationsUnavailableError if the trust root couldn't be had.
+    """
+    try:
+        bundle = Bundle.from_json(signature)
+    except (SigstoreError, ValueError) as error:
+        msg = "the signature isn't a Sigstore bundle"
+        raise AttestationError(msg) from error
+    verifier = _verifier()
+    try:
+        verifier.verify_artifact(file, bundle, _gitlab_policy())
+    except (SigstoreError, ValueError) as error:
+        logger.info("A signature didn't verify: %s", error)
+        msg = "the file's signature doesn't hold up"
+        raise AttestationError(msg) from error
