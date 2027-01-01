@@ -742,6 +742,14 @@ class TouchscreenSetup(Model):
     # Whether its owner's phone is paired with it over Bluetooth, and when it finished, as the touchscreen reports.
     phone_paired: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("0"))
     finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    # Whether Claude runs this setup, as the touchscreen reports. The rest is for one that is: what its owner's phone is
+    # being asked for (the contract's SetupPhoneRequest), the last request that was answered, and the stops it was last
+    # offered (GET /api/devices/setup/stops), the only ones it may save there.
+    guided: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("0"))
+    phone_request_id: Mapped[str | None] = mapped_column(String)
+    phone_request_kind: Mapped[str | None] = mapped_column(String)
+    phone_answered_id: Mapped[str | None] = mapped_column(String)
+    offered_stop_ids: Mapped[list[str]] = mapped_column(JSON, default=list, server_default=text("'[]'"))
 
     device: Mapped[Device] = relationship(back_populates="setup")
 

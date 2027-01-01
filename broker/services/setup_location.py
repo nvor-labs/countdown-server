@@ -118,6 +118,24 @@ def stops_near(latitude: float, longitude: float) -> tuple[list[dict[str, Any]],
     return stations, bus_stops
 
 
+def near_saved(config: DeviceConfig) -> dict[str, Any]:
+    """Return roughly where the touchscreen is, and the stops near it to offer: the contract's SetupStops.
+
+    For Claude, which is told neither the position nor a whole UK postcode. Raises LookupUnavailableError when the saved
+    postcode's source can't say where it is.
+    """
+    found = find_postcode(config.postcode)
+    if found is None:
+        raise LookupUnavailableError
+    stations, bus_stops = stops_near(found["latitude"], found["longitude"])
+    return {
+        "area": found["admin_district"] or config.weather_place_name or None,
+        "postcode_area": found["postcode"].split()[0],
+        "stations": stations,
+        "bus_stops": bus_stops,
+    }
+
+
 def save(
     config: DeviceConfig,
     postcode: str,

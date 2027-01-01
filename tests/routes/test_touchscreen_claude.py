@@ -74,7 +74,27 @@ def test_one_nobody_owns_yet_may_ask_from_a_small_shared_allowance(app, client, 
     assert len(claude.asked) == 2
 
 
-@pytest.mark.parametrize("more", [{"tools": []}, {"stream": True}, {"max_tokens": 4097}, {"model": "claude-other"}])
+def test_a_touchscreens_own_tools_are_passed_on_as_they_came(app, client, claude):
+    _paired(app, client)
+    asked = TOUCHSCREEN["claude_tools_request"]
+    custom = asked | {"tools": [tool | {"type": "custom"} for tool in asked["tools"]]}
+
+    for body in (asked, custom):
+        assert client.post(URL, json=body, headers=_auth()).status_code == 200
+
+    assert claude.asked == [asked, custom]
+
+
+@pytest.mark.parametrize("kind", ["web_search_20250305", "bash_20250124", "", {"custom": True}])
+def test_a_tool_of_anthropics_own_is_not_passed_on(app, client, claude, kind):
+    _paired(app, client)
+    tools = [*TOUCHSCREEN["claude_tools_request"]["tools"], {"type": kind, "name": "web_search"}]
+
+    assert client.post(URL, json=REQUEST | {"tools": tools}, headers=_auth()).status_code == 400
+    assert claude.asked == []
+
+
+@pytest.mark.parametrize("more", [{"tools": {}}, {"stream": True}, {"max_tokens": 4097}, {"model": "claude-other"}])
 def test_nothing_but_what_the_contract_allows_is_passed_on(app, client, claude, more):
     _paired(app, client)
 

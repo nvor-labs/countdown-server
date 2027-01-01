@@ -179,11 +179,11 @@ A touchscreen asks Claude through the broker, which guides its first setup:
 - **`POST /api/devices/claude/v1/messages`** passes the request (`ClaudeRequest`) on to Anthropic's Messages API with the
   broker's own key (`ANTHROPIC_API_KEY`) and answers what Claude answered (`broker/clients/claude.py`). The path ends as
   Anthropic's own, so the touchscreen's service calls it with Anthropic's SDK. Only the models in `MODELS` there are
-  used. A touchscreen may ask 200 times a day, and all of those nobody owns yet 100 times together, since a setup
-  starts before it has an owner and anyone can register a device (`broker/services/claude_allowance.py`); past that it
-  is a `429` with `Retry-After`. `Cache-Control: no-store`, never answered to a web page, and never logged. `409` for an
-  e-paper screen, `413` over 256 KiB, `503` while the key is unset, and `502` when Claude can't be reached or doesn't
-  take the request.
+  used, and only tools the touchscreen runs itself: one of Anthropic's own, which costs money, is a `400`. A touchscreen
+  may ask 200 times a day, and all of those nobody owns yet 100 times together, since a setup starts before it has an
+  owner and anyone can register a device (`broker/services/claude_allowance.py`); past that it is a `429` with
+  `Retry-After`. `Cache-Control: no-store`, never answered to a web page, and never logged. `409` for an e-paper screen,
+  `413` over 256 KiB, `503` while the key is unset, and `502` when Claude can't be reached or doesn't take the request.
 
 **A touchscreen set up again** registers with a new secret, so as a new device, but its Pi's serial number says it is the
 same one (`broker/services/replacement.py`). When its owner scans its code, after signing in, the pairing page says it
@@ -416,6 +416,14 @@ works the step out from those and from what it knows itself, and answers it to b
 phone with its owner's login and `?device_id=`). The touchscreen still exchanges Spotify's code itself, with a verifier
 that never leaves it.
 
+Claude may run the setup instead, which the touchscreen reports as `guided`. It follows no order, so nothing goes by the
+step there. The touchscreen reports the one thing the phone is asked for (`phone_request`: an email, a code or a
+location), which waits until the phone has left it, the touchscreen takes it back, or the touchscreen changes hands. The
+status then also says which parts are done (`done`) and the last request answered (`phone_answered`). `finished` counts
+only with every part done, and the location can't be skipped. `GET /api/devices/setup/stops` answers the borough, half
+the postcode and the stops near the saved place, for Claude to offer, and `PUT` saves the ones the owner uses, out of
+those last answered.
+
 The wizard acts through its API, `/device/<id>/setup/api/...` (`broker/routes/setup_api.py`): JSON, with the owner's
 login, for a touchscreen of theirs, and only from this site's own pages. What each call takes and answers is the store
 contract's, which the-max-mix's wizard is written against too: countdown-api's `store.yaml` (the paths under
@@ -434,8 +442,9 @@ stations, or in Los Angeles LA Metro's rail stations and bus stops. Those answer
 routes answer it (`POST /api/postcodes/near`, `GET /api/postcodes/lookup`, `GET /api/stops/near`); drawing it (a
 line's colours, a distance, whether a postcode is called a ZIP code) is the wizard's. The save (`save`) sets the
 touchscreen's notice board (the postcode), its weather (the town at the postcode's position) and its arrivals (the
-stops picked), and ends the step; `skip` ends it with nothing saved. A position is posted, never part of an address,
-and neither it nor a postcode is logged.
+stops picked), and ends the step; `position` does the same at once from the phone's position, with the postcode nearest
+it and no stops; `skip` ends it with nothing saved. In a guided setup these and `spotify` work at any step. A position
+is posted, never part of an address, and neither it nor a postcode is logged.
 
 Pairing gives the screen its internal name (its slug, which is its device id), puts it on the render pool's list and
 queues its first render. Its owner can give it a friendly name on its settings page.
