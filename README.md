@@ -619,6 +619,9 @@ npm ci && uv run pre-commit run --all-files   # every lint the commit hook runs 
 uv run deptry .
 ```
 
+The lint of `infra/cloudflare` needs Terraform and TFLint. Without them, put
+`SKIP=terraform_fmt,terraform_validate,terraform_tflint` before it, as CI does.
+
 `uv run pre-commit install` runs the same checks on each commit, for the files it changes.
 
 External APIs are mocked and Redis is fakeredis, which runs no Lua: there the render queue's script is a stand-in in
@@ -724,10 +727,8 @@ to that tag, the same tag that ran on dev. Its `check` job fails
 before anyone is asked if:
 
 - the tag doesn't exist or its commit isn't on `main`;
-- the tag wasn't deployed to dev: a deployment to `dev` recorded on the tag's commit has to have succeeded. (A
-  Release started with the button runs on `main`, so its deployments carry the tag's commit rather than the tag,
-  which is why they are looked up by commit.) The one other way through is a tag that was promoted before, which
-  is a rollback.
+- its pull request for dev in cluster, "Move countdown-server to v1.2.3", isn't merged. The one other way through is a
+  tag that was promoted before, which is a rollback.
 
 Then the `approve-prod` environment's reviewers are asked once for the whole promotion, and the `deploy (prod)` job
 opens the pull request, "Move countdown-server to v1.2.3 on prod", for which `COUNTDOWN_API_BUMP_TOKEN` has to reach
@@ -934,7 +935,7 @@ That Mosquitto runs doesn't show that another host gets through. Ask from dev's
 host, in a container, as Devi is. Each of these should say `Connection Refused: not authorised`:
 
 ```bash
-image=docker.io/library/eclipse-mosquitto:2.1.4-alpine
+image=docker.io/library/eclipse-mosquitto
 docker run --rm $image mosquitto_pub -h "$(tailscale ip -4)" -t health -n                 # dev's
 docker run --rm $image mosquitto_pub -h "$(tailscale ip -4 countdown-prod)" -t health -n  # production's
 ```

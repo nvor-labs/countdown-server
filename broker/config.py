@@ -172,7 +172,7 @@ def load(app: Flask) -> None:
     # (auth.require_admin_or_devi). Unset (the default), only an admin's login does.
     app.config["DEVI_TOKEN"] = os.environ.get("DEVI_TOKEN", "")
     # The token the providers (the bikes map provider here, and countdown's) call its internal API with
-    # (/internal/providers/*, internal_auth.py), shared with them in internal.env. Unset (the default), that API
+    # (/internal/providers/*, internal_auth.py), shared with them through OpenBao. Unset (the default), that API
     # answers 503 to everyone.
     app.config["INTERNAL_API_TOKEN"] = os.environ.get("INTERNAL_API_TOKEN", "")
 

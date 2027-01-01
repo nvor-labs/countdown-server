@@ -227,7 +227,7 @@ def _mark_seen(device: Device) -> None:
 def current_user() -> str | None:
     """Return the signed-in user's id, from the header the login proxy sets.
 
-    The broker trusts it because only the proxy can reach it (see caddy/Caddyfile).
+    The broker trusts it because only the proxy can reach it (Traefik with Tinyauth, in nvor-labs/cluster).
     """
     return request.headers.get(current_app.config["USER_HEADER"], "").strip() or None
 
