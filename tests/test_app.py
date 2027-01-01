@@ -9,7 +9,7 @@ from broker.services import pairing
 from tests.conftest import DEVICE_SECRET, name_screen
 
 TOUCHSCREEN = fixtures.load("touchscreen.json")
-APP_ORIGIN = "https://the-max-mix.countdown.build"
+APP_ORIGIN = "http://127.0.0.1:7341"
 INTERNAL_TOKEN = "internal-token"
 
 internal_bp = Blueprint("internal_post_test", __name__, url_prefix="/internal/providers/post-test")
